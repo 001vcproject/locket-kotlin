@@ -1,0 +1,6 @@
+{
+  "name": "لاکت",
+  "description": "دستیار شخصی و امن آفلاین‌محور شامل حسابداری، دفترچه و گاوصندوق رمز با پشتیبانی از فارسی و تقویم جلالی",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

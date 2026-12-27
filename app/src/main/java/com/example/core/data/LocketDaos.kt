@@ -1,0 +1,196 @@
+package com.example.core.data
+
+import androidx.room.*
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface AccountingDao {
+    @Query("SELECT * FROM bank_senders WHERE accountId = :accountId AND deleted = 0 ORDER BY lastMessageAt DESC")
+    fun observeSenders(accountId: String): Flow<List<BankSenderEntity>>
+
+    @Query("SELECT * FROM bank_senders WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getSendersOnce(accountId: String): List<BankSenderEntity>
+
+    @Query("SELECT * FROM bank_senders WHERE accountId = :accountId AND senderAddress = :sender LIMIT 1")
+    suspend fun findSender(accountId: String, sender: String): BankSenderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSender(sender: BankSenderEntity)
+
+    @Query("SELECT * FROM bank_accounts WHERE accountId = :accountId AND deleted = 0 ORDER BY hidden ASC, latestBalanceRial DESC")
+    fun observeBankAccounts(accountId: String): Flow<List<BankAccountEntity>>
+
+    @Query("SELECT * FROM bank_accounts WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getBankAccountsOnce(accountId: String): List<BankAccountEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertBankAccount(account: BankAccountEntity)
+
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 ORDER BY occurredAt DESC")
+    fun observeTransactions(accountId: String): Flow<List<BankTransactionEntity>>
+
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 ORDER BY occurredAt DESC")
+    suspend fun getTransactionsOnce(accountId: String): List<BankTransactionEntity>
+
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND bankAccountId = :bankAccountId AND deleted = 0 ORDER BY occurredAt DESC")
+    suspend fun getAccountTransactionsOnce(accountId: String, bankAccountId: String): List<BankTransactionEntity>
+
+    @Query("SELECT * FROM bank_transactions WHERE id = :id LIMIT 1")
+    suspend fun findTransactionById(id: String): BankTransactionEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM bank_transactions WHERE accountId = :accountId AND fingerprint = :fp)")
+    suspend fun hasFingerprint(accountId: String, fp: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertTransactionIgnore(tx: BankTransactionEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTransaction(tx: BankTransactionEntity)
+
+    @Query("SELECT * FROM tx_categories WHERE accountId = :accountId AND deleted = 0 ORDER BY kind, sortOrder, nameFa")
+    fun observeCategories(accountId: String): Flow<List<CategoryEntity>>
+
+    @Query("SELECT * FROM tx_categories WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getCategoriesOnce(accountId: String): List<CategoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategories(items: List<CategoryEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategory(item: CategoryEntity)
+
+    @Query("SELECT * FROM suggestion_rules WHERE accountId = :accountId")
+    suspend fun getSuggestionRules(accountId: String): List<SuggestionRuleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSuggestionRule(rule: SuggestionRuleEntity)
+
+    @Query("SELECT * FROM sms_review_queue WHERE accountId = :accountId AND resolved = 0 ORDER BY receivedAt DESC")
+    fun observeReviewQueue(accountId: String): Flow<List<ReviewQueueEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReviewItem(item: ReviewQueueEntity)
+
+    @Query("SELECT * FROM balance_discrepancies WHERE accountId = :accountId AND resolved = 0 ORDER BY detectedAt DESC")
+    fun observeDiscrepancies(accountId: String): Flow<List<DiscrepancyEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDiscrepancy(item: DiscrepancyEntity)
+
+    @Query("SELECT * FROM otp_merchant_hints WHERE accountId = :accountId AND expiresAt > :now")
+    suspend fun getActiveOtpHints(accountId: String, now: Long): List<OtpMerchantHintEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOtpHint(hint: OtpMerchantHintEntity)
+
+    @Query("DELETE FROM otp_merchant_hints WHERE expiresAt <= :now")
+    suspend fun purgeExpiredOtpHints(now: Long)
+
+    @Query("DELETE FROM bank_transactions WHERE accountId = :accountId")
+    suspend fun deleteTransactionsForAccount(accountId: String)
+
+    @Query("DELETE FROM bank_accounts WHERE accountId = :accountId")
+    suspend fun deleteBankAccountsForAccount(accountId: String)
+
+    @Query("DELETE FROM bank_senders WHERE accountId = :accountId")
+    suspend fun deleteSendersForAccount(accountId: String)
+}
+
+@Dao
+interface NotebookDao {
+    @Query("SELECT * FROM notes WHERE accountId = :accountId AND deleted = 0 ORDER BY pinned DESC, updatedAt DESC")
+    fun observeNotes(accountId: String): Flow<List<NoteEntity>>
+
+    @Query("SELECT * FROM notes WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getNotesOnce(accountId: String): List<NoteEntity>
+
+    @Query("SELECT * FROM notes WHERE id = :id LIMIT 1")
+    suspend fun findNoteById(id: String): NoteEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertNote(note: NoteEntity)
+
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteNotePermanently(id: String)
+
+    @Query("SELECT * FROM reminders WHERE accountId = :accountId AND deleted = 0 ORDER BY completed ASC, nextTriggerAt ASC")
+    fun observeReminders(accountId: String): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getRemindersOnce(accountId: String): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE completed = 0 AND deleted = 0")
+    suspend fun getAllPendingRemindersAcrossAccounts(): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE id = :id LIMIT 1")
+    suspend fun findReminderById(id: String): ReminderEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertReminder(reminder: ReminderEntity)
+
+    @Query("DELETE FROM reminders WHERE id = :id")
+    suspend fun deleteReminderPermanently(id: String)
+
+    @Query("SELECT * FROM debts WHERE accountId = :accountId AND deleted = 0 ORDER BY status ASC, dueJalaliYear ASC, dueJalaliMonth ASC, dueJalaliDay ASC")
+    fun observeDebts(accountId: String): Flow<List<DebtEntity>>
+
+    @Query("SELECT * FROM debts WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getDebtsOnce(accountId: String): List<DebtEntity>
+
+    @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
+    suspend fun findDebtById(id: String): DebtEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDebt(debt: DebtEntity)
+
+    @Query("SELECT * FROM debt_payments WHERE accountId = :accountId ORDER BY paidAt DESC")
+    fun observeDebtPayments(accountId: String): Flow<List<DebtPaymentEntity>>
+
+    @Query("SELECT * FROM debt_payments WHERE debtId = :debtId AND undone = 0")
+    suspend fun getActivePaymentsForDebt(debtId: String): List<DebtPaymentEntity>
+
+    @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
+    suspend fun findPaymentById(id: String): DebtPaymentEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPayment(payment: DebtPaymentEntity)
+
+    @Query("SELECT * FROM rejected_link_suggestions WHERE accountId = :accountId")
+    suspend fun getRejectedLinks(accountId: String): List<RejectedLinkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRejectedLink(item: RejectedLinkEntity)
+}
+
+@Dao
+interface VaultDao {
+    @Query("SELECT * FROM vault_items WHERE accountId = :accountId AND deleted = 0 ORDER BY favorite DESC, updatedAt DESC")
+    fun observeVaultItems(accountId: String): Flow<List<VaultItemEntity>>
+
+    @Query("SELECT * FROM vault_items WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getVaultItemsOnce(accountId: String): List<VaultItemEntity>
+
+    @Query("SELECT * FROM vault_items WHERE id = :id LIMIT 1")
+    suspend fun findById(id: String): VaultItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItem(item: VaultItemEntity)
+
+    @Query("DELETE FROM vault_items WHERE id = :id")
+    suspend fun deletePermanently(id: String)
+}
+
+@Dao
+interface AlertsDao {
+    @Query("SELECT * FROM app_alerts WHERE accountId = :accountId ORDER BY createdAt DESC")
+    fun observeAlerts(accountId: String): Flow<List<AppAlertEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAlert(alert: AppAlertEntity)
+
+    @Query("UPDATE app_alerts SET read = 1 WHERE accountId = :accountId")
+    suspend fun markAllRead(accountId: String)
+
+    @Query("UPDATE app_alerts SET read = 1 WHERE id = :id")
+    suspend fun markRead(id: String)
+}

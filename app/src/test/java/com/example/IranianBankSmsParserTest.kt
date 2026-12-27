@@ -1,0 +1,161 @@
+package com.example
+
+import com.example.modules.accounting.IranianBankSmsParser
+import com.example.modules.accounting.SmsParseOutcome
+import com.example.modules.accounting.TxDirection
+import org.junit.Assert.*
+import org.junit.Test
+
+/**
+ * Comprehensive synthetic Iranian bank SMS parser tests (zero real numbers or secrets).
+ */
+class IranianBankSmsParserTest {
+    private val now = 1_750_000_000_000L
+
+    @Test
+    fun `parses synthetic mellat deposit with persian digits and arabic letters`() {
+        val res = IranianBankSmsParser.parse(
+            "BANKMELLAT",
+            "واريز به حساب ***4567 مبلغ: ۱٬۵۰۰٬۰۰۰ ريال مانده: ۲٬۵۰۰٬۰۰۰ ريال 1404/03/15 12:30",
+            now
+        )
+        assertTrue(res is SmsParseOutcome.Transaction)
+        val tx = (res as SmsParseOutcome.Transaction).tx
+        assertEquals("mellat", tx.bankId)
+        assertEquals(TxDirection.IN, tx.direction)
+        assertEquals(1_500_000L, tx.amountRial)
+        assertEquals(2_500_000L, tx.resultingBalanceRial)
+        assertEquals("4567", tx.maskedTail)
+    }
+
+    @Test
+    fun `legacy ansar and ghavamin senders map to sepah`() {
+        val ansar = IranianBankSmsParser.parse("ANSAR", "برداشت 250,000 ریال مانده 900,000 ریال", now)
+        assertEquals("sepah", (ansar as SmsParseOutcome.Transaction).tx.bankId)
+
+        val ghavamin = IranianBankSmsParser.parse("GHAVAMIN", "واریز 500,000 ریال مانده 1,400,000 ریال", now)
+        assertEquals("sepah", (ghavamin as SmsParseOutcome.Transaction).tx.bankId)
+    }
+
+    @Test
+    fun `supports blu and dima digital banks`() {
+        val blu = IranianBankSmsParser.parse("BLU", "خرید 120,000 تومان از فروشگاه نمونه مانده 880,000 تومان", now)
+        val bluTx = (blu as SmsParseOutcome.Transaction).tx
+        assertEquals("blu", bluTx.bankId)
+        assertEquals(1_200_000L, bluTx.amountRial) // Toman converted to exact Rial
+        assertEquals(8_800_000L, bluTx.resultingBalanceRial)
+
+        val dima = IranianBankSmsParser.parse("DIMA", "واریز 500,000 ریال موجودی 1,000,000 ریال", now)
+        assertEquals("dima", (dima as SmsParseOutcome.Transaction).tx.bankId)
+    }
+
+    @Test
+    fun `destination bank name inside transfer body does not steal bank identity`() {
+        val res = IranianBankSmsParser.parse(
+            "MELLI",
+            "برداشت از حساب شما به بانک صادرات مبلغ 300,000 ریال مانده 700,000 ریال",
+            now
+        )
+        val tx = (res as SmsParseOutcome.Transaction).tx
+        assertEquals("melli", tx.bankId)
+        assertEquals(TxDirection.OUT, tx.direction)
+    }
+
+    @Test
+    fun `promotional link sms and balance substring trap are ignored`() {
+        val promo = IranianBankSmsParser.parse(
+            "MELLAT",
+            "تخفیف ویژه! موجودی انبار محدود است همین حالا خرید کنید https://example.ir/promo",
+            now
+        )
+        assertTrue(promo is SmsParseOutcome.Ignored)
+
+        val welcome = IranianBankSmsParser.parse("SAMAN", "به سامانه اینترنت بانک خوش آمدید.", now)
+        assertTrue(welcome is SmsParseOutcome.Ignored)
+    }
+
+    @Test
+    fun `card number after balance label is never treated as balance`() {
+        val res = IranianBankSmsParser.parse(
+            "SAMAN",
+            "خرید مبلغ 200,000 ریال موجودی: 6219861012345678",
+            now
+        )
+        val tx = (res as SmsParseOutcome.Transaction).tx
+        assertNull(tx.resultingBalanceRial)
+        assertEquals(200_000L, tx.amountRial)
+    }
+
+    @Test
+    fun `fee only message is parsed as withdrawal`() {
+        val res = IranianBankSmsParser.parse(
+            "TEJARAT",
+            "کارمزد مبلغ 12,000 ریال کسر شد مانده 488,000 ریال",
+            now
+        )
+        val tx = (res as SmsParseOutcome.Transaction).tx
+        assertEquals(TxDirection.OUT, tx.direction)
+        assertEquals(12_000L, tx.amountRial)
+        assertEquals("FEE", tx.txType)
+    }
+
+    @Test
+    fun `trailing minus overdraft format parses as withdrawal`() {
+        val res = IranianBankSmsParser.parse(
+            "PASARGAD",
+            "حساب ***1122 مبلغ 350,000- ریال مانده 1,200,000 ریال",
+            now
+        )
+        val tx = (res as SmsParseOutcome.Transaction).tx
+        assertEquals(TxDirection.OUT, tx.direction)
+        assertEquals(350_000L, tx.amountRial)
+    }
+
+    @Test
+    fun `latest balance wins when multiple balances appear`() {
+        val res = IranianBankSmsParser.parse(
+            "SADERAT",
+            "برداشت 100,000 ریال مانده: 900,000 ریال کارمزد کسر شد مانده: 890,000 ریال",
+            now
+        )
+        val tx = (res as SmsParseOutcome.Transaction).tx
+        assertEquals(890_000L, tx.resultingBalanceRial)
+    }
+
+    @Test
+    fun `otp purchase sms extracts merchant hint without ever storing otp code`() {
+        val res = IranianBankSmsParser.parse(
+            "SAMAN",
+            "رمز123456 مبلغ 450,000 ریال فروشگاه: کافه نمونه",
+            now
+        )
+        assertTrue(res is SmsParseOutcome.MerchantHintOnly)
+        val hint = (res as SmsParseOutcome.MerchantHintOnly).hint
+        assertTrue(hint.merchantName.contains("کافه"))
+        assertFalse(hint.toString().contains("123456"))
+
+        val glued = IranianBankSmsParser.parse("BLU", "code998877 مبلغ 100000 ریال پذیرنده: سوپر نمونه", now)
+        assertTrue(glued is SmsParseOutcome.MerchantHintOnly)
+        assertFalse(glued.toString().contains("998877"))
+    }
+
+    @Test
+    fun `ambiguous bank sms goes to review queue and never crashes`() {
+        val review = IranianBankSmsParser.parse("MELLAT", "اطلاع‌رسانی تراکنش حساب شما ثبت شد", now)
+        assertTrue(review is SmsParseOutcome.NeedsReview)
+
+        val garbage = IranianBankSmsParser.parse("", "\u0000\n\t!!!???###", now)
+        assertTrue(garbage is SmsParseOutcome.Ignored)
+    }
+
+    @Test
+    fun `legacy mellat sms without bank name still recognized`() {
+        val res = IranianBankSmsParser.parse(
+            "3000999",
+            "حساب ***2233 برداشت 100,000 ریال مانده: 500,000 ریال 03/15-14:20",
+            now
+        )
+        assertTrue(res is SmsParseOutcome.Transaction)
+        assertEquals("mellat", (res as SmsParseOutcome.Transaction).tx.bankId)
+    }
+}

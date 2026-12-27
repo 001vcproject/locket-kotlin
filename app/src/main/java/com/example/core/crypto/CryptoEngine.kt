@@ -1,0 +1,278 @@
+package com.example.core.crypto
+
+import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import com.example.core.util.AppError
+import com.example.core.util.AppResult
+import com.example.core.util.SafeLogger
+import java.nio.charset.StandardCharsets
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+/** Encrypted blob holding base64 ciphertext and 12-byte GCM IV. */
+data class CipherPayload(
+    val ciphertextBase64: String,
+    val ivBase64: String
+)
+
+/** Wrapper storing an encrypted Data Encryption Key (DEK) alongside KDF parameters. */
+data class WrappedKey(
+    val wrappedBase64: String,
+    val ivBase64: String,
+    val saltBase64: String,
+    val iterations: Int
+)
+
+/**
+ * Pure JVM-compatible cryptographic engine (AES-256-GCM + PBKDF2-HMAC-SHA256 + CSPRNG).
+ * Fully supports non-Latin / Persian passwords via explicit UTF-8 encoding.
+ */
+object CryptoEngine {
+    private const val AES_GCM = "AES/GCM/NoPadding"
+    private const val GCM_TAG_BITS = 128
+    private const val GCM_IV_BYTES = 12
+    private const val KEY_BYTES = 32
+    const val DEFAULT_KDF_ITERATIONS = 120_000
+    private val secureRandom = SecureRandom()
+
+    private val RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+    fun b64Encode(bytes: ByteArray): String = Base64.encodeToString(bytes, Base64.NO_WRAP)
+    fun b64Decode(str: String): ByteArray = Base64.decode(str, Base64.NO_WRAP)
+
+    fun generateRandomBytes(length: Int): ByteArray = ByteArray(length).also { secureRandom.nextBytes(it) }
+
+    fun generateDek(): ByteArray = generateRandomBytes(KEY_BYTES)
+
+    /** Generates a human-friendly one-time recovery key (8 groups of 4 unambiguous chars). */
+    fun generateRecoveryKey(): String {
+        val groups = (0 until 8).map {
+            buildString(4) {
+                repeat(4) {
+                    append(RECOVERY_ALPHABET[secureRandom.nextInt(RECOVERY_ALPHABET.length)])
+                }
+            }
+        }
+        return groups.joinToString("-")
+    }
+
+    fun normalizeRecoveryKey(input: String): String =
+        input.uppercase().replace(Regex("[^A-Z0-9]"), "")
+
+    /** Derives a 256-bit key using PBKDF2-HMAC-SHA256 over UTF-8 bytes (supports Persian passwords). */
+    fun deriveKey(secret: String, salt: ByteArray, iterations: Int = DEFAULT_KDF_ITERATIONS): ByteArray {
+        // PBKDF2WithHmacSHA256 takes CharArray; normalize non-ASCII consistently via UTF-8 hex-free bytes
+        val utf8Bytes = secret.toByteArray(StandardCharsets.UTF_8)
+        val charEncoded = CharArray(utf8Bytes.size) { (utf8Bytes[it].toInt() and 0xFF).toChar() }
+        val spec = PBEKeySpec(charEncoded, salt, iterations, KEY_BYTES * 8)
+        return try {
+            val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            factory.generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+            charEncoded.fill('\u0000')
+            utf8Bytes.fill(0)
+        }
+    }
+
+    /** Hashes an arbitrary secret (e.g., PIN) with random salt for storage verification only. */
+    fun hashSecret(secret: String, salt: ByteArray, iterations: Int = 60_000): String =
+        b64Encode(deriveKey(secret, salt, iterations))
+
+    fun constantTimeEquals(a: String, b: String): Boolean {
+        val ab = a.toByteArray(StandardCharsets.UTF_8)
+        val bb = b.toByteArray(StandardCharsets.UTF_8)
+        return MessageDigest.isEqual(ab, bb)
+    }
+
+    fun sha256Hex(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(input.toByteArray(StandardCharsets.UTF_8))
+        return buildString(digest.size * 2) {
+            for (b in digest) append("%02x".format(b))
+        }
+    }
+
+    fun encryptAesGcm(plaintext: ByteArray, keyBytes: ByteArray): CipherPayload {
+        val iv = generateRandomBytes(GCM_IV_BYTES)
+        val cipher = Cipher.getInstance(AES_GCM)
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+        val encrypted = cipher.doFinal(plaintext)
+        return CipherPayload(b64Encode(encrypted), b64Encode(iv))
+    }
+
+    fun decryptAesGcm(payload: CipherPayload, keyBytes: ByteArray): AppResult<ByteArray> = try {
+        val cipher = Cipher.getInstance(AES_GCM)
+        val iv = b64Decode(payload.ivBase64)
+        val ct = b64Decode(payload.ciphertextBase64)
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+        AppResult.Ok(cipher.doFinal(ct))
+    } catch (e: Exception) {
+        SafeLogger.e("Crypto", "AES-GCM decryption failed", e.javaClass.simpleName)
+        AppResult.Err(AppError.EncryptionFailed)
+    }
+
+    fun encryptString(plaintext: String, keyBytes: ByteArray): CipherPayload =
+        encryptAesGcm(plaintext.toByteArray(StandardCharsets.UTF_8), keyBytes)
+
+    fun decryptString(payload: CipherPayload, keyBytes: ByteArray): AppResult<String> =
+        decryptAesGcm(payload, keyBytes).map { String(it, StandardCharsets.UTF_8) }
+
+    fun wrapDekWithSecret(
+        dek: ByteArray,
+        secret: String,
+        iterations: Int = DEFAULT_KDF_ITERATIONS
+    ): WrappedKey {
+        val salt = generateRandomBytes(16)
+        val kek = deriveKey(secret, salt, iterations)
+        return try {
+            val payload = encryptAesGcm(dek, kek)
+            WrappedKey(
+                wrappedBase64 = payload.ciphertextBase64,
+                ivBase64 = payload.ivBase64,
+                saltBase64 = b64Encode(salt),
+                iterations = iterations
+            )
+        } finally {
+            kek.fill(0)
+        }
+    }
+
+    fun unwrapDekWithSecret(
+        wrapped: WrappedKey,
+        secret: String
+    ): AppResult<ByteArray> {
+        val salt = runCatching { b64Decode(wrapped.saltBase64) }.getOrNull()
+            ?: return AppResult.Err(AppError.EncryptionFailed)
+        val kek = deriveKey(secret, salt, wrapped.iterations)
+        return try {
+            decryptAesGcm(CipherPayload(wrapped.wrappedBase64, wrapped.ivBase64), kek)
+        } finally {
+            kek.fill(0)
+        }
+    }
+}
+
+/** Abstraction over Android Keystore so crypto services stay testable on the JVM. */
+interface KeystoreProvider {
+    fun encryptWithDeviceKey(plaintext: ByteArray): CipherPayload
+    fun decryptWithDeviceKey(payload: CipherPayload): AppResult<ByteArray>
+    fun createBiometricEncryptCipher(): Cipher?
+    fun createBiometricDecryptCipher(ivBase64: String): Cipher?
+    fun clearDeviceKey()
+}
+
+/** Production Android Keystore provider (hardware-backed when available). */
+class AndroidKeystoreProvider : KeystoreProvider {
+    private val keyStore: KeyStore by lazy {
+        KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    }
+
+    private fun getOrCreateDeviceKey(): SecretKey {
+        val existing = keyStore.getKey(DEVICE_KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val spec = KeyGenParameterSpec.Builder(
+            DEVICE_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build()
+        generator.init(spec)
+        return generator.generateKey()
+    }
+
+    private fun getOrCreateBiometricKey(): SecretKey {
+        val existing = keyStore.getKey(BIOMETRIC_KEY_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
+        val builder = KeyGenParameterSpec.Builder(
+            BIOMETRIC_KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+        )
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .setUserAuthenticationRequired(true)
+            .setInvalidatedByBiometricEnrollment(true)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        }
+        generator.init(builder.build())
+        return generator.generateKey()
+    }
+
+    override fun encryptWithDeviceKey(plaintext: ByteArray): CipherPayload {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateDeviceKey())
+        val ct = cipher.doFinal(plaintext)
+        return CipherPayload(CryptoEngine.b64Encode(ct), CryptoEngine.b64Encode(cipher.iv))
+    }
+
+    override fun decryptWithDeviceKey(payload: CipherPayload): AppResult<ByteArray> = try {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        val iv = CryptoEngine.b64Decode(payload.ivBase64)
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateDeviceKey(), GCMParameterSpec(128, iv))
+        AppResult.Ok(cipher.doFinal(CryptoEngine.b64Decode(payload.ciphertextBase64)))
+    } catch (e: Exception) {
+        SafeLogger.e("Keystore", "Device key decryption failed", e.javaClass.simpleName)
+        AppResult.Err(AppError.EncryptionFailed)
+    }
+
+    override fun createBiometricEncryptCipher(): Cipher? = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricKey())
+        cipher
+    }.getOrNull()
+
+    override fun createBiometricDecryptCipher(ivBase64: String): Cipher? = runCatching {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            getOrCreateBiometricKey(),
+            GCMParameterSpec(128, CryptoEngine.b64Decode(ivBase64))
+        )
+        cipher
+    }.getOrNull()
+
+    override fun clearDeviceKey() {
+        runCatching { keyStore.deleteEntry(DEVICE_KEY_ALIAS) }
+        runCatching { keyStore.deleteEntry(BIOMETRIC_KEY_ALIAS) }
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val DEVICE_KEY_ALIAS = "locket_device_key_v1"
+        private const val BIOMETRIC_KEY_ALIAS = "locket_biometric_dek_v1"
+    }
+}
+
+/** Pure JVM in-memory provider used solely in automated tests (never in production). */
+class InMemoryKeystoreProvider : KeystoreProvider {
+    private var keyBytes = CryptoEngine.generateDek()
+
+    override fun encryptWithDeviceKey(plaintext: ByteArray): CipherPayload =
+        CryptoEngine.encryptAesGcm(plaintext, keyBytes)
+
+    override fun decryptWithDeviceKey(payload: CipherPayload): AppResult<ByteArray> =
+        CryptoEngine.decryptAesGcm(payload, keyBytes)
+
+    override fun createBiometricEncryptCipher(): Cipher? = null
+    override fun createBiometricDecryptCipher(ivBase64: String): Cipher? = null
+    override fun clearDeviceKey() {
+        keyBytes.fill(0)
+        keyBytes = CryptoEngine.generateDek()
+    }
+}

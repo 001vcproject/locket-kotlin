@@ -1,0 +1,644 @@
+package com.example.modules.accounting
+
+import com.example.core.data.*
+import com.example.core.util.AppResult
+import com.example.core.util.JalaliCalendar
+import com.example.core.util.Money
+import com.example.core.util.PersianFormat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import java.util.UUID
+
+/** Raw SMS input passed into the accounting ingestion pipeline. */
+data class RawSmsInput(
+    val sender: String,
+    val body: String,
+    val receivedAtMillis: Long
+)
+
+/**
+ * Clean abstraction for SMS ingestion.
+ * Active compliant implementation uses zero-permission user Share/Paste/File import.
+ * Direct SMS BroadcastReceiver/ContentResolver can be plugged in behind this same
+ * interface only if the user explicitly opts out of Creator Program compliance.
+ */
+interface SmsSource {
+    val isDirectSmsEnabled: Boolean
+    val descriptionFa: String
+    suspend fun readMessagesInWindow(sinceMillis: Long): List<RawSmsInput>
+}
+
+class CompliantUserProvidedSmsSource : SmsSource {
+    override val isDirectSmsEnabled: Boolean = false
+    override val descriptionFa: String =
+        "در نسخه سازگار با برنامه سازندگان گوگل پلی، دسترسی مستقیم پیامک فعال نیست. می‌توانید پیامک‌های بانکی را از طریق دکمه «اشتراک‌گذاری»، چسباندن متن یا وارد کردن فایل متنی به لاکت بدهید."
+
+    override suspend fun readMessagesInWindow(sinceMillis: Long): List<RawSmsInput> = emptyList()
+}
+
+data class ImportProgress(
+    val active: Boolean = false,
+    val processed: Int = 0,
+    val total: Int = 0,
+    val foundBankIds: Set<String> = emptySet(),
+    val addedTransactions: Int = 0,
+    val queuedForReview: Int = 0,
+    val skippedDuplicates: Int = 0,
+    val cancelled: Boolean = false,
+    val finished: Boolean = false
+) {
+    val percent: Int get() = if (total <= 0) 0 else ((processed * 100) / total).coerceIn(0, 100)
+}
+
+data class MonthlyReport(
+    val jalaliYear: Int,
+    val jalaliMonth: Int,
+    val incomeRial: Long,
+    val expenseRial: Long,
+    val netRial: Long,
+    val prevMonthNetRial: Long,
+    val feeRial: Long,
+    val internalTransferRial: Long,
+    val adjustmentRial: Long,
+    val categoryBreakdown: List<Pair<String, Long>>, // categoryNameFa -> totalRial
+    val dailyBreakdown: List<Pair<Int, Pair<Long, Long>>>, // day -> (inRial, outRial)
+    val topMerchants: List<Pair<String, Long>>
+)
+
+class AccountingRepository(
+    private val accountingDao: AccountingDao,
+    private val alertsDao: AlertsDao,
+    val smsSource: SmsSource = CompliantUserProvidedSmsSource()
+) {
+    private val _importProgress = MutableStateFlow(ImportProgress())
+    val importProgress: StateFlow<ImportProgress> = _importProgress.asStateFlow()
+
+    @Volatile private var cancelRequested = false
+
+    fun cancelImport() { cancelRequested = true }
+
+    fun observeSenders(accountId: String): Flow<List<BankSenderEntity>> = accountingDao.observeSenders(accountId)
+    fun observeBankAccounts(accountId: String): Flow<List<BankAccountEntity>> = accountingDao.observeBankAccounts(accountId)
+    fun observeTransactions(accountId: String): Flow<List<BankTransactionEntity>> = accountingDao.observeTransactions(accountId)
+    fun observeCategories(accountId: String): Flow<List<CategoryEntity>> = accountingDao.observeCategories(accountId)
+    fun observeReviewQueue(accountId: String): Flow<List<ReviewQueueEntity>> = accountingDao.observeReviewQueue(accountId)
+    fun observeDiscrepancies(accountId: String): Flow<List<DiscrepancyEntity>> = accountingDao.observeDiscrepancies(accountId)
+
+    suspend fun ensureDefaultCategories(accountId: String) {
+        if (accountingDao.getCategoriesOnce(accountId).isEmpty()) {
+            accountingDao.upsertCategories(DefaultCategories.createDefaults(accountId, System.currentTimeMillis()))
+        }
+    }
+
+    /** Parses a batch of pasted/shared/file-imported SMS text blocks separated by blank lines or `---`. */
+    suspend fun ingestRawTextBlock(
+        accountId: String,
+        defaultSender: String,
+        rawBlock: String,
+        onTxRecorded: ((BankTransactionEntity) -> Unit)? = null
+    ): ImportProgress {
+        val parts = rawBlock.split(Regex("(?m)^---+$|\\n{2,}")).map { it.trim() }.filter { it.isNotEmpty() }
+        val inputs = parts.map { part ->
+            val lines = part.lines()
+            if (lines.size >= 2 && (lines.first().startsWith("فرستنده:") || lines.first().startsWith("From:"))) {
+                val sender = lines.first().substringAfter(":").trim()
+                val body = lines.drop(1).joinToString("\n").trim()
+                RawSmsInput(sender.ifBlank { defaultSender }, body, System.currentTimeMillis())
+            } else {
+                RawSmsInput(defaultSender.ifBlank { "BANK" }, part, System.currentTimeMillis())
+            }
+        }
+        return importMessages(
+            accountId = accountId,
+            messages = inputs,
+            windowSinceMillis = 0L,
+            detectInternalTransfers = true,
+            autoSuggest = true,
+            onTxRecorded = onTxRecorded
+        )
+    }
+
+    /**
+     * Exact idempotent SMS import with progress, cancellation, deduplication,
+     * sender approval evaluation, reconciliation, and internal-transfer detection.
+     */
+    suspend fun importMessages(
+        accountId: String,
+        messages: List<RawSmsInput>,
+        windowSinceMillis: Long,
+        detectInternalTransfers: Boolean,
+        autoSuggest: Boolean,
+        onTxRecorded: ((BankTransactionEntity) -> Unit)? = null
+    ): ImportProgress {
+        ensureDefaultCategories(accountId)
+        cancelRequested = false
+        val filtered = messages.filter { it.receivedAtMillis >= windowSinceMillis }
+        val foundBanks = linkedSetOf<String>()
+        var added = 0
+        var reviewed = 0
+        var dupes = 0
+        val now = System.currentTimeMillis()
+        accountingDao.purgeExpiredOtpHints(now)
+
+        _importProgress.value = ImportProgress(active = true, processed = 0, total = filtered.size)
+
+        val touchedAccountIds = linkedSetOf<String>()
+        val learnedRules = accountingDao.getSuggestionRules(accountId)
+
+        try {
+            filtered.forEachIndexed { index, sms ->
+                if (cancelRequested) {
+                    val cancelledState = ImportProgress(
+                        active = false, processed = index, total = filtered.size,
+                        foundBankIds = foundBanks, addedTransactions = added,
+                        queuedForReview = reviewed, skippedDuplicates = dupes,
+                        cancelled = true, finished = false
+                    )
+                    _importProgress.value = cancelledState
+                    return cancelledState
+                }
+
+                when (val outcome = IranianBankSmsParser.parse(sms.sender, sms.body, sms.receivedAtMillis)) {
+                    is SmsParseOutcome.Ignored -> Unit
+                    is SmsParseOutcome.MerchantHintOnly -> {
+                        accountingDao.upsertOtpHint(
+                            OtpMerchantHintEntity(
+                                id = UUID.randomUUID().toString(),
+                                accountId = accountId,
+                                merchantName = outcome.hint.merchantName,
+                                amountRial = outcome.hint.amountRial,
+                                createdAt = outcome.hint.createdAtMillis,
+                                expiresAt = outcome.hint.createdAtMillis + SEVEN_DAYS_MS
+                            )
+                        )
+                    }
+                    is SmsParseOutcome.NeedsReview -> {
+                        val c = outcome.candidate
+                        c.bankIdHint?.let { foundBanks.add(it) }
+                        accountingDao.upsertReviewItem(
+                            ReviewQueueEntity(
+                                id = UUID.randomUUID().toString(),
+                                accountId = accountId,
+                                senderAddress = c.senderAddress,
+                                bankIdHint = c.bankIdHint,
+                                extractedAmountRial = c.extractedAmountRial,
+                                extractedBalanceRial = c.extractedBalanceRial,
+                                extractedTail = c.extractedTail,
+                                reasonFa = c.reasonFa,
+                                receivedAt = c.receivedAtMillis
+                            )
+                        )
+                        reviewed++
+                    }
+                    is SmsParseOutcome.Transaction -> {
+                        val parsed = outcome.tx
+                        foundBanks.add(parsed.bankId)
+                        val existingSenders = accountingDao.getSendersOnce(accountId)
+                        val decision = SenderApprovalEngine.evaluateNewSender(
+                            sms.sender, parsed.bankId, existingSenders
+                        )
+
+                        // Upsert sender summary (without storing raw SMS!)
+                        val existingSender = accountingDao.findSender(accountId, sms.sender)
+                        val status = when (decision) {
+                            SenderDecision.APPROVE, SenderDecision.AUTO_APPROVE -> "APPROVED"
+                            SenderDecision.KEEP_REJECTED -> "REJECTED"
+                            SenderDecision.PENDING -> existingSender?.status ?: "PENDING"
+                        }
+                        val senderEntity = BankSenderEntity(
+                            id = existingSender?.id ?: UUID.randomUUID().toString(),
+                            accountId = accountId,
+                            senderAddress = sms.sender,
+                            bankId = existingSender?.bankId ?: parsed.bankId,
+                            status = status,
+                            autoApproved = existingSender?.autoApproved ?: (decision == SenderDecision.AUTO_APPROVE),
+                            lastBalanceRial = parsed.resultingBalanceRial ?: existingSender?.lastBalanceRial,
+                            lastAmountRial = parsed.amountRial,
+                            lastDirection = parsed.direction.name,
+                            lastMessageAt = maxOf(parsed.occurredAtMillis, existingSender?.lastMessageAt ?: 0L),
+                            messageCount = (existingSender?.messageCount ?: 0) + 1,
+                            maskedTail = parsed.maskedTail ?: existingSender?.maskedTail,
+                            createdAt = existingSender?.createdAt ?: now,
+                            updatedAt = now
+                        )
+                        accountingDao.upsertSender(senderEntity)
+
+                        if (status == "PENDING" && existingSender == null) {
+                            val bankName = IranianBanks.byId(parsed.bankId).nameFa
+                            alertsDao.upsertAlert(
+                                AppAlertEntity(
+                                    id = UUID.randomUUID().toString(),
+                                    accountId = accountId,
+                                    alertKind = "PENDING_SENDER",
+                                    title = "فرستنده بانکی جدید برای تأیید",
+                                    message = "$bankName (${sms.sender}) شناسایی شد و منتظر تأیید شماست.",
+                                    targetRoute = "accounting_senders",
+                                    targetId = senderEntity.id,
+                                    createdAt = now
+                                )
+                            )
+                        }
+
+                        // Only APPROVED senders write transactions to the ledger
+                        if (status == "APPROVED") {
+                            if (accountingDao.hasFingerprint(accountId, parsed.fingerprint)) {
+                                dupes++
+                            } else {
+                                val bankAccount = findOrCreateBankAccount(accountId, parsed.bankId, parsed.maskedTail, now)
+                                touchedAccountIds.add(bankAccount.id)
+
+                                // Optional non-ambiguous OTP merchant enrichment (no OTP stored!)
+                                val otpHints = accountingDao.getActiveOtpHints(accountId, now)
+                                    .filter { h -> h.amountRial == null || h.amountRial == parsed.amountRial }
+                                val merchantFinal = parsed.merchantOrCounterparty.ifBlank {
+                                    if (otpHints.size == 1) otpHints.first().merchantName else ""
+                                }
+
+                                val suggested = if (autoSuggest) {
+                                    DefaultCategories.suggestCategoryId(
+                                        accountId = accountId,
+                                        txType = parsed.txType,
+                                        channel = parsed.channel,
+                                        merchant = merchantFinal,
+                                        direction = parsed.direction.name,
+                                        learnedRules = learnedRules
+                                    )
+                                } else null
+
+                                val entity = BankTransactionEntity(
+                                    id = UUID.randomUUID().toString(),
+                                    accountId = accountId,
+                                    bankAccountId = bankAccount.id,
+                                    bankId = parsed.bankId,
+                                    fingerprint = parsed.fingerprint,
+                                    direction = parsed.direction.name,
+                                    amountRial = parsed.amountRial,
+                                    resultingBalanceRial = parsed.resultingBalanceRial,
+                                    feeRial = parsed.feeRial,
+                                    maskedTail = parsed.maskedTail,
+                                    occurredAt = parsed.occurredAtMillis,
+                                    arrivalAt = parsed.arrivalAtMillis,
+                                    txType = parsed.txType,
+                                    channel = parsed.channel,
+                                    merchantOrCounterparty = merchantFinal,
+                                    suggestedCategoryId = suggested,
+                                    createdAt = now,
+                                    updatedAt = now
+                                )
+                                val inserted = accountingDao.insertTransactionIgnore(entity)
+                                if (inserted != -1L) {
+                                    added++
+                                    onTxRecorded?.invoke(entity)
+                                } else {
+                                    dupes++
+                                }
+                            }
+                        }
+                    }
+                }
+
+                _importProgress.value = ImportProgress(
+                    active = true, processed = index + 1, total = filtered.size,
+                    foundBankIds = foundBanks, addedTransactions = added,
+                    queuedForReview = reviewed, skippedDuplicates = dupes
+                )
+            }
+
+            // Reconcile every touched account & always keep latest bank-stated balance
+            for (baId in touchedAccountIds) {
+                reconcileBankAccount(accountId, baId, fullHistory = windowSinceMillis == 0L)
+            }
+
+            if (detectInternalTransfers) {
+                runInternalTransferDetection(accountId)
+            }
+
+            val done = ImportProgress(
+                active = false, processed = filtered.size, total = filtered.size,
+                foundBankIds = foundBanks, addedTransactions = added,
+                queuedForReview = reviewed, skippedDuplicates = dupes,
+                finished = true
+            )
+            _importProgress.value = done
+            return done
+        } catch (ce: CancellationException) {
+            throw ce
+        }
+    }
+
+    suspend fun reconcileBankAccount(accountId: String, bankAccountId: String, fullHistory: Boolean = false) {
+        val txs = accountingDao.getAccountTransactionsOnce(accountId, bankAccountId)
+        val (latestBalance, discrepancies) = ReconciliationEngine.reconcileAccount(bankAccountId, txs, fullHistory)
+        val bankAcc = accountingDao.getBankAccountsOnce(accountId).firstOrNull { it.id == bankAccountId }
+        if (bankAcc != null && latestBalance != null) {
+            val latestTs = txs.maxOfOrNull { it.occurredAt } ?: bankAcc.latestBalanceAt
+            accountingDao.upsertBankAccount(
+                bankAcc.copy(
+                    latestBalanceRial = latestBalance,
+                    latestBalanceAt = latestTs,
+                    updatedAt = System.currentTimeMillis(),
+                    version = bankAcc.version + 1
+                )
+            )
+        }
+        val now = System.currentTimeMillis()
+        for (d in discrepancies) {
+            val discId = UUID.randomUUID().toString()
+            accountingDao.upsertDiscrepancy(
+                DiscrepancyEntity(
+                    id = discId,
+                    accountId = accountId,
+                    bankAccountId = bankAccountId,
+                    expectedBalanceRial = d.expectedBalanceRial,
+                    bankStatedBalanceRial = d.bankStatedBalanceRial,
+                    differenceRial = d.differenceRial,
+                    detectedAt = d.detectedAtMillis
+                )
+            )
+            alertsDao.upsertAlert(
+                AppAlertEntity(
+                    id = UUID.randomUUID().toString(),
+                    accountId = accountId,
+                    alertKind = "DISCREPANCY",
+                    title = "اختلاف موجودی نیاز به بررسی دارد",
+                    message = "اختلاف تراز بیش از ۵٬۰۰۰ تومان شناسایی شد.",
+                    targetRoute = "accounting_discrepancies",
+                    targetId = discId,
+                    createdAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun runInternalTransferDetection(accountId: String) {
+        val allTxs = accountingDao.getTransactionsOnce(accountId)
+        val matches = ReconciliationEngine.detectInternalTransfers(allTxs)
+        val txMap = allTxs.associateBy { it.id }
+        val now = System.currentTimeMillis()
+        for (m in matches) {
+            val outTx = txMap[m.outgoingTxId] ?: continue
+            val inTx = txMap[m.incomingTxId] ?: continue
+            accountingDao.upsertTransaction(
+                outTx.copy(
+                    isInternalTransfer = true,
+                    internalTransferPairId = inTx.id,
+                    direction = "NEUTRAL",
+                    categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
+                    updatedAt = now,
+                    version = outTx.version + 1
+                )
+            )
+            accountingDao.upsertTransaction(
+                inTx.copy(
+                    isInternalTransfer = true,
+                    internalTransferPairId = outTx.id,
+                    direction = "NEUTRAL",
+                    categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
+                    updatedAt = now,
+                    version = inTx.version + 1
+                )
+            )
+        }
+    }
+
+    /** Marks a paired internal transfer as NOT an internal transfer (user override). */
+    suspend fun unmarkInternalTransfer(txId: String) {
+        val tx = accountingDao.findTransactionById(txId) ?: return
+        val now = System.currentTimeMillis()
+        val pair = tx.internalTransferPairId?.let { accountingDao.findTransactionById(it) }
+        accountingDao.upsertTransaction(
+            tx.copy(
+                isInternalTransfer = false,
+                internalTransferPairId = null,
+                internalTransferExcluded = true,
+                direction = if (tx.txType == "TRANSFER" && pair != null && tx.amountRial >= pair.amountRial) "OUT" else "IN",
+                categoryId = null,
+                updatedAt = now,
+                version = tx.version + 1
+            )
+        )
+        if (pair != null) {
+            accountingDao.upsertTransaction(
+                pair.copy(
+                    isInternalTransfer = false,
+                    internalTransferPairId = null,
+                    internalTransferExcluded = true,
+                    direction = if (tx.amountRial >= pair.amountRial) "IN" else "OUT",
+                    categoryId = null,
+                    updatedAt = now,
+                    version = pair.version + 1
+                )
+            )
+        }
+    }
+
+    /** Creates a neutral balance-adjustment entry ONLY after explicit user confirmation (never typed). */
+    suspend fun confirmDiscrepancyAdjustment(discrepancy: DiscrepancyEntity) {
+        val bankAcc = accountingDao.getBankAccountsOnce(discrepancy.accountId)
+            .firstOrNull { it.id == discrepancy.bankAccountId } ?: return
+        val now = System.currentTimeMillis()
+        val adjId = UUID.randomUUID().toString()
+        val adjTx = BankTransactionEntity(
+            id = adjId,
+            accountId = discrepancy.accountId,
+            bankAccountId = bankAcc.id,
+            bankId = bankAcc.bankId,
+            fingerprint = "ADJ_${discrepancy.id}",
+            direction = "NEUTRAL",
+            amountRial = discrepancy.differenceRial,
+            resultingBalanceRial = discrepancy.bankStatedBalanceRial,
+            occurredAt = now,
+            arrivalAt = now,
+            txType = "ADJUSTMENT",
+            channel = "تعدیل تراز",
+            merchantOrCounterparty = "تعدیل اختلاف موجودی",
+            categoryId = "${discrepancy.accountId}_${DefaultCategories.CAT_OPENING_BALANCE}",
+            reason = "ثبت‌شده با تأیید کاربر پس از بررسی اختلاف موجودی",
+            isAdjustment = true,
+            createdAt = now,
+            updatedAt = now
+        )
+        accountingDao.upsertTransaction(adjTx)
+        accountingDao.upsertDiscrepancy(discrepancy.copy(resolved = true, adjustmentTxId = adjId))
+    }
+
+    suspend fun approveSender(sender: BankSenderEntity) {
+        accountingDao.upsertSender(sender.copy(status = "APPROVED", autoApproved = false, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun rejectSender(sender: BankSenderEntity) {
+        accountingDao.upsertSender(sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun revokeSender(sender: BankSenderEntity) {
+        accountingDao.upsertSender(sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis()))
+    }
+
+    suspend fun updateBankAccount(account: BankAccountEntity) {
+        accountingDao.upsertBankAccount(account.copy(updatedAt = System.currentTimeMillis(), version = account.version + 1))
+    }
+
+    suspend fun updateTransactionDetails(
+        tx: BankTransactionEntity,
+        categoryId: String?,
+        reason: String,
+        learnRule: Boolean = true
+    ) {
+        val now = System.currentTimeMillis()
+        accountingDao.upsertTransaction(
+            tx.copy(
+                categoryId = categoryId,
+                reason = reason.trim(),
+                updatedAt = now,
+                version = tx.version + 1
+            )
+        )
+        if (learnRule && categoryId != null && tx.merchantOrCounterparty.isNotBlank()) {
+            val key = PersianFormat.searchKey(tx.merchantOrCounterparty)
+            val existing = accountingDao.getSuggestionRules(tx.accountId).firstOrNull { it.matchKey == key }
+            accountingDao.upsertSuggestionRule(
+                SuggestionRuleEntity(
+                    id = existing?.id ?: UUID.randomUUID().toString(),
+                    accountId = tx.accountId,
+                    matchKey = key,
+                    categoryId = categoryId,
+                    hitCount = (existing?.hitCount ?: 0) + 1,
+                    updatedAt = now
+                )
+            )
+        }
+    }
+
+    suspend fun acceptSuggestedCategory(tx: BankTransactionEntity) {
+        val suggested = tx.suggestedCategoryId ?: return
+        updateTransactionDetails(tx, suggested, tx.reason, learnRule = true)
+    }
+
+    suspend fun addCategory(accountId: String, nameFa: String, kind: String): AppResult<CategoryEntity> {
+        val clean = nameFa.trim()
+        if (clean.isEmpty()) return AppResult.Err(com.example.core.util.AppError.Validation("نام دسته‌بندی نمی‌تواند خالی باشد."))
+        val entity = CategoryEntity(
+            id = UUID.randomUUID().toString(),
+            accountId = accountId,
+            nameFa = clean,
+            kind = kind,
+            isDefault = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        accountingDao.upsertCategory(entity)
+        return AppResult.Ok(entity)
+    }
+
+    suspend fun renameCategory(cat: CategoryEntity, newName: String) {
+        if (newName.trim().isNotEmpty()) {
+            accountingDao.upsertCategory(cat.copy(nameFa = newName.trim(), updatedAt = System.currentTimeMillis(), version = cat.version + 1))
+        }
+    }
+
+    suspend fun toggleCategoryHidden(cat: CategoryEntity) {
+        accountingDao.upsertCategory(cat.copy(hidden = !cat.hidden, updatedAt = System.currentTimeMillis(), version = cat.version + 1))
+    }
+
+    /** Computes an exact Jalali monthly report using exact Rial sums (converted to Toman ONLY at display). */
+    fun computeMonthlyReport(
+        year: Int,
+        month: Int,
+        transactions: List<BankTransactionEntity>,
+        categories: List<CategoryEntity>
+    ): MonthlyReport {
+        val (start, end) = JalaliCalendar.monthBoundsMillis(year, month)
+        val prev = JalaliCalendar.addMonths(com.example.core.util.JalaliDate(year, month, 1), -1)
+        val (pStart, pEnd) = JalaliCalendar.monthBoundsMillis(prev.year, prev.month)
+
+        val monthTxs = transactions.filter { !it.deleted && it.occurredAt in start..end }
+        val prevTxs = transactions.filter { !it.deleted && it.occurredAt in pStart..pEnd }
+
+        val incomeRial = monthTxs.filter { it.direction == "IN" && !it.isInternalTransfer && !it.isAdjustment }.sumOf { it.amountRial }
+        val expenseRial = monthTxs.filter { it.direction == "OUT" && !it.isInternalTransfer && !it.isAdjustment }.sumOf { it.amountRial }
+        val feeRial = monthTxs.filter { !it.isInternalTransfer && !it.isAdjustment }.sumOf {
+            if (it.txType == "FEE") it.amountRial else it.feeRial
+        }
+        val internalRial = monthTxs.filter { it.isInternalTransfer && it.amountRial > 0 }.sumOf { it.amountRial } / 2L
+        val adjustmentRial = monthTxs.filter { it.isAdjustment }.sumOf { it.amountRial }
+
+        val prevIn = prevTxs.filter { it.direction == "IN" && !it.isInternalTransfer && !it.isAdjustment }.sumOf { it.amountRial }
+        val prevOut = prevTxs.filter { it.direction == "OUT" && !it.isInternalTransfer && !it.isAdjustment }.sumOf { it.amountRial }
+
+        val catMap = categories.associateBy { it.id }
+        val byCategory = monthTxs
+            .filter { it.direction == "OUT" && !it.isInternalTransfer && !it.isAdjustment }
+            .groupBy { catMap[it.categoryId]?.nameFa ?: "دسته‌بندی نشده" }
+            .mapValues { (_, list) -> list.sumOf { it.amountRial } }
+            .toList()
+            .sortedByDescending { it.second }
+
+        val byDay = monthTxs
+            .filter { !it.isInternalTransfer && !it.isAdjustment }
+            .groupBy { JalaliCalendar.fromEpochMillis(it.occurredAt).day }
+            .mapValues { (_, list) ->
+                val dayIn = list.filter { it.direction == "IN" }.sumOf { it.amountRial }
+                val dayOut = list.filter { it.direction == "OUT" }.sumOf { it.amountRial }
+                dayIn to dayOut
+            }
+            .toList()
+            .sortedBy { it.first }
+
+        val topMerchants = monthTxs
+            .filter { it.direction == "OUT" && it.merchantOrCounterparty.isNotBlank() && !it.isInternalTransfer }
+            .groupBy { it.merchantOrCounterparty }
+            .mapValues { (_, list) -> list.sumOf { it.amountRial } }
+            .toList()
+            .sortedByDescending { it.second }
+            .take(5)
+
+        return MonthlyReport(
+            jalaliYear = year,
+            jalaliMonth = month,
+            incomeRial = incomeRial,
+            expenseRial = expenseRial,
+            netRial = incomeRial - expenseRial,
+            prevMonthNetRial = prevIn - prevOut,
+            feeRial = feeRial,
+            internalTransferRial = internalRial,
+            adjustmentRial = adjustmentRial,
+            categoryBreakdown = byCategory,
+            dailyBreakdown = byDay,
+            topMerchants = topMerchants
+        )
+    }
+
+    private suspend fun findOrCreateBankAccount(
+        accountId: String,
+        bankId: String,
+        maskedTail: String?,
+        now: Long
+    ): BankAccountEntity {
+        val tail = maskedTail?.takeLast(4).orEmpty().ifBlank { "0000" }
+        val existing = accountingDao.getBankAccountsOnce(accountId)
+            .firstOrNull { it.bankId == bankId && it.maskedTail == tail }
+        if (existing != null) return existing
+        val bank = IranianBanks.byId(bankId)
+        val created = BankAccountEntity(
+            id = UUID.randomUUID().toString(),
+            accountId = accountId,
+            bankId = bankId,
+            displayName = if (tail == "0000") bank.nameFa else "${bank.shortNameFa} (${tail})",
+            maskedTail = tail,
+            includeInTotal = true,
+            createdAt = now,
+            updatedAt = now
+        )
+        accountingDao.upsertBankAccount(created)
+        return created
+    }
+
+    companion object {
+        private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+        fun totalBalanceRial(accounts: List<BankAccountEntity>): Long =
+            accounts.filter { !it.deleted && !it.hidden && it.includeInTotal }
+                .fold(0L) { acc, a -> acc + a.latestBalanceRial }
+    }
+}

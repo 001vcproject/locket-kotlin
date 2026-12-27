@@ -1,0 +1,65 @@
+package com.example.ui.theme
+
+import androidx.compose.ui.graphics.Color
+
+/**
+ * Refined Obsidian Liquid Glass palette for Locket.
+ * Uses true low-alpha frosted white layers over a deep obsidian-indigo ambient canvas
+ * so glass cards gleam cleanly without muddy gray elevation smears.
+ */
+object LocketColors {
+    // Deep obsidian ambient canvas (Dark)
+    val MidnightVoid = Color(0xFF07090F)
+    val DeepSlate = Color(0xFF0B0F1A)
+    val IndigoAbyss = Color(0xFF101626)
+
+    // True frosted translucent glass surfaces (Dark)
+    val GlassDarkBase = Color(0x14FFFFFF)
+    val GlassDarkElevated = Color(0x1FFFFFFF)
+    val GlassDarkDock = Color(0xF00D1322)
+    val GlassDarkBorder = Color(0x30FFFFFF)
+    val GlassDarkBorderSubtle = Color(0x14FFFFFF)
+    val GlassDarkHighlight = Color(0x45FFFFFF)
+    val GlassDarkShadow = Color(0x66000000)
+
+    // Hero flagship card gradient (Dark)
+    val HeroDarkStart = Color(0xFF1B3364)
+    val HeroDarkEnd = Color(0xFF0F1930)
+
+    // Crisp frost-pearl canvas (Light)
+    val PearlMist = Color(0xFFF4F6FA)
+    val SnowCanvas = Color(0xFFECF1F8)
+    val GlassLightBase = Color(0xF5FFFFFF)
+    val GlassLightElevated = Color(0xFFFFFFFF)
+    val GlassLightDock = Color(0xF5FFFFFF)
+    val GlassLightBorder = Color(0x1F0F172A)
+    val GlassLightBorderSubtle = Color(0x120F172A)
+    val GlassLightHighlight = Color(0xFFFFFFFF)
+    val GlassLightShadow = Color(0x180F172A)
+
+    // Hero flagship card gradient (Light)
+    val HeroLightStart = Color(0xFF2563EB)
+    val HeroLightEnd = Color(0xFF1D4ED8)
+
+    // Signature luminous accents
+    val SapphirePulse = Color(0xFF3B82F6)
+    val RoyalBlue = Color(0xFF2563EB)
+    val LiquidCyan = Color(0xFF38BDF8)
+    val ElectricSky = Color(0xFF60A5FA)
+    val AuroraMint = Color(0xFF10B981)
+    val SolarAmber = Color(0xFFF59E0B)
+    val CoralRose = Color(0xFFF43F5E)
+    val IrisViolet = Color(0xFF7C3AED)
+
+    // Semantic financial tokens
+    val DepositGreenDark = Color(0xFF34D399)
+    val DepositGreenLight = Color(0xFF047857)
+    val WithdrawRedDark = Color(0xFFFB7185)
+    val WithdrawRedLight = Color(0xFFE11D48)
+
+    // High-contrast text tokens
+    val TextOnDark = Color(0xFFF8FAFC)
+    val TextOnDarkMuted = Color(0xFF94A3B8)
+    val TextOnLight = Color(0xFF0F172A)
+    val TextOnLightMuted = Color(0xFF475569)
+}

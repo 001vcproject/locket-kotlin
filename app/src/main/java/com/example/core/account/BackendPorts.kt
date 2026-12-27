@@ -1,0 +1,194 @@
+package com.example.core.account
+
+import com.example.core.crypto.WrappedKey
+import com.example.core.util.AppResult
+import kotlinx.coroutines.flow.Flow
+
+enum class AccountRole { MAIN_ADMIN, MEMBER }
+
+data class AccountProfile(
+    val id: String,
+    val email: String,
+    val displayName: String,
+    val avatarInitial: String,
+    val role: AccountRole,
+    val emailVerified: Boolean = false,
+    val createdAt: Long,
+    val updatedAt: Long
+)
+
+data class AccountKeyBundle(
+    val accountId: String,
+    val passwordWrap: WrappedKey,
+    val recoveryWrap: WrappedKey,
+    val keyVersion: Int = 1
+)
+
+data class InviteRecord(
+    val id: String,
+    val invitedEmail: String,
+    val codeHash: String,
+    val createdBy: String,
+    val expiresAt: Long,
+    val usedBy: String? = null,
+    val usedAt: Long? = null,
+    val revokedAt: Long? = null,
+    val createdAt: Long
+) {
+    fun isUsable(nowMillis: Long): Boolean =
+        usedAt == null && revokedAt == null && expiresAt > nowMillis
+}
+
+data class CreatedInvite(
+    val record: InviteRecord,
+    val plainCodeOnce: String
+)
+
+data class DeviceSession(
+    val id: String,
+    val accountId: String,
+    val deviceName: String,
+    val platform: String = "android",
+    val lastSeenAt: Long,
+    val revokedAt: Long? = null,
+    val isCurrent: Boolean = false
+)
+
+/**
+ * Sync envelope holding ONLY device-encrypted ciphertext.
+ * Neither LocalMockBackend nor a future Supabase backend ever sees readable data.
+ */
+data class EncryptedEnvelope(
+    val accountId: String,
+    val recordType: String,
+    val recordId: String,
+    val ciphertextBase64: String,
+    val ivBase64: String,
+    val version: Long,
+    val updatedAt: Long,
+    val deleted: Boolean,
+    val originDeviceId: String
+)
+
+data class AuthSession(
+    val profile: AccountProfile,
+    val deviceId: String,
+    val dek: ByteArray
+)
+
+enum class SyncStateKind {
+    LOCAL_MODE,
+    NOT_CONNECTED,
+    QUEUED_WAITING,
+    SYNCING,
+    OFFLINE,
+    WAITING_WIFI,
+    FAILED_RETRY,
+    MOCK_UP_TO_DATE
+}
+
+data class SyncStatus(
+    val kind: SyncStateKind,
+    val pendingOutboxCount: Int = 0,
+    val quarantinedCount: Int = 0,
+    val lastAttemptAt: Long? = null,
+    val lastErrorFa: String? = null
+) {
+    val labelFa: String
+        get() = when (kind) {
+            SyncStateKind.LOCAL_MODE -> "حالت محلی (همگام‌سازی هنوز متصل نشده است)"
+            SyncStateKind.NOT_CONNECTED -> "همگام‌سازی ابری متصل نیست"
+            SyncStateKind.QUEUED_WAITING -> "تغییرات در صف همگام‌سازی محلی"
+            SyncStateKind.SYNCING -> "در حال همگام‌سازی..."
+            SyncStateKind.OFFLINE -> "آفلاین — داده‌ها روی گوشی ذخیره شده‌اند"
+            SyncStateKind.WAITING_WIFI -> "در انتظار وای‌فای برای همگام‌سازی"
+            SyncStateKind.FAILED_RETRY -> "خطای همگام‌سازی — آماده تلاش مجدد"
+            SyncStateKind.MOCK_UP_TO_DATE -> "صف محلی پردازش شد (بدون اتصال به سرور واقعی)"
+        }
+}
+
+/** Port 1: Authentication, key wrapping, recovery, and email flow state. */
+interface AuthPort {
+    val isCloudConnected: Boolean
+    suspend fun hasAnyAccount(): Boolean
+    suspend fun register(
+        email: String,
+        password: String,
+        displayName: String,
+        inviteCode: String?,
+        deviceName: String
+    ): AppResult<Pair<AuthSession, String /* one-time recovery key */>>
+
+    suspend fun signIn(
+        email: String,
+        password: String,
+        deviceName: String
+    ): AppResult<AuthSession>
+
+    suspend fun changePassword(
+        accountId: String,
+        currentPassword: String,
+        newPassword: String
+    ): AppResult<Unit>
+
+    suspend fun resetPasswordWithRecoveryKey(
+        email: String,
+        recoveryKey: String,
+        newPassword: String
+    ): AppResult<AuthSession>
+
+    suspend fun requestEmailVerification(accountId: String): AppResult<Unit>
+    suspend fun requestEmailPasswordReset(email: String): AppResult<Unit>
+    suspend fun signOut(accountId: String, deviceId: String): AppResult<Unit>
+}
+
+/** Port 2: Profile editing & main-admin invite management. */
+interface AccountAdminPort {
+    suspend fun getProfile(accountId: String): AppResult<AccountProfile>
+    suspend fun updateProfile(
+        accountId: String,
+        displayName: String
+    ): AppResult<AccountProfile>
+
+    suspend fun createInvite(
+        adminAccountId: String,
+        invitedEmail: String
+    ): AppResult<CreatedInvite>
+
+    suspend fun listInvites(adminAccountId: String): AppResult<List<InviteRecord>>
+    suspend fun revokeInvite(adminAccountId: String, inviteId: String): AppResult<Unit>
+}
+
+/** Port 3: Ciphertext-only remote record storage. */
+interface RemoteStorePort {
+    suspend fun pushBatch(
+        accountId: String,
+        deviceId: String,
+        envelopes: List<EncryptedEnvelope>
+    ): AppResult<List<EncryptedEnvelope>>
+
+    suspend fun pullSince(
+        accountId: String,
+        deviceId: String,
+        sinceUpdatedAt: Long
+    ): AppResult<List<EncryptedEnvelope>>
+
+    /** Diagnostic/test hook returning raw stored envelopes (always ciphertext). */
+    suspend fun inspectRawStoredEnvelopes(accountId: String): List<EncryptedEnvelope>
+}
+
+/** Port 4: Foreground-only realtime change notifications. */
+interface RealtimePort {
+    fun observeChanges(accountId: String): Flow<EncryptedEnvelope>
+    fun startForeground()
+    fun stop()
+}
+
+/** Port 5: Device/session listing, rename, revoke, and sign-out everywhere. */
+interface DeviceSessionPort {
+    suspend fun listDevices(accountId: String, currentDeviceId: String): AppResult<List<DeviceSession>>
+    suspend fun renameDevice(accountId: String, deviceId: String, newName: String): AppResult<Unit>
+    suspend fun revokeDevice(accountId: String, deviceId: String): AppResult<Unit>
+    suspend fun signOutEverywhere(accountId: String, keepDeviceId: String? = null): AppResult<Unit>
+    suspend fun isDeviceRevoked(accountId: String, deviceId: String): Boolean
+}

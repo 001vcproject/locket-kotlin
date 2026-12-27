@@ -1,0 +1,556 @@
+package com.example.ui.screens
+
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.core.account.AccountRole
+import com.example.core.config.SupabaseConfig
+import com.example.core.data.AppThemeMode
+import com.example.core.util.JalaliCalendar
+import com.example.core.util.PersianFormat
+import com.example.ui.LocketViewModel
+import com.example.ui.components.AnimatedEntrance
+import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidSegmentedControl
+import com.example.ui.theme.JetBrainsMonoFamily
+
+@Composable
+fun SettingsScreen(vm: LocketViewModel) {
+    val context = LocalContext.current
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val profile by vm.profile.collectAsStateWithLifecycle()
+    val syncStatus by vm.syncStatus.collectAsStateWithLifecycle()
+    val invites by vm.invites.collectAsStateWithLifecycle()
+    val devices by vm.devices.collectAsStateWithLifecycle()
+
+    var showEditName by remember { mutableStateOf(false) }
+    var showInviteDialog by remember { mutableStateOf(false) }
+    var showDevicesDialog by remember { mutableStateOf(false) }
+    var showChangePwDialog by remember { mutableStateOf(false) }
+    var showBackupDialog by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showPinGateForLock by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    fun enrollBiometric() {
+        val activity = context as? FragmentActivity ?: return
+        val cipher = vm.pinLock.prepareBiometricEnrollCipher() ?: run {
+            vm.emitToast("سخت‌افزار اثر انگشت در این دستگاه آماده نیست.")
+            return
+        }
+        val prompt = BiometricPrompt(
+            activity,
+            ContextCompat.getMainExecutor(context),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    result.cryptoObject?.cipher?.let { vm.enrollBiometricWithCipher(it) }
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("فعال‌سازی اثر انگشت لاکت")
+            .setSubtitle("کلید محلی حساب با اثر انگشت محافظت می‌شود")
+            .setNegativeButtonText("انصراف")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 132.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("تنظیمات و حساب", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+        }
+
+        // Real Profile Card
+        item {
+            AnimatedEntrance(delayMs = 0) {
+                GlassCard(elevated = true, accentTint = MaterialTheme.colorScheme.primary) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(56.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)
+                                    )
+                                )
+                                .border(2.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(profile?.avatarInitial.orEmpty(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                profile?.displayName.orEmpty(),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                profile?.email.orEmpty(),
+                                fontFamily = JetBrainsMonoFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    if (profile?.role == AccountRole.MAIN_ADMIN) "مدیر اصلی (محلی)" else "عضو دعوت‌شده",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                        IconButton(onClick = { showEditName = true }) { Icon(Icons.Rounded.Edit, "ویرایش نام") }
+                    }
+                }
+            }
+        }
+
+        // Standard 3-way Appearance Card (System / Light / Dark)
+        item {
+            AnimatedEntrance(delayMs = 35) {
+                val modes = AppThemeMode.entries
+                val activeMode = settings.themeMode
+                val modeIcon = when (activeMode) {
+                    AppThemeMode.SYSTEM -> Icons.Rounded.BrightnessAuto
+                    AppThemeMode.LIGHT -> Icons.Rounded.LightMode
+                    AppThemeMode.DARK -> Icons.Rounded.DarkMode
+                }
+                val modeHint = when (activeMode) {
+                    AppThemeMode.SYSTEM -> "هماهنگ با تنظیمات سیستم گوشی"
+                    AppThemeMode.LIGHT -> "نمای روشن استاندارد"
+                    AppThemeMode.DARK -> "نمای تیره استاندارد"
+                }
+                GlassCard {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(modeIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        }
+                        Column {
+                            Text("ظاهر و پوسته", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(modeHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    LiquidSegmentedControl(
+                        options = modes.map { it.labelFa },
+                        selectedIndex = modes.indexOf(activeMode).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            vm.settingsStore.update { s -> s.copy(themeMode = modes[idx]) }
+                        }
+                    )
+                }
+            }
+        }
+
+        // Honest Sync Status Card
+        item {
+            AnimatedEntrance(delayMs = 65) {
+                GlassCard {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Rounded.CloudOff, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        }
+                        Text("وضعیت همگام‌سازی", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Text(SupabaseConfig.statusSummaryFa, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "صف محلی رمزنگاری‌شده: ${PersianFormat.formatInt(syncStatus.pendingOutboxCount)} بسته • قرنطینه: ${PersianFormat.formatInt(syncStatus.quarantinedCount)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    SettingSwitchRow("همگام‌سازی خودکار (مختص دستگاه)", settings.autoSyncEnabled) {
+                        vm.settingsStore.update { s -> s.copy(autoSyncEnabled = it) }
+                    }
+                    SettingSwitchRow("فقط روی وای‌فای (مختص دستگاه)", settings.wifiOnlySync) {
+                        vm.settingsStore.update { s -> s.copy(wifiOnlySync = it) }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    FilledTonalButton(onClick = { vm.runMockSyncCycle() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("آزمایش تخلیه صف رمزنگاری‌شده محلی")
+                    }
+                }
+            }
+        }
+
+        // Account Management: Admin Invites, Devices, Password, Backup
+        item {
+            AnimatedEntrance(delayMs = 110) {
+                GlassCard {
+                    Text("حساب، دستگاه‌ها و پشتیبان", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(6.dp))
+                    if (profile?.role == AccountRole.MAIN_ADMIN) {
+                        ListItemRow(Icons.Rounded.PersonAdd, "دعوت‌نامه‌های یک‌بارمصرف (${PersianFormat.formatInt(invites.size)})") { showInviteDialog = true }
+                    }
+                    ListItemRow(Icons.Rounded.Devices, "دستگاه‌ها و نشست‌ها (${PersianFormat.formatInt(devices.size)})") { showDevicesDialog = true }
+                    ListItemRow(Icons.Rounded.Key, "تغییر رمز عبور / بازیابی") { showChangePwDialog = true }
+                    ListItemRow(Icons.Rounded.Backup, "پشتیبان‌گیری و بازیابی رمزنگاری‌شده") { showBackupDialog = true }
+                }
+            }
+        }
+
+        // App Lock Settings (PIN-gated!)
+        item {
+            GlassCard {
+                Text("قفل برنامه (مختص همین دستگاه)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                SettingSwitchRow("بازگشایی با اثر انگشت", settings.fingerprintEnabled) { wantOn ->
+                    showPinGateForLock = {
+                        if (wantOn) enrollBiometric() else vm.disableFingerprint()
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("قفل خودکار پس از:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                val lockMinutes = listOf(0, 1, 5, 15)
+                LiquidSegmentedControl(
+                    options = listOf("فوری", "۱ د", "۵ د", "۱۵ د"),
+                    selectedIndex = lockMinutes.indexOf(settings.autoLockMinutes).coerceAtLeast(0),
+                    onSelect = { idx ->
+                        val min = lockMinutes[idx]
+                        showPinGateForLock = {
+                            vm.pinLock.autoLockMinutes = min
+                            vm.settingsStore.update { it.copy(autoLockMinutes = min) }
+                        }
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+                Text("پاک‌سازی خودکار حافظه کپی:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(6.dp))
+                val clipSecs = listOf(10, 30, 60)
+                LiquidSegmentedControl(
+                    options = clipSecs.map { "${PersianFormat.formatInt(it)} ثانیه" },
+                    selectedIndex = clipSecs.indexOf(settings.clipboardClearSeconds).coerceAtLeast(1),
+                    onSelect = { idx ->
+                        val sec = clipSecs[idx]
+                        vm.settingsStore.update { it.copy(clipboardClearSeconds = sec) }
+                    }
+                )
+            }
+        }
+
+        // Synced vs Device-local Preferences
+        item {
+            GlassCard {
+                Text("تنظیمات عمومی", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                SettingSwitchRow("مخفی کردن مبالغ (همگام‌شونده)", settings.hideAmounts) {
+                    vm.settingsStore.update { s -> s.copy(hideAmounts = it) }
+                }
+                SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی (همگام‌شونده)", settings.autoCategorySuggestions) {
+                    vm.settingsStore.update { s -> s.copy(autoCategorySuggestions = it) }
+                }
+                SettingSwitchRow("تشخیص انتقال داخلی (همگام‌شونده)", settings.detectInternalTransfers) {
+                    vm.settingsStore.update { s -> s.copy(detectInternalTransfers = it) }
+                }
+                SettingSwitchRow("اعلان بی‌صدای تراکنش (همگام‌شونده)", settings.silentTransactionNotifications) {
+                    vm.settingsStore.update { s -> s.copy(silentTransactionNotifications = it) }
+                }
+                SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled) {
+                    vm.settingsStore.update { s -> s.copy(quietHoursEnabled = it) }
+                }
+                SettingSwitchRow("ردیابی پیامک بانکی و اعلان «لاکت فعال است» (مختص دستگاه)", settings.smsTrackingEnabled) {
+                    vm.setSmsTrackingEnabled(it)
+                }
+            }
+        }
+
+        // Honest Email Flow Info + Sign Out + Real Version Number
+        item {
+            GlassCard {
+                Text(
+                    "ایمیل تأیید و بازیابی ایمیلی هنوز فعال نیست چون سرور متصل نشده است؛ در صورت فراموشی رمز حساب، از «کلید بازیابی» استفاده کنید.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = { vm.lockNow() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(Icons.Rounded.Lock, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("قفل کردن فوری برنامه")
+                }
+                Spacer(Modifier.height(6.dp))
+                TextButton(onClick = { showSignOutConfirm = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("خروج از حساب روی این دستگاه", color = MaterialTheme.colorScheme.error)
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "لاکت نسخه ${PersianFormat.toPersianDigits(BuildConfig.VERSION_NAME)} • ماژول‌های فعال: ${PersianFormat.formatInt(vm.container.moduleRegistry.allModules().size)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+            }
+        }
+    }
+
+    if (showEditName) {
+        var newName by remember { mutableStateOf(profile?.displayName.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showEditName = false },
+            title = { Text("ویرایش نام نمایشی") },
+            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { Button(onClick = { vm.updateProfileName(newName); showEditName = false }) { Text("ذخیره") } },
+            dismissButton = { TextButton(onClick = { showEditName = false }) { Text("انصراف") } }
+        )
+    }
+
+    if (showInviteDialog) {
+        var email by remember { mutableStateOf("") }
+        var createdCode by remember { mutableStateOf<String?>(null) }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showInviteDialog = false },
+            title = { Text("مدیریت دعوت‌نامه‌ها") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("هر کد دعوت یک‌بارمصرف، مختص ایمیل دعوت‌شده و دارای اعتبار ۳۰ روزه است.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = email, onValueChange = { email = it; err = null }, label = { Text("ایمیل فرد دعوت‌شده") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(onClick = { vm.createInvite(email) { code, e -> createdCode = code; err = e?.userMessageFa } }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("صدور کد دعوت")
+                    }
+                    createdCode?.let { code ->
+                        GlassCard(padding = 10.dp) {
+                            Text("کد ساخته‌شده (فقط یک‌بار نمایش):", style = MaterialTheme.typography.labelSmall)
+                            Text(code, fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold)
+                            TextButton(onClick = { vm.copySecret("Invite", code) }) { Text("کپی کد") }
+                        }
+                    }
+                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    invites.forEach { inv ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "${inv.invitedEmail} (${if (inv.usedAt != null) "استفاده‌شده" else if (inv.revokedAt != null) "باطل" else "فعال"})",
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(end = 6.dp)
+                            )
+                            if (inv.usedAt == null && inv.revokedAt == null) {
+                                TextButton(onClick = { vm.revokeInvite(inv.id) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("ابطال") }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showInviteDialog = false }) { Text("بستن") } }
+        )
+    }
+
+    if (showDevicesDialog) {
+        AlertDialog(
+            onDismissRequest = { showDevicesDialog = false },
+            title = { Text("دستگاه‌ها و نشست‌ها") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    devices.forEach { d ->
+                        GlassCard(padding = 10.dp) {
+                            Text(d.deviceName + if (d.isCurrent) " (همین گوشی)" else "", fontWeight = FontWeight.Bold)
+                            Text("آخرین فعالیت: ${JalaliCalendar.relativeDayLabel(d.lastSeenAt)} • ${if (d.revokedAt != null) "لغوشده" else "فعال"}", style = MaterialTheme.typography.labelSmall)
+                            if (!d.isCurrent && d.revokedAt == null) {
+                                TextButton(onClick = { vm.revokeDevice(d.id) }) { Text("لغو دسترسی", color = MaterialTheme.colorScheme.error) }
+                            }
+                        }
+                    }
+                    OutlinedButton(onClick = { vm.signOutEverywhere() }, modifier = Modifier.fillMaxWidth()) {
+                        Text("خروج از سایر دستگاه‌ها")
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showDevicesDialog = false }) { Text("بستن") } }
+        )
+    }
+
+    if (showChangePwDialog) {
+        var cur by remember { mutableStateOf("") }
+        var next by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showChangePwDialog = false },
+            title = { Text("تغییر رمز عبور حساب") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = cur, onValueChange = { cur = it }, label = { Text("رمز عبور فعلی") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = next, onValueChange = { next = it }, label = { Text("رمز عبور جدید") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { vm.changePassword(cur, next) { e -> if (e == null) showChangePwDialog = false else err = e.userMessageFa } }) { Text("تغییر رمز") }
+            },
+            dismissButton = { TextButton(onClick = { showChangePwDialog = false }) { Text("انصراف") } }
+        )
+    }
+
+    if (showBackupDialog) {
+        var pass by remember { mutableStateOf("") }
+        var exportedText by remember { mutableStateOf<String?>(null) }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showBackupDialog = false },
+            title = { Text("پشتیبان رمزنگاری‌شده") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("فایل پشتیبان با رمز جداگانه رمزنگاری می‌شود و شامل پین، کلید دستگاه، کلید همگام‌سازی یا متن خام پیامک نیست.", style = MaterialTheme.typography.bodySmall)
+                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("رمز فایل پشتیبان (حداقل ۶ نویسه)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    if (exportedText != null) {
+                        Text("پشتیبان رمزنگاری‌شده آماده است (${PersianFormat.formatInt(exportedText!!.length)} نویسه).", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { vm.copySecret("Locket Backup", exportedText!!) }) { Text("کپی متن رمزنگاری‌شده پشتیبان") }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = { vm.exportEncryptedBackup(pass) { txt, e -> exportedText = txt; err = e?.userMessageFa } }) { Text("ساخت پشتیبان") }
+            },
+            dismissButton = { TextButton(onClick = { showBackupDialog = false }) { Text("بستن") } }
+        )
+    }
+
+    showPinGateForLock?.let { onVerified ->
+        var pin by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { showPinGateForLock = null },
+            title = { Text("تأیید پین") },
+            text = {
+                Column {
+                    OutlinedTextField(value = pin, onValueChange = { pin = PersianFormat.toLatinDigits(it).filter(Char::isDigit) }, label = { Text("پین فعلی") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    vm.unlockWithPin(pin) { ok, e ->
+                        if (ok) { onVerified(); showPinGateForLock = null } else err = e
+                    }
+                }) { Text("تأیید") }
+            },
+            dismissButton = { TextButton(onClick = { showPinGateForLock = null }) { Text("انصراف") } }
+        )
+    }
+    if (showSignOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSignOutConfirm = false },
+            title = { Text("خروج از حساب") },
+            text = { Text("آیا مطمئن هستید که می‌خواهید از حساب روی این دستگاه خارج شوید؟ برای ورود مجدد به رمز عبور نیاز خواهید داشت.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSignOutConfirm = false
+                        vm.signOut()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("خروج") }
+            },
+            dismissButton = { TextButton(onClick = { showSignOutConfirm = false }) { Text("انصراف") } }
+        )
+    }
+}
+
+@Composable
+private fun SettingSwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(end = 10.dp))
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+private fun ListItemRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            }
+            Text(label, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

@@ -1,0 +1,1082 @@
+package com.example.ui.screens
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Backspace
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.util.Money
+import com.example.core.util.PersianFormat
+import com.example.modules.accounting.IranianBanks
+import com.example.ui.LocketViewModel
+import com.example.ui.components.AnimatedEntrance
+import com.example.ui.components.GlassCard
+import com.example.ui.components.LiquidSegmentedControl
+import com.example.ui.components.LocketAmbientBackground
+import com.example.ui.components.LocketMarkBadge
+import com.example.ui.components.LocketPrimaryButton
+import com.example.ui.components.ScreenCaptureProtectionEffect
+import com.example.ui.components.locketTextFieldColors
+import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketColors
+import com.example.ui.theme.LocketMotion
+import kotlinx.coroutines.delay
+
+/** Clean, spacious, Apple-grade 5-step onboarding wizard. */
+@Composable
+fun SetupWizardScreen(vm: LocketViewModel) {
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val hasAnyAccount by vm.hasAnyAccount.collectAsStateWithLifecycle()
+    val pendingRecovery by vm.pendingRecoveryKey.collectAsStateWithLifecycle()
+    val importProgress by vm.importProgress.collectAsStateWithLifecycle()
+    val senders by vm.senders.collectAsStateWithLifecycle()
+    val step = settings.setupStepIndex.coerceIn(0, 4)
+
+    val stepTitles = listOf(
+        "دسترسی‌های پایه",
+        "ساخت حساب محلی",
+        "کلید بازیابی امن",
+        "تنظیم پین روزانه",
+        "ورود پیامک بانکی"
+    )
+
+    LocketAmbientBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Spacer(Modifier.height(8.dp))
+            LocketMarkBadge(size = 56.dp, animate = true)
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = "راه‌اندازی لاکت",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "گام ${PersianFormat.formatInt(step + 1)} از ۵ • ${stepTitles[step]}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+
+            // Sleek centered pill step tracker
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth()
+            ) {
+                for (i in 0..4) {
+                    val active = i == step
+                    val completed = i <= step
+                    val weight by animateFloatAsState(
+                        targetValue = if (active) 2.2f else 1f,
+                        animationSpec = LocketMotion.pillSlideSpring(),
+                        label = "step_weight_$i"
+                    )
+                    val color by animateColorAsState(
+                        targetValue = if (completed) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                        animationSpec = LocketMotion.snappySpring(),
+                        label = "step_color_$i"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(weight)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(color)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(26.dp))
+
+            AnimatedContent(
+                targetState = step,
+                transitionSpec = {
+                    val forward = targetState > initialState
+                    val slideIn = slideInHorizontally(LocketMotion.slideOffsetSpring()) {
+                        if (forward) -it / 5 else it / 5
+                    }
+                    val slideOut = slideOutHorizontally(LocketMotion.slideOffsetSpring()) {
+                        if (forward) it / 5 else -it / 5
+                    }
+                    (fadeIn(LocketMotion.smoothTween(220)) + slideIn + scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring()))
+                        .togetherWith(fadeOut(LocketMotion.smoothTween(150)) + slideOut + scaleOut(targetScale = 0.98f))
+                },
+                label = "setup_step",
+                modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth()
+            ) { currentStep ->
+                when (currentStep) {
+                    0 -> SetupPermissionsStep(vm, settings.batteryGuideConfirmed, settings.xiaomiAutostartConfirmed)
+                    1 -> SetupAccountStep(vm, hasAnyAccount)
+                    2 -> SetupRecoveryStep(vm, pendingRecovery)
+                    3 -> SetupPinStep(vm)
+                    else -> SetupImportStep(vm, importProgress, senders, settings.hideAmounts)
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomiOk: Boolean) {
+    val context = LocalContext.current
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val isXiaomi = remember {
+        Build.MANUFACTURER.contains("xiaomi", true) ||
+            Build.MANUFACTURER.contains("redmi", true) ||
+            Build.MANUFACTURER.contains("poco", true)
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        AnimatedEntrance(delayMs = 0) {
+            GlassCard(elevated = true, padding = 10.dp) {
+                PermissionTile(
+                    icon = Icons.Rounded.NotificationsActive,
+                    tint = LocketColors.SapphirePulse,
+                    title = "اعلان‌ها و یادآورها",
+                    subtitle = "نمایش بی‌صدای تراکنش و یادآور دارو",
+                    actionLabel = "اجازه اعلان",
+                    onAction = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                )
+                HorizontalDivider(
+                    color = LocalLocketGlass.current.glassBorderSubtle,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+                PermissionTile(
+                    icon = Icons.Rounded.Alarm,
+                    tint = LocketColors.IrisViolet,
+                    title = "زنگ دقیق یادآور",
+                    subtitle = "هشدار به‌موقع در ساعت تنظیم‌شده",
+                    actionLabel = "تنظیم",
+                    onAction = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                    data = Uri.parse("package:${context.packageName}")
+                                })
+                            }
+                        }
+                    }
+                )
+                HorizontalDivider(
+                    color = LocalLocketGlass.current.glassBorderSubtle,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
+                PermissionTile(
+                    icon = Icons.Rounded.BatteryChargingFull,
+                    tint = LocketColors.AuroraMint,
+                    title = "اجرای پایدار پس‌زمینه",
+                    subtitle = if (batteryOk) "خارج از محدودیت باتری تأیید شد" else "جلوگیری از توقف یادآورها",
+                    actionLabel = if (batteryOk) "تأیید شد ✓" else "تنظیم",
+                    onAction = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                        }
+                        vm.confirmBatteryGuide()
+                    }
+                )
+                if (isXiaomi) {
+                    HorizontalDivider(
+                        color = LocalLocketGlass.current.glassBorderSubtle,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                    PermissionTile(
+                        icon = Icons.Rounded.Bolt,
+                        tint = LocketColors.SolarAmber,
+                        title = "شروع خودکار شیائومی",
+                        subtitle = if (xiaomiOk) "فعال‌سازی تأیید شد" else "برای گوشی‌های Xiaomi / Redmi / POCO",
+                        actionLabel = if (xiaomiOk) "تأیید شد ✓" else "فعال",
+                        onAction = {
+                            runCatching {
+                                context.startActivity(Intent().setClassName(
+                                    "com.miui.securitycenter",
+                                    "com.miui.permcenter.autostart.AutoStartManagementActivity"
+                                ))
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                                }
+                            }
+                            vm.confirmXiaomiAutostart()
+                        }
+                    )
+                }
+            }
+        }
+
+        AnimatedEntrance(delayMs = 60) {
+            GlassCard(padding = 14.dp) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            Icons.Rounded.VerifiedUser,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "بدون دسترسی READ_SMS؛ پیامک بانکی را فقط با اشتراک‌گذاری یا چسباندن متن وارد کنید.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        AnimatedEntrance(delayMs = 110) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
+                LocketPrimaryButton(
+                    text = "ادامه به ساخت حساب",
+                    onClick = { vm.advanceSetupStep(1) },
+                    modifier = Modifier.testTag("setup_next_permissions")
+                )
+                Spacer(Modifier.height(4.dp))
+                TextButton(
+                    onClick = { vm.deferPermissions() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        "بعداً تنظیم می‌کنم",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionTile(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    onAction: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(42.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(tint.copy(alpha = 0.16f))
+                .border(1.dp, tint.copy(alpha = 0.28f), RoundedCornerShape(14.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        FilledTonalButton(
+            onClick = onAction,
+            shape = RoundedCornerShape(14.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = tint.copy(alpha = 0.16f),
+                contentColor = if (LocalLocketGlass.current.isDark) Color.White else tint
+            ),
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+            Text(actionLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
+private fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
+    var isSignInMode by remember { mutableStateOf(false) }
+    var displayName by remember { mutableStateOf("") }
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var inviteCode by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val fieldColors = locketTextFieldColors()
+
+    GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
+        LiquidSegmentedControl(
+            options = listOf("ساخت حساب جدید", "ورود به حساب قبلی"),
+            selectedIndex = if (isSignInMode) 1 else 0,
+            onSelect = { idx ->
+                isSignInMode = idx == 1
+                errorText = null
+            }
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            if (!hasAnyAccount && !isSignInMode)
+                "اولین حساب روی این گوشی «مدیر اصلی» می‌شود و تمام داده‌ها به‌صورت محلی رمزنگاری می‌شوند."
+            else if (!isSignInMode)
+                "برای ساخت حساب جدید، کد دعوت یک‌بارمصرف ۳۰ روزه از مدیر اصلی لازم است."
+            else
+                "وارد حساب محلی ثبت‌شده روی این گوشی شوید.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(14.dp))
+        AnimatedVisibility(visible = !isSignInMode) {
+            Column {
+                OutlinedTextField(
+                    value = displayName,
+                    onValueChange = { displayName = it; errorText = null },
+                    label = { Text("نام نمایشی") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth().testTag("setup_display_name")
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+        }
+        OutlinedTextField(
+            value = email,
+            onValueChange = { email = it; errorText = null },
+            label = { Text("ایمیل") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = fieldColors,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+            modifier = Modifier.fillMaxWidth().testTag("setup_email")
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = password,
+            onValueChange = { password = it; errorText = null },
+            label = { Text("رمز عبور (حداقل ۸ نویسه)") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = fieldColors,
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().testTag("setup_password")
+        )
+        AnimatedVisibility(visible = !isSignInMode && hasAnyAccount) {
+            Column {
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = inviteCode,
+                    onValueChange = { inviteCode = it; errorText = null },
+                    label = { Text("کد دعوت مدیر اصلی") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = fieldColors,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (errorText != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(errorText.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(18.dp))
+        LocketPrimaryButton(
+            text = if (isSignInMode) "ورود" else "ساخت حساب و تولید کلید",
+            enabled = !busy,
+            busy = busy,
+            onClick = {
+                busy = true
+                errorText = null
+                if (isSignInMode) {
+                    vm.signInLocalAccount(email, password) { err ->
+                        busy = false
+                        errorText = err?.userMessageFa
+                    }
+                } else {
+                    vm.registerLocalAccount(displayName, email, password, inviteCode.takeIf { it.isNotBlank() }) { err ->
+                        busy = false
+                        errorText = err?.userMessageFa
+                    }
+                }
+            },
+            modifier = Modifier.testTag("setup_account_submit")
+        )
+    }
+}
+
+@Composable
+private fun SetupRecoveryStep(vm: LocketViewModel, recoveryKey: String?) {
+    ScreenCaptureProtectionEffect(true)
+    var savedChecked by remember { mutableStateOf(false) }
+
+    GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Key, null, tint = MaterialTheme.colorScheme.primary)
+            }
+            Column {
+                Text("کلید بازیابی یک‌بارنمایش", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text("اسکرین‌شات در این صفحه مسدود است", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "تمام اطلاعات سه ماژول با کلید اختصاصی حساب رمزنگاری می‌شوند. در صورت فراموشی رمز عبور، این کلید تنها راه بازگشایی داده‌هاست.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(14.dp))
+        if (recoveryKey != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                    .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = recoveryKey,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = { vm.copySecret("Locket Recovery Key", recoveryKey) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.ContentCopy, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("کپی کلید بازیابی")
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .toggleable(value = savedChecked, role = Role.Checkbox, onValueChange = { savedChecked = it })
+                    .padding(horizontal = 4.dp, vertical = 6.dp)
+            ) {
+                Checkbox(checked = savedChecked, onCheckedChange = null)
+                Spacer(Modifier.width(8.dp))
+                Text("کلید بازیابی را در جای امن ذخیره کردم", style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.height(14.dp))
+            LocketPrimaryButton(
+                text = "ادامه به تنظیم پین",
+                enabled = savedChecked,
+                onClick = { vm.confirmRecoveryKeySaved() },
+                modifier = Modifier.testTag("setup_recovery_confirm")
+            )
+        } else {
+            Text("رمزنگاری آماده است.", style = MaterialTheme.typography.bodyMedium)
+            Spacer(Modifier.height(14.dp))
+            LocketPrimaryButton(
+                text = "ادامه",
+                onClick = { vm.advanceSetupStep(3) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SetupPinStep(vm: LocketViewModel) {
+    var pinLen by remember { mutableIntStateOf(4) }
+    var firstPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var isConfirming by remember { mutableStateOf(false) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    val currentValue = if (isConfirming) confirmPin else firstPin
+
+    GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
+        Text("تنظیم پین ورود روزانه", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "برای ورود سریع روزانه یک پین ۴ یا ۶ رقمی انتخاب کنید.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(14.dp))
+        LiquidSegmentedControl(
+            options = listOf("پین ۴ رقمی", "پین ۶ رقمی"),
+            selectedIndex = if (pinLen == 6) 1 else 0,
+            onSelect = { idx ->
+                pinLen = if (idx == 1) 6 else 4
+                firstPin = ""
+                confirmPin = ""
+                isConfirming = false
+                errorText = null
+            }
+        )
+        Spacer(Modifier.height(22.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            for (i in 0 until pinLen) {
+                val filled = i < currentValue.length
+                val scale by animateFloatAsState(
+                    targetValue = if (filled) 1.25f else 1f,
+                    animationSpec = LocketMotion.bouncySpring(),
+                    label = "setup_pin_dot_$i"
+                )
+                val bg by animateColorAsState(
+                    targetValue = if (filled) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    animationSpec = LocketMotion.snappySpring(),
+                    label = "setup_pin_dot_bg_$i"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .scale(scale)
+                        .clip(CircleShape)
+                        .background(bg)
+                        .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), CircleShape)
+                )
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        OutlinedTextField(
+            value = currentValue,
+            onValueChange = { v ->
+                val digits = PersianFormat.toLatinDigits(v).filter(Char::isDigit).take(pinLen)
+                if (isConfirming) confirmPin = digits else firstPin = digits
+                errorText = null
+            },
+            label = { Text(if (isConfirming) "تکرار پین" else "پین جدید (${PersianFormat.formatInt(pinLen)} رقم)") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = locketTextFieldColors(),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+            modifier = Modifier.fillMaxWidth().testTag("setup_pin_input")
+        )
+        if (errorText != null) {
+            Spacer(Modifier.height(8.dp))
+            Text(errorText.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        }
+        Spacer(Modifier.height(18.dp))
+        LocketPrimaryButton(
+            text = if (isConfirming) "ثبت پین و ادامه" else "مرحله بعد (تکرار پین)",
+            onClick = {
+                if (!isConfirming) {
+                    if (firstPin.length != pinLen) {
+                        errorText = "پین باید دقیقاً ${PersianFormat.formatInt(pinLen)} رقم باشد."
+                    } else {
+                        isConfirming = true
+                    }
+                } else {
+                    if (confirmPin != firstPin) {
+                        errorText = "پین و تکرار آن یکسان نیستند."
+                        confirmPin = ""
+                    } else {
+                        vm.setupPin(firstPin) { err -> errorText = err?.userMessageFa }
+                    }
+                }
+            },
+            modifier = Modifier.testTag("setup_pin_submit")
+        )
+    }
+}
+
+@Composable
+private fun SetupImportStep(
+    vm: LocketViewModel,
+    progress: com.example.modules.accounting.ImportProgress,
+    senders: List<com.example.core.data.BankSenderEntity>,
+    hideAmounts: Boolean
+) {
+    var senderName by remember { mutableStateOf("") }
+    var rawText by remember { mutableStateOf("") }
+    val pending = senders.filter { it.status == "PENDING" }
+    val fieldColors = locketTextFieldColors()
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+        GlassCard(elevated = true, padding = 20.dp) {
+            Text("کشف پیامک‌های بانکی (اختیاری)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "چند پیامک بانکی جای‌گذاری کنید تا بانک‌ها شناسایی شوند، یا مستقیم وارد لاکت شوید.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = senderName,
+                onValueChange = { senderName = it },
+                label = { Text("نام یا سرشماره فرستنده") },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = rawText,
+                onValueChange = { rawText = it },
+                label = { Text("متن پیامک‌ها (جدا شده با یک خط خالی)") },
+                minLines = 3,
+                maxLines = 5,
+                shape = RoundedCornerShape(16.dp),
+                colors = fieldColors,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(10.dp))
+            if (progress.active || progress.finished || progress.cancelled) {
+                LinearProgressIndicator(
+                    progress = { progress.percent / 100f },
+                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape)
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "پردازش‌شده: ${PersianFormat.formatInt(progress.processed)} از ${PersianFormat.formatInt(progress.total)} • تراکنش جدید: ${PersianFormat.formatInt(progress.addedTransactions)}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            if (progress.active) {
+                OutlinedButton(
+                    onClick = { vm.cancelSmsImport() },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("لغو") }
+            } else {
+                FilledTonalButton(
+                    enabled = rawText.isNotBlank(),
+                    shape = RoundedCornerShape(14.dp),
+                    onClick = { vm.importSmsTextBlock(senderName, rawText) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) { Text("بررسی پیامک‌ها") }
+            }
+        }
+
+        pending.forEach { sender ->
+            val bank = IranianBanks.byId(sender.bankId)
+            GlassCard {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(bank.nameFa, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("فرستنده: ${sender.senderAddress} • ${PersianFormat.formatInt(sender.messageCount)} پیامک", style = MaterialTheme.typography.bodySmall)
+                    sender.lastBalanceRial?.let { bal ->
+                        Text("آخرین مانده: ${Money.formatTomanFromRial(bal, hideAmounts)}", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Text("کارت/حساب: ${PersianFormat.formatMaskedCardTail(sender.maskedTail)}", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                    Spacer(Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        FilledTonalButton(onClick = { vm.approveSender(sender) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }
+                        OutlinedButton(onClick = { vm.rejectSender(sender) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("رد") }
+                    }
+                }
+            }
+        }
+
+        LocketPrimaryButton(
+            text = "ورود به لاکت",
+            onClick = { vm.finishSetup() },
+            modifier = Modifier.testTag("setup_finish_button")
+        )
+    }
+}
+
+/** Secure App Lock Screen with crisp circular glass keypad, shake feedback, haptics, and biometric unlock. */
+@Composable
+fun LockScreen(vm: LocketViewModel) {
+    ScreenCaptureProtectionEffect(true)
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val settings by vm.settings.collectAsStateWithLifecycle()
+    val pinLen = vm.pinLock.pinLength
+    var entered by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showForgotDialog by remember { mutableStateOf(false) }
+    var shakeTrigger by remember { mutableIntStateOf(0) }
+    val shakeOffset = remember { Animatable(0f) }
+    var lockoutSecs by remember { mutableIntStateOf(((vm.pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()) }
+
+    LaunchedEffect(shakeTrigger) {
+        if (shakeTrigger > 0) {
+            shakeOffset.snapTo(0f)
+            shakeOffset.animateTo(
+                targetValue = 0f,
+                animationSpec = keyframes {
+                    durationMillis = 340
+                    -18f at 45
+                    18f at 100
+                    -14f at 160
+                    12f at 220
+                    -6f at 280
+                    0f at 340
+                }
+            )
+        }
+    }
+
+    LaunchedEffect(lockoutSecs) {
+        if (lockoutSecs > 0) {
+            delay(1000)
+            lockoutSecs = ((vm.pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
+        }
+    }
+
+    fun submitDigit(digit: String) {
+        if (lockoutSecs > 0 || entered.length >= pinLen) return
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        errorMsg = null
+        entered += digit
+        if (entered.length == pinLen) {
+            val attempt = entered
+            vm.unlockWithPin(attempt) { ok, err ->
+                if (!ok) {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    entered = ""
+                    errorMsg = err
+                    shakeTrigger++
+                    lockoutSecs = ((vm.pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
+                }
+            }
+        }
+    }
+
+    fun launchBiometric() {
+        val activity = context as? FragmentActivity ?: return
+        val accId = settings.activeAccountId ?: return
+        val cipher = vm.pinLock.prepareBiometricUnlockCipher(accId) ?: run {
+            errorMsg = "اثر انگشت آماده نیست؛ لطفاً با پین وارد شوید."
+            return
+        }
+        val executor = ContextCompat.getMainExecutor(context)
+        val prompt = BiometricPrompt(
+            activity,
+            executor,
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    val authCipher = result.cryptoObject?.cipher
+                    if (authCipher != null) {
+                        vm.unlockWithBiometricCipher(authCipher) { ok, err ->
+                            if (!ok) errorMsg = err
+                        }
+                    }
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    // Fallback gracefully to PIN
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("بازگشایی لاکت")
+            .setSubtitle("با اثر انگشت کلید محلی دستگاه باز می‌شود")
+            .setNegativeButtonText("ورود با پین")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    val canShowBiometric = remember(settings.fingerprintEnabled) {
+        settings.fingerprintEnabled &&
+            BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    LocketAmbientBackground {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Spacer(Modifier.height(20.dp))
+                LocketMarkBadge(size = 68.dp, animate = true)
+                Text("لاکت قفل است", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "پین ${PersianFormat.formatInt(pinLen)} رقمی خود را وارد کنید",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    modifier = Modifier.graphicsLayer { translationX = shakeOffset.value }
+                ) {
+                    for (i in 0 until pinLen) {
+                        val filled = i < entered.length
+                        val scale by animateFloatAsState(
+                            targetValue = if (filled) 1.24f else 1f,
+                            animationSpec = LocketMotion.bouncySpring(),
+                            label = "pin_dot_$i"
+                        )
+                        val dotColor by animateColorAsState(
+                            targetValue = when {
+                                errorMsg != null && entered.isEmpty() -> MaterialTheme.colorScheme.error
+                                filled -> MaterialTheme.colorScheme.primary
+                                else -> Color.Transparent
+                            },
+                            animationSpec = LocketMotion.snappySpring(),
+                            label = "pin_dot_color_$i"
+                        )
+                        val borderColor = if (errorMsg != null && entered.isEmpty())
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                        else
+                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        Box(
+                            modifier = Modifier
+                                .size(15.dp)
+                                .scale(scale)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                                .border(1.5.dp, borderColor, CircleShape)
+                        )
+                    }
+                }
+                Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.Center) {
+                    if (lockoutSecs > 0 || errorMsg != null) {
+                        Text(
+                            text = if (lockoutSecs > 0)
+                                "قفل موقت: ${PersianFormat.formatInt(lockoutSecs)} ثانیه دیگر"
+                            else errorMsg.orEmpty(),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            // True circular frosted-glass numeric keypad (74dp × 74dp)
+            Column(
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"))
+                rows.forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                        row.forEach { digit ->
+                            KeypadCircleButton(
+                                label = PersianFormat.toPersianDigits(digit),
+                                onClick = { submitDigit(digit) }
+                            )
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
+                        if (canShowBiometric) {
+                            IconButton(onClick = { launchBiometric() }, modifier = Modifier.size(64.dp)) {
+                                Icon(
+                                    Icons.Rounded.Fingerprint,
+                                    "ورود با اثر انگشت",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                        }
+                    }
+                    KeypadCircleButton(
+                        label = "۰",
+                        onClick = { submitDigit("0") }
+                    )
+                    Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
+                        IconButton(
+                            onClick = {
+                                if (entered.isNotEmpty()) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    entered = entered.dropLast(1)
+                                }
+                            },
+                            modifier = Modifier.size(64.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Backspace, "پاک کردن رقم آخر", tint = MaterialTheme.colorScheme.onSurface)
+                        }
+                    }
+                }
+            }
+
+            TextButton(
+                onClick = { showForgotDialog = true },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("پین را فراموش کرده‌ام", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    if (showForgotDialog) {
+        AlertDialog(
+            onDismissRequest = { showForgotDialog = false },
+            title = { Text("راهنمای فراموشی پین") },
+            text = {
+                Text(
+                    "برای حفظ امنیت داده‌های شما، گزینه حذف اطلاعات از صفحه قفل وجود ندارد. پین دستگاه به‌صورت امن و بدون ذخیره متن خام روی گوشی نگه‌داری می‌شود. لطفاً پس از پایان تأخیر امنیتی دوباره با دقت امتحان کنید."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showForgotDialog = false }) { Text("متوجه شدم") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun KeypadCircleButton(label: String, onClick: () -> Unit) {
+    val glass = LocalLocketGlass.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.90f else 1f,
+        animationSpec = LocketMotion.bouncySpring(),
+        label = "keypad_circle_scale"
+    )
+    Box(
+        modifier = Modifier
+            .size(74.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .background(
+                Brush.verticalGradient(
+                    if (pressed) {
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.34f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                        )
+                    } else {
+                        listOf(glass.glassElevated, glass.glassSurface)
+                    }
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(listOf(glass.specularHighlight, glass.glassBorderSubtle)),
+                shape = CircleShape
+            )
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = 26.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}

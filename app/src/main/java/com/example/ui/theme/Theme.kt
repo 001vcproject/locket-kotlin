@@ -1,0 +1,234 @@
+package com.example.ui.theme
+
+import android.app.Activity
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.core.view.WindowCompat
+
+/** Semantic tokens for Locket's frosted obsidian/pearl liquid glass surfaces. */
+data class LocketGlassTokens(
+    val isDark: Boolean,
+    val glassSurface: Color,
+    val glassElevated: Color,
+    val glassDock: Color,
+    val glassBorder: Color,
+    val glassBorderSubtle: Color,
+    val specularHighlight: Color,
+    val shadowColor: Color,
+    val canvasTop: Color,
+    val canvasMid: Color,
+    val canvasBottom: Color,
+    val orbPrimary: Color,
+    val orbSecondary: Color,
+    val orbTertiary: Color,
+    val heroStart: Color,
+    val heroEnd: Color,
+    val depositColor: Color,
+    val withdrawColor: Color,
+    val warningColor: Color
+)
+
+val LocalLocketGlass = staticCompositionLocalOf {
+    LocketGlassTokens(
+        isDark = true,
+        glassSurface = LocketColors.GlassDarkBase,
+        glassElevated = LocketColors.GlassDarkElevated,
+        glassDock = LocketColors.GlassDarkDock,
+        glassBorder = LocketColors.GlassDarkBorder,
+        glassBorderSubtle = LocketColors.GlassDarkBorderSubtle,
+        specularHighlight = LocketColors.GlassDarkHighlight,
+        shadowColor = LocketColors.GlassDarkShadow,
+        canvasTop = LocketColors.MidnightVoid,
+        canvasMid = LocketColors.DeepSlate,
+        canvasBottom = LocketColors.IndigoAbyss,
+        orbPrimary = LocketColors.SapphirePulse.copy(alpha = 0.24f),
+        orbSecondary = LocketColors.IrisViolet.copy(alpha = 0.16f),
+        orbTertiary = LocketColors.LiquidCyan.copy(alpha = 0.11f),
+        heroStart = LocketColors.HeroDarkStart,
+        heroEnd = LocketColors.HeroDarkEnd,
+        depositColor = LocketColors.DepositGreenDark,
+        withdrawColor = LocketColors.WithdrawRedDark,
+        warningColor = LocketColors.SolarAmber
+    )
+}
+
+/** Shared fluid spring and timing specs inspired by Apple fluid motion. */
+object LocketMotion {
+    fun <T> fluidSpring() = spring<T>(
+        dampingRatio = 0.80f,
+        stiffness = Spring.StiffnessMediumLow
+    )
+
+    fun <T> pillSlideSpring() = spring<T>(
+        dampingRatio = 0.78f,
+        stiffness = 420f
+    )
+
+    fun <T> bouncySpring() = spring<T>(
+        dampingRatio = 0.62f,
+        stiffness = Spring.StiffnessMedium
+    )
+
+    fun <T> snappySpring() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 560f
+    )
+
+    fun slideOffsetSpring() = spring<IntOffset>(
+        dampingRatio = 0.86f,
+        stiffness = 440f
+    )
+
+    fun <T> smoothTween(durationMs: Int = 220) = tween<T>(
+        durationMillis = durationMs,
+        easing = FastOutSlowInEasing
+    )
+}
+
+private val LocketDarkScheme = darkColorScheme(
+    primary = LocketColors.SapphirePulse,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF1A2B4D),
+    onPrimaryContainer = Color(0xFFDCEBFF),
+    secondary = LocketColors.SapphirePulse,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFF1A2F56),
+    onSecondaryContainer = Color(0xFFDCEBFF),
+    tertiary = LocketColors.IrisViolet,
+    onTertiary = Color.White,
+    error = LocketColors.CoralRose,
+    onError = Color.White,
+    background = LocketColors.MidnightVoid,
+    onBackground = LocketColors.TextOnDark,
+    surface = LocketColors.DeepSlate,
+    onSurface = LocketColors.TextOnDark,
+    surfaceVariant = Color(0xFF161D2E),
+    onSurfaceVariant = LocketColors.TextOnDarkMuted,
+    outline = LocketColors.GlassDarkBorder
+)
+
+private val LocketLightScheme = lightColorScheme(
+    primary = LocketColors.RoyalBlue,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = LocketColors.RoyalBlue,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFE0ECFF),
+    onSecondaryContainer = Color(0xFF1E3A8A),
+    tertiary = LocketColors.IrisViolet,
+    onTertiary = Color.White,
+    error = LocketColors.WithdrawRedLight,
+    onError = Color.White,
+    background = LocketColors.PearlMist,
+    onBackground = LocketColors.TextOnLight,
+    surface = Color.White,
+    onSurface = LocketColors.TextOnLight,
+    surfaceVariant = LocketColors.SnowCanvas,
+    onSurfaceVariant = LocketColors.TextOnLightMuted,
+    outline = LocketColors.GlassLightBorder
+)
+
+private val LocketShapes = Shapes(
+    small = RoundedCornerShape(14.dp),
+    medium = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(28.dp),
+    extraLarge = RoundedCornerShape(34.dp)
+)
+
+@Composable
+fun LocketTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    val scheme = if (darkTheme) LocketDarkScheme else LocketLightScheme
+    val glassTokens = if (darkTheme) {
+        LocketGlassTokens(
+            isDark = true,
+            glassSurface = LocketColors.GlassDarkBase,
+            glassElevated = LocketColors.GlassDarkElevated,
+            glassDock = LocketColors.GlassDarkDock,
+            glassBorder = LocketColors.GlassDarkBorder,
+            glassBorderSubtle = LocketColors.GlassDarkBorderSubtle,
+            specularHighlight = LocketColors.GlassDarkHighlight,
+            shadowColor = LocketColors.GlassDarkShadow,
+            canvasTop = LocketColors.MidnightVoid,
+            canvasMid = LocketColors.DeepSlate,
+            canvasBottom = LocketColors.IndigoAbyss,
+            orbPrimary = LocketColors.SapphirePulse.copy(alpha = 0.24f),
+            orbSecondary = LocketColors.IrisViolet.copy(alpha = 0.16f),
+            orbTertiary = LocketColors.LiquidCyan.copy(alpha = 0.11f),
+            heroStart = LocketColors.HeroDarkStart,
+            heroEnd = LocketColors.HeroDarkEnd,
+            depositColor = LocketColors.DepositGreenDark,
+            withdrawColor = LocketColors.WithdrawRedDark,
+            warningColor = LocketColors.SolarAmber
+        )
+    } else {
+        LocketGlassTokens(
+            isDark = false,
+            glassSurface = LocketColors.GlassLightBase,
+            glassElevated = LocketColors.GlassLightElevated,
+            glassDock = LocketColors.GlassLightDock,
+            glassBorder = LocketColors.GlassLightBorder,
+            glassBorderSubtle = LocketColors.GlassLightBorderSubtle,
+            specularHighlight = LocketColors.GlassLightHighlight,
+            shadowColor = LocketColors.GlassLightShadow,
+            canvasTop = LocketColors.PearlMist,
+            canvasMid = LocketColors.SnowCanvas,
+            canvasBottom = Color(0xFFDCE6F7),
+            orbPrimary = LocketColors.RoyalBlue.copy(alpha = 0.14f),
+            orbSecondary = LocketColors.IrisViolet.copy(alpha = 0.10f),
+            orbTertiary = LocketColors.LiquidCyan.copy(alpha = 0.12f),
+            heroStart = LocketColors.HeroLightStart,
+            heroEnd = LocketColors.HeroLightEnd,
+            depositColor = LocketColors.DepositGreenLight,
+            withdrawColor = LocketColors.WithdrawRedLight,
+            warningColor = Color(0xFFD97706)
+        )
+    }
+
+    // Ensure system status & navigation bar icons stay crisp in both dark and light themes
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val controller = WindowCompat.getInsetsController(window, view)
+            controller.isAppearanceLightStatusBars = !darkTheme
+            controller.isAppearanceLightNavigationBars = !darkTheme
+        }
+    }
+
+    // Force strict Persian RTL layout direction and crisp default content color across the entire app
+    CompositionLocalProvider(
+        LocalLayoutDirection provides LayoutDirection.Rtl,
+        LocalLocketGlass provides glassTokens,
+        LocalContentColor provides scheme.onBackground
+    ) {
+        MaterialTheme(
+            colorScheme = scheme,
+            typography = LocketTypography,
+            shapes = LocketShapes,
+            content = content
+        )
+    }
+}
