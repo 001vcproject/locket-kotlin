@@ -1,0 +1,370 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.data.VaultItemEntity
+import com.example.core.util.PersianFormat
+import com.example.modules.vault.PasswordGenerator
+import com.example.modules.vault.TotpAlgorithm
+import com.example.modules.vault.TotpEngine
+import com.example.ui.LocketViewModel
+import com.example.ui.components.LocketFullScreenEditor
+import com.example.ui.components.GlassCard
+import com.example.ui.components.GlassSearchBar
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketHeaderBar
+import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LtrText
+import com.example.ui.components.ScreenCaptureProtectionEffect
+import com.example.ui.components.SecretTextField
+import com.example.ui.components.SectionStatusView
+import com.example.ui.components.locketTextFieldColors
+import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketColors
+import com.example.ui.theme.LocketMotion
+import com.example.ui.theme.VazirmatnFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+
+@Composable
+internal fun AddVaultItemDialog(
+    existing: VaultItemEntity? = null,
+    initialDecrypted: com.example.modules.vault.DecryptedVaultItem? = null,
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, String, String, TotpAlgorithm, Int, Int, (String) -> Unit) -> Unit
+) {
+    // H-07/M-06: secrets live in remember, never rememberSaveable (saved
+    // state). Non-secret draft fields are saveable so rotation keeps them.
+    var kind by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.itemKind ?: "LOGIN")
+    }
+    var title by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.title.orEmpty())
+    }
+    var user by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.usernameOrLabel.orEmpty())
+    }
+    var site by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.websiteOrApp.orEmpty())
+    }
+    var secret by remember(existing?.id) { mutableStateOf(initialDecrypted?.secret.orEmpty()) }
+    var notes by remember(existing?.id) { mutableStateOf(initialDecrypted?.notes.orEmpty()) }
+    var otpAuthUri by remember(existing?.id) { mutableStateOf("") }
+    var algo by remember(existing?.id) {
+        mutableStateOf(initialDecrypted?.totpConfig?.algorithm ?: TotpAlgorithm.SHA1)
+    }
+    var digits by remember(existing?.id) {
+        mutableIntStateOf(initialDecrypted?.totpConfig?.digits ?: 6)
+    }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val dirty = if (existing == null) {
+        title.isNotBlank() || user.isNotBlank() || site.isNotBlank() ||
+            secret.isNotBlank() || notes.isNotBlank() || otpAuthUri.isNotBlank()
+    } else {
+        title != existing.title || user != existing.usernameOrLabel ||
+            site != existing.websiteOrApp ||
+            secret != initialDecrypted?.secret.orEmpty() ||
+            notes != initialDecrypted?.notes.orEmpty() || otpAuthUri.isNotBlank()
+    }
+
+    LocketFullScreenEditor(
+        onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
+        title = { Text(if (existing != null) "ویرایش مورد گاوصندوق" else "افزودن به گاوصندوق", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("LOGIN" to "ورود", "TOTP" to "TOTP", "TOKEN" to "توکن").forEach { (id, lbl) ->
+                        FilterChip(selected = kind == id, onClick = { kind = id; errorText = null }, label = { Text(lbl) }, modifier = Modifier.heightIn(min = 48.dp))
+                    }
+                }
+                if (kind == "TOTP") {
+                    SecretTextField(
+                        value = otpAuthUri,
+                        onValueChange = {
+                            otpAuthUri = it
+                            val parsed = TotpEngine.parseOtpAuthUri(it).getOrNull()
+                            if (parsed != null) {
+                                secret = parsed.secretBase32
+                                if (title.isBlank()) title = parsed.issuer.ifBlank { parsed.label }
+                                if (user.isBlank()) user = parsed.label
+                                algo = parsed.algorithm
+                                digits = parsed.digits
+                                errorText = null
+                            }
+                        },
+                        label = "لینک otpauth:// (اختیاری)",
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان سرویس") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text(if (kind == "TOKEN") "برچسب توکن" else "نام کاربری") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (kind == "LOGIN") {
+                    OutlinedTextField(value = site, onValueChange = { site = it }, label = { Text("وب‌سایت یا اپ") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                }
+                // H-07: masked, password keyboard, reveal toggle.
+                SecretTextField(
+                    value = secret,
+                    onValueChange = { secret = it; errorText = null },
+                    label = if (kind == "TOTP") "کلید Base32" else "رمز / توکن",
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "vault_secret_input"
+                )
+                if (kind == "TOTP") {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(TotpAlgorithm.SHA1, TotpAlgorithm.SHA256, TotpAlgorithm.SHA512).forEach { a ->
+                            FilterChip(selected = algo == a, onClick = { algo = a }, label = { Text(a.name) }, modifier = Modifier.heightIn(min = 48.dp))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(6, 8).forEach { d ->
+                            FilterChip(selected = digits == d, onClick = { digits = d }, label = { Text("${PersianFormat.formatInt(d)} رقم") }, modifier = Modifier.heightIn(min = 48.dp))
+                        }
+                    }
+                }
+                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("یادداشت (اختیاری)") }, modifier = Modifier.fillMaxWidth())
+                errorText?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(kind, title, user, site, secret, notes, algo, digits, initialDecrypted?.totpConfig?.periodSeconds ?: 30) { errorText = it } }) {
+                Text("ذخیره امن")
+            }
+        },
+        dismissButton = { TextButton(onClick = { if (dirty) confirmDiscard = true else onDismiss() }) { Text("انصراف") } }
+    )
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            shape = LocketDialogShape,
+            title = { Text("خروج بدون ذخیره؟", fontWeight = FontWeight.Bold) },
+            text = { Text("اطلاعات واردشده هنوز در گاوصندوق ذخیره نشده است.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onDismiss() }) { Text("دور انداختن", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { Button(onClick = { confirmDiscard = false }) { Text("ادامه ویرایش") } }
+        )
+    }
+}
+
+@Composable
+internal fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> Unit) {
+    var length by remember { mutableFloatStateOf(16f) }
+    var useUpper by remember { mutableStateOf(true) }
+    var useLower by remember { mutableStateOf(true) }
+    var useDigits by remember { mutableStateOf(true) }
+    var useSymbols by remember { mutableStateOf(true) }
+    var excludeAmbig by remember { mutableStateOf(true) }
+    var generated by remember {
+        mutableStateOf(PasswordGenerator.generate(16, true, true, true, true, true))
+    }
+    val strength = remember(generated) { PasswordGenerator.evaluateStrength(generated) }
+
+    fun regen() {
+        generated = PasswordGenerator.generate(length.toInt(), useUpper, useLower, useDigits, useSymbols, excludeAmbig)
+    }
+
+    val strengthScore = (strength.score.coerceIn(0, 4) / 4f).coerceAtLeast(0.12f)
+    val strengthColor = when (strength.score) {
+        4, 3 -> LocalLocketGlass.current.mintText
+        2 -> LocalLocketGlass.current.amberText
+        else -> MaterialTheme.colorScheme.error
+    }
+    val animStrength by animateFloatAsState(
+        targetValue = strengthScore,
+        animationSpec = LocketMotion.fluidSpring(),
+        label = "pwd_strength_bar"
+    )
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = LocketDialogShape,
+        title = { Text("تولیدکننده رمز امن", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                GlassCard(padding = 14.dp, accentTint = strengthColor) {
+                    LtrText(
+                        generated,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = VazirmatnFamily,
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp
+                        )
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { animStrength },
+                        color = strengthColor,
+                        trackColor = strengthColor.copy(alpha = 0.18f),
+                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp))
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("قدرت رمز", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LocketBadgePill(strength.labelFa, strengthColor)
+                    }
+                }
+                Text("طول رمز: ${PersianFormat.formatInt(length.toInt())}")
+                Slider(value = length, onValueChange = { length = it; regen() }, valueRange = 8f..32f)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(selected = useUpper, onClick = { useUpper = !useUpper; regen() }, label = { Text("A-Z") }, modifier = Modifier.heightIn(min = 48.dp))
+                    FilterChip(selected = useLower, onClick = { useLower = !useLower; regen() }, label = { Text("a-z") }, modifier = Modifier.heightIn(min = 48.dp))
+                    FilterChip(selected = useDigits, onClick = { useDigits = !useDigits; regen() }, label = { Text("0-9") }, modifier = Modifier.heightIn(min = 48.dp))
+                    FilterChip(selected = useSymbols, onClick = { useSymbols = !useSymbols; regen() }, label = { Text("!@#") }, modifier = Modifier.heightIn(min = 48.dp))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("حذف نویسه‌های مشابه (I, l, 1, O, 0)", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                    Switch(checked = excludeAmbig, onCheckedChange = { excludeAmbig = it; regen() })
+                }
+            }
+        },
+        confirmButton = { Button(onClick = { onCopy(generated); onDismiss() }) { Text("کپی رمز") } },
+        dismissButton = { TextButton(onClick = { regen() }) { Text("ساخت مجدد") } }
+    )
+}
+
+
+/**
+ * H-09: vault item detail — notes are displayed here (they were stored but
+ * never shown), username and secret are copyable, and edit opens the same
+ * dialog used for adding, prefilled from the decrypted item.
+ */
+@Composable
+internal fun VaultItemDetailDialog(
+    title: String,
+    username: String,
+    website: String,
+    notes: String,
+    secret: String,
+    decryptFailed: Boolean = false,
+    onCopyUsername: () -> Unit,
+    onCopySecret: () -> Unit,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var revealed by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = LocketDialogShape,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (decryptFailed) {
+                    Text(
+                        "این مورد قابل رمزگشایی نیست؛ ویرایش غیرفعال است تا داده اصلی از بین نرود.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (username.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("نام کاربری", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LtrText(username, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        IconButton(onClick = onCopyUsername) {
+                            Icon(Icons.Rounded.ContentCopy, "کپی نام کاربری")
+                        }
+                    }
+                }
+                if (website.isNotBlank()) {
+                    Column {
+                        Text("وب‌سایت یا اپ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrText(website, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (!decryptFailed) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("رمز / توکن", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LtrText(
+                                if (revealed) secret else "••••••••••••",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        IconButton(onClick = { revealed = !revealed }) {
+                            Icon(
+                                if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                if (revealed) "مخفی کردن" else "نمایش"
+                            )
+                        }
+                        IconButton(onClick = onCopySecret) {
+                            Icon(Icons.Rounded.ContentCopy, "کپی رمز")
+                        }
+                    }
+                }
+                if (notes.isNotBlank()) {
+                    Column {
+                        Text("یادداشت", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(notes, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onEdit,
+                enabled = !decryptFailed,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("ویرایش") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") }
+        }
+    )
+}

@@ -1,0 +1,241 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.core.content.ContextCompat
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.core.account.AccountRole
+import com.example.core.config.SupabaseConfig
+import com.example.core.data.AppThemeMode
+import com.example.core.util.JalaliCalendar
+import com.example.core.util.PersianFormat
+import com.example.ui.LocketDeepLink
+import com.example.ui.LocketViewModel
+import com.example.ui.components.AnimatedEntrance
+import com.example.ui.components.GlassCard
+import com.example.ui.components.GroupedListCard
+import com.example.ui.components.LiquidSegmentedControl
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketHeaderBar
+import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LocketListDivider
+import com.example.ui.components.LocketListRow
+import com.example.ui.components.LocketSectionHeader
+import com.example.ui.components.LtrText
+import com.example.ui.components.SecretTextField
+import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketColors
+import com.example.ui.theme.VazirmatnFamily
+
+
+@Composable
+internal fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    badge: String? = null,
+    badgeTint: Color = MaterialTheme.colorScheme.primary,
+    onChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (badge != null) {
+                LocketBadgePill(text = badge, tint = badgeTint)
+            }
+        }
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+/**
+ * M-09: add / rename / hide transaction categories. Hidden categories keep
+ * their history; they only disappear from pickers.
+ */
+@Composable
+internal fun CategoryManagementSection(
+    categories: List<com.example.core.data.CategoryEntity>,
+    onAdd: (String, String) -> Unit,
+    onRename: (com.example.core.data.CategoryEntity, String) -> Unit,
+    onToggleHidden: (com.example.core.data.CategoryEntity) -> Unit
+) {
+    var newName by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf("")
+    }
+    var newKind by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf("EXPENSE")
+    }
+    var renamingId by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+
+    GlassCard {
+        Text(
+            "دسته‌بندی جدید",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = newName,
+            onValueChange = { newName = it },
+            label = { Text("نام دسته‌بندی") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("category_new_name")
+        )
+        Spacer(Modifier.height(8.dp))
+        LiquidSegmentedControl(
+            options = listOf("هزینه", "درآمد", "خنثی"),
+            selectedIndex = listOf("EXPENSE", "INCOME", "NEUTRAL")
+                .indexOf(newKind).coerceAtLeast(0),
+            onSelect = { idx ->
+                newKind = listOf("EXPENSE", "INCOME", "NEUTRAL")[idx]
+            }
+        )
+        Spacer(Modifier.height(8.dp))
+        FilledTonalButton(
+            onClick = {
+                if (newName.isNotBlank()) {
+                    onAdd(newName.trim(), newKind)
+                    newName = ""
+                }
+            },
+            enabled = newName.isNotBlank(),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .testTag("category_add")
+        ) { Text("افزودن دسته‌بندی") }
+
+        if (categories.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = LocalLocketGlass.current.glassBorderSubtle)
+            categories
+                .sortedWith(compareBy({ it.kind }, { it.sortOrder }, { it.nameFa }))
+                .forEach { cat ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                cat.nameFa,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (cat.hidden) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                when (cat.kind) {
+                                    "INCOME" -> "درآمد"
+                                    "NEUTRAL" -> "خنثی"
+                                    else -> "هزینه"
+                                } + if (cat.hidden) " • مخفی" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = {
+                            renamingId = cat.id
+                            renameText = cat.nameFa
+                        }) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "تغییر نام ${cat.nameFa}"
+                            )
+                        }
+                        TextButton(
+                            onClick = { onToggleHidden(cat) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text(if (cat.hidden) "نمایش" else "مخفی") }
+                    }
+                }
+        }
+    }
+
+    val renaming = categories.firstOrNull { it.id == renamingId }
+    if (renaming != null) {
+        AlertDialog(
+            onDismissRequest = { renamingId = null },
+            shape = LocketDialogShape,
+            title = { Text("تغییر نام دسته‌بندی", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("نام جدید") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (renameText.isNotBlank()) onRename(renaming, renameText.trim())
+                        renamingId = null
+                    },
+                    enabled = renameText.isNotBlank()
+                ) { Text("ذخیره") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingId = null }) { Text("انصراف") }
+            }
+        )
+    }
+}

@@ -18,6 +18,11 @@ import com.example.core.util.*
 import com.example.modules.accounting.*
 import com.example.modules.notebook.*
 import com.example.modules.vault.*
+import com.example.ui.viewmodel.AccountAdminActions
+import com.example.ui.viewmodel.AccountingActions
+import com.example.ui.viewmodel.NotebookActions
+import com.example.ui.viewmodel.VaultActions
+import com.example.ui.viewmodel.VmActionHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -27,58 +32,6 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import javax.crypto.Cipher
-
-enum class AppGateState { SETUP_REQUIRED, LOCKED, UNLOCKED }
-
-/**
- * C-01: the setup step that may actually be shown. Steps 2+ (recovery key,
- * PIN, import — including the biometric offer shown on the PIN step) need
- * the in-memory DEK; after process death it is gone, so an incomplete setup
- * must restart from the account step (1) where sign-in regenerates the
- * recovery key. Persisting step 2/3 alone was a dead-end: setupPin always
- * failed and there was no back button.
- */
-fun effectiveSetupStep(persistedStep: Int, setupCompleted: Boolean, hasDekInMemory: Boolean): Int {
-    val step = persistedStep.coerceIn(0, 4)
-    return if (!setupCompleted && !hasDekInMemory && step >= 2) 1 else step
-}
-
-data class SearchHit(
-    val title: String,
-    val subtitle: String,
-    val moduleLabel: String,
-    val targetRoute: String,
-    /** M-07: the specific item the hit opens, not just its tab. */
-    val targetId: String? = null
-) {
-    val deepLink: LocketDeepLink get() = LocketDeepLink.parse(targetRoute, targetId)
-}
-
-/**
- * M-06: per-tab UI state that must survive rotation and tab switches.
- * Held in the ViewModel (never in saved state), so drafts and filters are
- * still there when the user comes back — and secrets are never part of it:
- * vault secret drafts stay in the editor's plain `remember` only.
- */
-data class LocketUiState(
-    val accountingSubTab: Int = 0,
-    val accountingQuery: String = "",
-    val accountingDirFilter: String = "ALL",
-    val notebookSubTab: Int = 0,
-    val notesFilter: String = "ACTIVE",
-    val notesQuery: String = "",
-    val vaultFilterTab: String = "ALL",
-    val vaultQuery: String = "",
-    val globalSearchQuery: String = ""
-)
-
-data class AttentionItem(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val targetRoute: String,
-    val isUrgent: Boolean = false
-)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LocketViewModel(application: Application) : AndroidViewModel(application) {
@@ -157,6 +110,37 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _hasAnyAccount = MutableStateFlow(false)
     val hasAnyAccount: StateFlow<Boolean> = _hasAnyAccount.asStateFlow()
+
+
+    // M17: per-module action delegates. The host exposes only the session
+    // state they already used; LocketViewModel keeps its public API and all
+    // session-critical flows (gate, PIN, recovery, sync, backup, sign-out).
+    private val actionHost = object : VmActionHost {
+        override val container get() = this@LocketViewModel.container
+        override val settings get() = this@LocketViewModel.settings
+        override val scope get() = viewModelScope
+        override fun application() = getApplication<android.app.Application>()
+        override fun string(resId: Int): String = application().getString(resId)
+        override fun emitToast(message: String) = this@LocketViewModel.emitToast(message)
+        override fun activeDek(): ByteArray? = _activeDek.value
+        override fun setImportProgress(progress: ImportProgress) {
+            _importProgress.value = progress
+        }
+        override fun removeLinkSuggestion(transactionId: String, debtId: String) {
+            _linkSuggestions.value = _linkSuggestions.value.filterNot {
+                it.transaction.id == transactionId && it.debt.id == debtId
+            }
+        }
+        override fun setProfile(profile: AccountProfile?) {
+            _profile.value = profile
+        }
+        override suspend fun refreshProfileAndAdminState() =
+            this@LocketViewModel.refreshProfileAndAdminState()
+    }
+    private val accountingActions = AccountingActions(actionHost)
+    private val notebookActions = NotebookActions(actionHost)
+    private val vaultActions = VaultActions(actionHost)
+    private val accountAdminActions = AccountAdminActions(actionHost)
 
     private val dbAndAccountFlow = combine(
         container.databaseFlow,
@@ -900,7 +884,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 if (res.error is AppError.BiometricInvalidated) {
                     settingsStore.update { it.copy(fingerprintEnabled = false) }
                 }
-                emitToast(res.error.userMessageFa)
+                AppErrorHandler.show(res.error, ::emitToast)
             }
         }
     }
@@ -933,96 +917,25 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         return cipher
     }
 
-    // ---- Accounting Actions ----
-
     fun computeMonthlyReport(
         year: Int,
         month: Int,
         txs: List<BankTransactionEntity>,
         cats: List<CategoryEntity>
-    ): MonthlyReport = container.accountingRepository?.computeMonthlyReport(year, month, txs, cats)
-        ?: MonthlyReport(year, month, 0L, 0L, 0L, 0L, 0L, 0L, 0L, emptyList(), emptyList(), emptyList())
+    ): MonthlyReport =
+        accountingActions.computeMonthlyReport(year, month, txs, cats)
 
-    fun importSmsTextBlock(sender: String, rawText: String, onDone: (ImportProgress) -> Unit = {}) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = container.accountingRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val result = repo.ingestRawTextBlock(
-                accountId = accId,
-                defaultSender = sender,
-                rawBlock = rawText,
-                onTxRecorded = { tx ->
-                    if (settings.value.silentTransactionNotifications) {
-                        LocketNotifications.showSilentTransactionNotification(getApplication(), tx.id)
-                    }
-                }
-            )
-            onDone(result)
-        }
-    }
+    fun importSmsTextBlock(sender: String, rawText: String, onDone: (ImportProgress) -> Unit = {}) =
+        accountingActions.importSmsTextBlock(sender, rawText, onDone)
 
-    fun importLastThreeMonthsSms(onDone: (ImportProgress) -> Unit = {}) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = container.accountingRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val since = System.currentTimeMillis() - DirectAndroidSmsSource.THREE_MONTHS_MS
-            val messages = repo.smsSource.readMessagesInWindow(since)
-            if (messages.isEmpty()) {
-                val empty = ImportProgress(active = false, processed = 0, total = 0, finished = true)
-                _importProgress.value = empty
-                emitToast("پیامکی در بازه ۳ ماه اخیر یافت نشد یا مجوز خواندن پیامک داده نشده است.")
-                onDone(empty)
-                return@launch
-            }
-            val result = repo.importMessages(
-                accountId = accId,
-                messages = messages,
-                windowSinceMillis = since,
-                detectInternalTransfers = settings.value.detectInternalTransfers,
-                autoSuggest = settings.value.autoCategorySuggestions,
-                onTxRecorded = { tx ->
-                    if (settings.value.silentTransactionNotifications) {
-                        LocketNotifications.showSilentTransactionNotification(getApplication(), tx.id)
-                    }
-                }
-            )
-            onDone(result)
-        }
-    }
+    fun importLastThreeMonthsSms(onDone: (ImportProgress) -> Unit = {}) =
+        accountingActions.importLastThreeMonthsSms(onDone)
 
-    fun cancelSmsImport() {
-        container.accountingRepository?.cancelImport()
-    }
+    fun cancelSmsImport() =
+        accountingActions.cancelSmsImport()
 
-    private fun requireAccountingRepo(): AccountingRepository? {
-        val repo = container.accountingRepository
-        if (repo == null) emitToast("برنامه قفل است؛ ابتدا قفل را باز کنید.")
-        return repo
-    }
-
-    private fun requireNotebookRepo(): NotebookRepository? {
-        val repo = container.notebookRepository
-        if (repo == null) emitToast("برنامه قفل است؛ ابتدا قفل را باز کنید.")
-        return repo
-    }
-
-    private fun requireVaultRepo(): VaultRepository? {
-        val repo = container.vaultRepository
-        if (repo == null) emitToast("برنامه قفل است؛ ابتدا قفل را باز کنید.")
-        return repo
-    }
-
-    fun approveSender(sender: BankSenderEntity) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val activated = repo.approveSender(sender)
-            if (activated > 0) {
-                emitToast("فرستنده «${sender.senderAddress}» تأیید شد (${PersianFormat.formatInt(activated)} تراکنش فعال شد).")
-            } else {
-                emitToast("فرستنده «${sender.senderAddress}» تأیید شد.")
-            }
-        }
-    }
+    fun approveSender(sender: BankSenderEntity) =
+        accountingActions.approveSender(sender)
 
     fun resolveReviewItem(
         item: ReviewQueueEntity,
@@ -1030,117 +943,44 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         direction: String = "OUT",
         amountToman: Long? = null,
         merchant: String = ""
-    ) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val rial = amountToman?.takeIf { it > 0L }?.let { Money.tomanToRial(it) }
-            repo.resolveReviewItem(
-                item = item,
-                approveAsTransaction = approveAsTransaction,
-                direction = direction,
-                amountRial = rial,
-                merchant = merchant
-            )
-            emitToast(if (approveAsTransaction) "تراکنش تأیید و به دفتر کل افزوده شد." else "مورد بررسی نادیده گرفته شد.")
-        }
-    }
+    ) =
+        accountingActions.resolveReviewItem(item, approveAsTransaction, direction, amountToman, merchant)
 
-    fun rejectSender(sender: BankSenderEntity) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.rejectSender(sender)
-            emitToast("فرستنده به فهرست ردشده‌ها منتقل شد.")
-        }
-    }
+    fun rejectSender(sender: BankSenderEntity) =
+        accountingActions.rejectSender(sender)
 
-    fun revokeSender(sender: BankSenderEntity) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.revokeSender(sender)
-            emitToast("تأیید فرستنده لغو شد و تاریخچه قبلی حفظ گردید.")
-        }
-    }
+    fun revokeSender(sender: BankSenderEntity) =
+        accountingActions.revokeSender(sender)
 
-    fun updateBankAccount(acc: BankAccountEntity) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.updateBankAccount(acc)
-            emitToast("تغییرات حساب ذخیره شد.")
-        }
-    }
+    fun updateBankAccount(acc: BankAccountEntity) =
+        accountingActions.updateBankAccount(acc)
 
-    fun updateTransaction(tx: BankTransactionEntity, categoryId: String?, reason: String) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.updateTransactionDetails(tx, categoryId, reason)
-            emitToast("جزئیات تراکنش ذخیره شد.")
-        }
-    }
+    fun updateTransaction(tx: BankTransactionEntity, categoryId: String?, reason: String) =
+        accountingActions.updateTransaction(tx, categoryId, reason)
 
-    fun acceptSuggestion(tx: BankTransactionEntity) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.acceptSuggestedCategory(tx)
-            emitToast("دسته‌بندی پیشنهادی تأیید شد.")
-        }
-    }
+    fun acceptSuggestion(tx: BankTransactionEntity) =
+        accountingActions.acceptSuggestion(tx)
 
-    fun unmarkInternalTransfer(txId: String) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.unmarkInternalTransfer(txId)
-            emitToast("از حالت انتقال داخلی خارج شد.")
-        }
-    }
+    fun unmarkInternalTransfer(txId: String) =
+        accountingActions.unmarkInternalTransfer(txId)
 
-    fun confirmAdjustment(disc: DiscrepancyEntity) {
-        val repo = requireAccountingRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.confirmDiscrepancyAdjustment(disc)
-            emitToast("تعدیل خنثی تراز با تأیید شما ثبت شد.")
-        }
-    }
+    fun confirmAdjustment(disc: DiscrepancyEntity) =
+        accountingActions.confirmAdjustment(disc)
 
-    fun addCategory(nameFa: String, kind: String) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = container.accountingRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val r = repo.addCategory(accId, nameFa, kind)) {
-                is AppResult.Ok -> emitToast("دسته‌بندی اضافه شد.")
-                is AppResult.Err -> emitToast(r.error.userMessageFa)
-            }
-        }
-    }
+    fun addCategory(nameFa: String, kind: String) =
+        accountingActions.addCategory(nameFa, kind)
 
-    fun renameCategory(cat: CategoryEntity, newName: String) {
-        val repo = container.accountingRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.renameCategory(cat, newName)
-            emitToast("نام دسته‌بندی تغییر کرد.")
-        }
-    }
+    fun renameCategory(cat: CategoryEntity, newName: String) =
+        accountingActions.renameCategory(cat, newName)
 
-    fun toggleCategoryHidden(cat: CategoryEntity) {
-        val repo = container.accountingRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.toggleCategoryHidden(cat)
-            emitToast(if (cat.hidden) "دسته‌بندی نمایش داده می‌شود." else "دسته‌بندی مخفی شد.")
-        }
-    }
-
-    // ---- Notebook Actions ----
+    fun toggleCategoryHidden(cat: CategoryEntity) =
+        accountingActions.toggleCategoryHidden(cat)
 
     fun computePerPersonPositions(debtList: List<DebtEntity>): List<PersonNetPosition> =
-        container.notebookRepository?.computePerPersonPositions(debtList) ?: emptyList()
+        notebookActions.computePerPersonPositions(debtList)
 
-    fun decryptNoteSafe(note: NoteEntity): DecryptedNote {
-        // H-05: no key/repository is a decrypt failure, not an empty note.
-        val dek = _activeDek.value
-            ?: return DecryptedNote(note, "", emptyList(), decryptFailed = true)
-        val repo = container.notebookRepository
-            ?: return DecryptedNote(note, "", emptyList(), decryptFailed = true)
-        return repo.decryptNote(note, dek)
-    }
+    fun decryptNoteSafe(note: NoteEntity): DecryptedNote =
+        notebookActions.decryptNoteSafe(note)
 
     fun saveNote(
         existing: NoteEntity? = null,
@@ -1148,22 +988,23 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         noteType: String,
         bodyText: String = "",
         checklistItems: List<ChecklistItem> = emptyList(),
-        onSaved: (NoteEntity) -> Unit = {}
-    ) {
-        val accId = settings.value.activeAccountId ?: return
-        val dek = _activeDek.value ?: return
-        val repo = container.notebookRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val saved = repo.saveNote(accId, dek, existing, title, noteType, bodyText, checklistItems)
-            onSaved(saved)
-        }
-    }
+        onSaved: (NoteEntity) -> Unit = =
+        notebookActions.saveNote(existing, title, noteType, bodyText, checklistItems, onSaved)
 
-    fun toggleNotePin(note: NoteEntity) { viewModelScope.launch(Dispatchers.IO) { container.notebookRepository?.togglePin(note) } }
-    fun toggleNoteArchive(note: NoteEntity) { viewModelScope.launch(Dispatchers.IO) { container.notebookRepository?.toggleArchive(note) } }
-    fun trashNote(note: NoteEntity) { viewModelScope.launch(Dispatchers.IO) { container.notebookRepository?.moveToTrash(note) } }
-    fun restoreNote(note: NoteEntity) { viewModelScope.launch(Dispatchers.IO) { container.notebookRepository?.restoreFromTrash(note) } }
-    fun deleteNoteForever(note: NoteEntity) { viewModelScope.launch(Dispatchers.IO) { container.notebookRepository?.deleteNoteForever(note) } }
+    fun toggleNotePin(note: NoteEntity) =
+        notebookActions.toggleNotePin(note)
+
+    fun toggleNoteArchive(note: NoteEntity) =
+        notebookActions.toggleNoteArchive(note)
+
+    fun trashNote(note: NoteEntity) =
+        notebookActions.trashNote(note)
+
+    fun restoreNote(note: NoteEntity) =
+        notebookActions.restoreNote(note)
+
+    fun deleteNoteForever(note: NoteEntity) =
+        notebookActions.deleteNoteForever(note)
 
     fun saveReminder(
         title: String,
@@ -1178,62 +1019,20 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         birthYear: Int? = null,
         notes: String = "",
         existing: ReminderEntity? = null,
-        onDone: (AppError?) -> Unit = {}
-    ) {
-        val accId = settings.value.activeAccountId ?: run {
-            emitToast("حساب فعالی یافت نشد.")
-            return
-        }
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = repo.saveReminder(
-                accountId = accId, title = title, kind = kind, date = date, hour = hour, minute = minute,
-                recurrence = recurrence, customDays = customDays, advanceNoticeMinutes = advanceMin,
-                amountRial = amountToman?.let { Money.tomanToRial(it) }, birthYearJalali = birthYear,
-                notes = notes, existing = existing
-            )
-            when (res) {
-                is AppResult.Ok -> {
-                    // T12: NotebookRepository already schedules the OS alarm via ReminderScheduler.
-                    emitToast(if (existing != null) "یادآور به‌روزرسانی شد." else "یادآور ذخیره شد.")
-                    onDone(null)
-                }
-                is AppResult.Err -> onDone(res.error)
-            }
-        }
-    }
+        onDone: (AppError?) -> Unit = =
+        notebookActions.saveReminder(title, kind, date, hour, minute, recurrence, customDays, advanceMin, amountToman, birthYear, notes, existing, onDone)
 
-    fun snoozeReminder(r: ReminderEntity, minutes: Int) {
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.snoozeReminder(r, minutes)
-            emitToast("یادآور به تعویق افتاد.")
-        }
-    }
+    fun snoozeReminder(r: ReminderEntity, minutes: Int) =
+        notebookActions.snoozeReminder(r, minutes)
 
-    fun completeReminder(r: ReminderEntity) {
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val updated = repo.completeOrAdvanceReminder(r)
-            emitToast(if (updated.completed) "یادآور انجام شد." else "نوبت بعدی یادآور تنظیم گردید.")
-        }
-    }
+    fun completeReminder(r: ReminderEntity) =
+        notebookActions.completeReminder(r)
 
-    fun deleteReminder(id: String, onDeleted: (ReminderEntity?) -> Unit = {}) {
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val snapshot = repo.deleteReminder(id)
-            kotlinx.coroutines.withContext(Dispatchers.Main) { onDeleted(snapshot) }
-        }
-    }
+    fun deleteReminder(id: String, onDeleted: (ReminderEntity?) -> Unit = {}) =
+        notebookActions.deleteReminder(id, onDeleted)
 
-    fun restoreReminder(snapshot: ReminderEntity) {
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.restoreReminder(snapshot)
-            emitToast("یادآور بازگردانده شد.")
-        }
-    }
+    fun restoreReminder(snapshot: ReminderEntity) =
+        notebookActions.restoreReminder(snapshot)
 
     fun saveDebt(
         itemKind: String,
@@ -1248,119 +1047,35 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         note: String = "",
         existing: DebtEntity? = null,
         onDone: (AppError?) -> Unit
-    ) {
-        val accId = settings.value.activeAccountId ?: run {
-            emitToast("حساب فعالی یافت نشد.")
-            return
-        }
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = repo.saveDebtOrCheck(
-                accId, itemKind, direction, personName, title, Money.tomanToRial(amountToman),
-                dueDate, installmentCount, bankId, checkTail, note, existing
-            )
-            when (res) {
-                is AppResult.Ok -> {
-                    emitToast(if (existing != null) "تغییرات ذخیره شد." else "مورد با موفقیت ثبت شد.")
-                    onDone(null)
-                }
-                is AppResult.Err -> onDone(res.error)
-            }
-        }
-    }
+    ) =
+        notebookActions.saveDebt(itemKind, direction, personName, title, amountToman, dueDate, installmentCount, bankId, checkTail, note, existing, onDone)
 
-    fun recordCashSettlement(debtId: String, amountToman: Long, note: String, onDone: (AppError?) -> Unit) {
-        val accId = settings.value.activeAccountId ?: run {
-            emitToast("حساب فعالی یافت نشد.")
-            return
-        }
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = repo.recordPayment(
-                accountId = accId, debtId = debtId, amountRial = Money.tomanToRial(amountToman),
-                sourceKind = "CASH", note = note
-            )
-            when (res) {
-                is AppResult.Ok -> {
-                    emitToast("تسویه نقدی ثبت شد (موجودی بانکی تغییر نکرد).")
-                    onDone(null)
-                }
-                is AppResult.Err -> onDone(res.error)
-            }
-        }
-    }
+    fun recordCashSettlement(debtId: String, amountToman: Long, note: String, onDone: (AppError?) -> Unit) =
+        notebookActions.recordCashSettlement(debtId, amountToman, note, onDone)
 
-    fun confirmLinkSuggestion(s: LinkSuggestion) {
-        val accId = settings.value.activeAccountId ?: run {
-            emitToast("حساب فعالی یافت نشد.")
-            return
-        }
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = repo.recordPayment(
-                accountId = accId, debtId = s.debt.id, amountRial = s.transaction.amountRial
-                    .coerceAtMost(s.debt.totalAmountRial - s.debt.paidAmountRial),
-                sourceKind = "BANK_LINK", linkedTransactionId = s.transaction.id,
-                paidAt = s.transaction.occurredAt, note = "اتصال تأییدشده به تراکنش بانکی"
-            )
-            when (res) {
-                is AppResult.Ok -> emitToast("تراکنش به بدهی/قسط متصل شد.")
-                is AppResult.Err -> emitToast(res.error.userMessageFa)
-            }
-        }
-    }
+    fun confirmLinkSuggestion(s: LinkSuggestion) =
+        notebookActions.confirmLinkSuggestion(s)
 
-    fun rejectLinkSuggestion(s: LinkSuggestion) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.rejectLinkSuggestion(accId, s.transaction.id, s.debt.id)
-            _linkSuggestions.value = _linkSuggestions.value.filterNot {
-                it.transaction.id == s.transaction.id && it.debt.id == s.debt.id
-            }
-        }
-    }
+    fun rejectLinkSuggestion(s: LinkSuggestion) =
+        notebookActions.rejectLinkSuggestion(s)
 
-    fun undoDebtPayment(paymentId: String) {
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.undoPayment(paymentId)
-            emitToast("پرداخت لغو شد و مانده بازگردانده شد.")
-        }
-    }
+    fun undoDebtPayment(paymentId: String) =
+        notebookActions.undoDebtPayment(paymentId)
 
-    fun updateCheckStatus(debt: DebtEntity, status: String) {
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val applied = repo.updateCheckStatus(debt, status)
-            emitToast(
-                if (applied) "وضعیت چک به‌روز شد."
-                else "این تغییر وضعیت برای چک ممکن نیست."
-            )
-        }
-    }
+    fun updateCheckStatus(debt: DebtEntity, status: String) =
+        notebookActions.updateCheckStatus(debt, status)
 
-    fun deleteDebt(debt: DebtEntity) {
-        val repo = requireNotebookRepo() ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            repo.deleteDebtAndFreeLinks(debt)
-            emitToast("حذف شد و تراکنش متصل آزاد گردید.")
-        }
-    }
-
-    // ---- Vault Actions ----
+    fun deleteDebt(debt: DebtEntity) =
+        notebookActions.deleteDebt(debt)
 
     fun findDuplicateVaultIds(items: List<VaultItemEntity>): Set<String> =
-        container.vaultRepository?.findDuplicateIds(items) ?: emptySet()
+        vaultActions.findDuplicateVaultIds(items)
 
     fun searchVaultSafe(items: List<VaultItemEntity>, query: String): List<VaultItemEntity> =
-        container.vaultRepository?.searchSafe(items, query) ?: items
+        vaultActions.searchVaultSafe(items, query)
 
-    fun decryptVaultItemSafe(item: VaultItemEntity): DecryptedVaultItem? {
-        val dek = _activeDek.value ?: return null
-        val repo = container.vaultRepository ?: return null
-        return repo.decryptItem(item, dek).getOrNull()
-    }
+    fun decryptVaultItemSafe(item: VaultItemEntity): DecryptedVaultItem? =
+        vaultActions.decryptVaultItemSafe(item)
 
     fun saveVaultItem(
         itemKind: String,
@@ -1374,130 +1089,48 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         period: Int = 30,
         existing: VaultItemEntity? = null,
         onDone: (AppError?) -> Unit
-    ) {
-        val accId = settings.value.activeAccountId ?: return
-        val dek = _activeDek.value ?: return
-        val repo = container.vaultRepository ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = repo.saveItem(
-                accId, dek, itemKind, title, usernameOrLabel, websiteOrApp, secret, notes, algorithm, digits, period, existing
-            )
-            when (res) {
-                is AppResult.Ok -> {
-                    emitToast("در گاوصندوق با رمزنگاری ذخیره شد.")
-                    onDone(null)
-                }
-                is AppResult.Err -> onDone(res.error)
-            }
-        }
-    }
+    ) =
+        vaultActions.saveVaultItem(itemKind, title, usernameOrLabel, websiteOrApp, secret, notes, algorithm, digits, period, existing, onDone)
 
-    fun toggleVaultFav(item: VaultItemEntity) { viewModelScope.launch(Dispatchers.IO) { container.vaultRepository?.toggleFavorite(item) } }
-    fun trashVaultItem(item: VaultItemEntity) { viewModelScope.launch(Dispatchers.IO) { container.vaultRepository?.moveToTrash(item) } }
-    fun restoreVaultItem(item: VaultItemEntity) { viewModelScope.launch(Dispatchers.IO) { container.vaultRepository?.restoreFromTrash(item) } }
-    fun deleteVaultForever(item: VaultItemEntity) { viewModelScope.launch(Dispatchers.IO) { container.vaultRepository?.deletePermanently(item) } }
+    fun toggleVaultFav(item: VaultItemEntity) =
+        vaultActions.toggleVaultFav(item)
 
-    fun copySecret(label: String, secret: String) {
-        val repo = requireVaultRepo() ?: return
-        repo.copySecretWithAutoClear(
-            getApplication(), label, secret, settings.value.clipboardClearSeconds
-        )
-        emitToast("کپی شد و پس از ${PersianFormat.formatInt(settings.value.clipboardClearSeconds)} ثانیه حافظه کلیپ‌بورد پاک‌سازی می‌شود.")
-    }
+    fun trashVaultItem(item: VaultItemEntity) =
+        vaultActions.trashVaultItem(item)
+
+    fun restoreVaultItem(item: VaultItemEntity) =
+        vaultActions.restoreVaultItem(item)
+
+    fun deleteVaultForever(item: VaultItemEntity) =
+        vaultActions.deleteVaultForever(item)
+
+    fun copySecret(label: String, secret: String) =
+        vaultActions.copySecret(label, secret)
 
     // ---- Settings, Account, Admin, Devices, Sync, Backup ----
 
-    fun updateProfileName(newName: String) {
-        val accId = settings.value.activeAccountId ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val res = container.accountAdminPort.updateProfile(accId, newName)) {
-                is AppResult.Ok -> {
-                    _profile.value = res.value
-                    emitToast("نام نمایشی به‌روزرسانی شد.")
-                }
-                is AppResult.Err -> emitToast(res.error.userMessageFa)
-            }
-        }
-    }
+    // ---- Account, Admin, Devices (delegated, M17) ----
 
-    fun createInvite(invitedEmail: String, onCreated: (String?, AppError?) -> Unit) {
-        val accId = settings.value.activeAccountId ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val res = container.accountAdminPort.createInvite(accId, invitedEmail)) {
-                is AppResult.Ok -> {
-                    refreshProfileAndAdminState()
-                    onCreated(res.value.plainCodeOnce, null)
-                }
-                is AppResult.Err -> onCreated(null, res.error)
-            }
-        }
-    }
+    fun updateProfileName(newName: String) =
+        accountAdminActions.updateProfileName(newName)
 
-    fun revokeInvite(inviteId: String) {
-        val accId = settings.value.activeAccountId ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val res = container.accountAdminPort.revokeInvite(accId, inviteId)) {
-                is AppResult.Ok -> {
-                    refreshProfileAndAdminState()
-                    emitToast("کد دعوت باطل شد.")
-                }
-                is AppResult.Err -> emitToast(res.error.userMessageFa)
-            }
-        }
-    }
+    fun createInvite(invitedEmail: String, onCreated: (String?, AppError?) -> Unit) =
+        accountAdminActions.createInvite(invitedEmail, onCreated)
 
-    fun renameDevice(deviceId: String, newName: String) {
-        val accId = settings.value.activeAccountId ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val res = container.deviceSessionPort.renameDevice(accId, deviceId, newName)) {
-                is AppResult.Ok -> {
-                    refreshProfileAndAdminState()
-                    emitToast("نام دستگاه تغییر کرد.")
-                }
-                is AppResult.Err -> emitToast(res.error.userMessageFa)
-            }
-        }
-    }
+    fun revokeInvite(inviteId: String) =
+        accountAdminActions.revokeInvite(inviteId)
 
-    fun revokeDevice(deviceId: String) {
-        val accId = settings.value.activeAccountId ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val res = container.deviceSessionPort.revokeDevice(accId, deviceId)) {
-                is AppResult.Ok -> {
-                    refreshProfileAndAdminState()
-                    emitToast("دسترسی دستگاه لغو شد.")
-                }
-                is AppResult.Err -> emitToast(res.error.userMessageFa)
-            }
-        }
-    }
+    fun renameDevice(deviceId: String, newName: String) =
+        accountAdminActions.renameDevice(deviceId, newName)
 
-    fun signOutEverywhere() {
-        val accId = settings.value.activeAccountId ?: return
-        val cur = settings.value.activeDeviceId
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val res = container.deviceSessionPort.signOutEverywhere(accId, keepDeviceId = cur)) {
-                is AppResult.Ok -> {
-                    refreshProfileAndAdminState()
-                    emitToast("نشست سایر دستگاه‌ها لغو شد.")
-                }
-                is AppResult.Err -> emitToast(res.error.userMessageFa)
-            }
-        }
-    }
+    fun revokeDevice(deviceId: String) =
+        accountAdminActions.revokeDevice(deviceId)
 
-    fun changePassword(current: String, next: String, onDone: (AppError?) -> Unit) {
-        val accId = settings.value.activeAccountId ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            when (val res = container.authPort.changePassword(accId, current, next)) {
-                is AppResult.Ok -> {
-                    emitToast("رمز عبور تغییر کرد و کلید داده‌ها دوباره بسته‌بندی شد.")
-                    onDone(null)
-                }
-                is AppResult.Err -> onDone(res.error)
-            }
-        }
-    }
+    fun signOutEverywhere() =
+        accountAdminActions.signOutEverywhere()
+
+    fun changePassword(current: String, next: String, onDone: (AppError?) -> Unit) =
+        accountAdminActions.changePassword(current, next, onDone)
 
     fun resetPasswordWithRecoveryKey(email: String, recoveryKey: String, newPassword: String, onDone: (AppError?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
