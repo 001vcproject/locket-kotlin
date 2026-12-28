@@ -186,56 +186,58 @@ fun LocketTheme(
     content: @Composable () -> Unit
 ) {
     val scheme = if (darkTheme) LocketDarkScheme else LocketLightScheme
-    val glassTokens = if (darkTheme) {
-        LocketGlassTokens(
-            isDark = true,
-            glassSurface = LocketColors.GlassDarkBase,
-            glassElevated = LocketColors.GlassDarkElevated,
-            glassDock = LocketColors.GlassDarkDock,
-            glassBorder = LocketColors.GlassDarkBorder,
-            glassBorderSubtle = LocketColors.GlassDarkBorderSubtle,
-            specularHighlight = LocketColors.GlassDarkHighlight,
-            shadowColor = LocketColors.GlassDarkShadow,
-            canvasTop = LocketColors.MidnightVoid,
-            canvasMid = LocketColors.DeepSlate,
-            canvasBottom = LocketColors.IndigoAbyss,
-            orbPrimary = LocketColors.SapphirePulse.copy(alpha = 0.08f),
-            orbSecondary = LocketColors.IrisViolet.copy(alpha = 0.04f),
-            orbTertiary = Color.Transparent,
-            heroStart = LocketColors.HeroDarkStart,
-            heroEnd = LocketColors.HeroDarkEnd,
-            depositColor = LocketColors.DepositGreenDark,
-            withdrawColor = LocketColors.WithdrawRedDark,
-            warningColor = LocketColors.AmberTextDark,
-            accentText = LocketColors.PrimaryDark
-        )
-    } else {
-        LocketGlassTokens(
-            isDark = false,
-            glassSurface = LocketColors.GlassLightBase,
-            glassElevated = LocketColors.GlassLightElevated,
-            glassDock = LocketColors.GlassLightDock,
-            glassBorder = LocketColors.GlassLightBorder,
-            glassBorderSubtle = LocketColors.GlassLightBorderSubtle,
-            specularHighlight = LocketColors.GlassLightHighlight,
-            shadowColor = LocketColors.GlassLightShadow,
-            canvasTop = LocketColors.PearlMist,
-            canvasMid = LocketColors.PearlMist,
-            canvasBottom = LocketColors.SnowCanvas,
-            orbPrimary = LocketColors.RoyalBlue.copy(alpha = 0.045f),
-            orbSecondary = Color.Transparent,
-            orbTertiary = Color.Transparent,
-            heroStart = LocketColors.HeroLightStart,
-            heroEnd = LocketColors.HeroLightEnd,
-            depositColor = LocketColors.DepositGreenLight,
-            withdrawColor = LocketColors.WithdrawRedLight,
-            warningColor = LocketColors.WarningAmberLight,
-            accentText = LocketColors.RoyalBlue,
-            amberText = LocketColors.AmberTextLight,
-            mintText = LocketColors.MintTextLight,
-            cyanText = LocketColors.CyanTextLight,
-            violetText = LocketColors.VioletTextLight
-        )
+    val glassTokens = androidx.compose.runtime.remember(darkTheme) {
+        if (darkTheme) {
+            LocketGlassTokens(
+                isDark = true,
+                glassSurface = LocketColors.GlassDarkBase,
+                glassElevated = LocketColors.GlassDarkElevated,
+                glassDock = LocketColors.GlassDarkDock,
+                glassBorder = LocketColors.GlassDarkBorder,
+                glassBorderSubtle = LocketColors.GlassDarkBorderSubtle,
+                specularHighlight = LocketColors.GlassDarkHighlight,
+                shadowColor = LocketColors.GlassDarkShadow,
+                canvasTop = LocketColors.MidnightVoid,
+                canvasMid = LocketColors.DeepSlate,
+                canvasBottom = LocketColors.IndigoAbyss,
+                orbPrimary = LocketColors.SapphirePulse.copy(alpha = 0.08f),
+                orbSecondary = LocketColors.IrisViolet.copy(alpha = 0.04f),
+                orbTertiary = Color.Transparent,
+                heroStart = LocketColors.HeroDarkStart,
+                heroEnd = LocketColors.HeroDarkEnd,
+                depositColor = LocketColors.DepositGreenDark,
+                withdrawColor = LocketColors.WithdrawRedDark,
+                warningColor = LocketColors.AmberTextDark,
+                accentText = LocketColors.PrimaryDark
+            )
+        } else {
+            LocketGlassTokens(
+                isDark = false,
+                glassSurface = LocketColors.GlassLightBase,
+                glassElevated = LocketColors.GlassLightElevated,
+                glassDock = LocketColors.GlassLightDock,
+                glassBorder = LocketColors.GlassLightBorder,
+                glassBorderSubtle = LocketColors.GlassLightBorderSubtle,
+                specularHighlight = LocketColors.GlassLightHighlight,
+                shadowColor = LocketColors.GlassLightShadow,
+                canvasTop = LocketColors.PearlMist,
+                canvasMid = LocketColors.PearlMist,
+                canvasBottom = LocketColors.SnowCanvas,
+                orbPrimary = LocketColors.RoyalBlue.copy(alpha = 0.045f),
+                orbSecondary = Color.Transparent,
+                orbTertiary = Color.Transparent,
+                heroStart = LocketColors.HeroLightStart,
+                heroEnd = LocketColors.HeroLightEnd,
+                depositColor = LocketColors.DepositGreenLight,
+                withdrawColor = LocketColors.WithdrawRedLight,
+                warningColor = LocketColors.WarningAmberLight,
+                accentText = LocketColors.RoyalBlue,
+                amberText = LocketColors.AmberTextLight,
+                mintText = LocketColors.MintTextLight,
+                cyanText = LocketColors.CyanTextLight,
+                violetText = LocketColors.VioletTextLight
+            )
+        }
     }
 
     // Ensure system status & navigation bar icons stay crisp in both dark and light themes

@@ -410,6 +410,7 @@ internal fun OtherAssetsSection(
                                 PrivacyAmountText(
                                     rial = valueRial,
                                     hideAmounts = hideAmounts,
+                                    animateChanges = false,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )

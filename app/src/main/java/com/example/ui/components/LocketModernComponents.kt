@@ -21,6 +21,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -349,10 +353,11 @@ fun LocketListRow(
     onClick: (() -> Unit)? = null
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
     val rowModifier = if (onClick != null) {
         val interaction = remember { MutableInteractionSource() }
         val pressed by interaction.collectIsPressedAsState()
-        val pressBgAlpha by animateFloatAsState(
+        val pressBgAlphaState = animateFloatAsState(
             targetValue = if (pressed) 0.06f else 0f,
             animationSpec = LocketMotion.pressSpring(animationsEnabled),
             label = "list_row_press_bg"
@@ -360,7 +365,10 @@ fun LocketListRow(
         modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = pressBgAlpha))
+            .drawBehind {
+                val a = pressBgAlphaState.value
+                if (a > 0f) drawRect(onSurfaceColor.copy(alpha = a))
+            }
             .clickable(
                 indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                 interactionSource = interaction,
@@ -443,42 +451,63 @@ fun LocketRatioBar(
     val animationsEnabled = LocalAnimationsEnabled.current
     val total = (primaryValue.coerceAtLeast(0L) + secondaryValue.coerceAtLeast(0L)).toFloat()
     val targetRatio = if (total > 0f) (primaryValue.coerceAtLeast(0L).toFloat() / total).coerceIn(0f, 1f) else 0.5f
-    val animRatio by animateFloatAsState(
+    val animRatioState = animateFloatAsState(
         targetValue = targetRatio,
         animationSpec = LocketMotion.fluidSpring(animationsEnabled),
         label = "ratio_bar_anim"
     )
-    Row(
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    Spacer(
         modifier = modifier
             .fillMaxWidth()
             .height(height)
             .clip(CircleShape)
-            .background(trackColor),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        if (total <= 0f) {
-            Spacer(Modifier.fillMaxSize())
-        } else {
-            if (animRatio > 0.01f) {
-                Box(
-                    modifier = Modifier
-                        .weight(animRatio)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(primaryColor)
-                )
+            .drawBehind {
+                drawRect(trackColor)
+                if (total <= 0f) return@drawBehind
+                val gap = 2.dp.toPx()
+                val r = animRatioState.value.coerceIn(0f, 1f)
+                val radius = CornerRadius(size.height / 2f, size.height / 2f)
+                val avail = (size.width - gap).coerceAtLeast(0f)
+                val primaryW = avail * r
+                val secondaryW = avail * (1f - r)
+                if (isRtl) {
+                    if (primaryW > 1f) {
+                        drawRoundRect(
+                            color = primaryColor,
+                            topLeft = Offset(size.width - primaryW, 0f),
+                            size = Size(primaryW, size.height),
+                            cornerRadius = radius
+                        )
+                    }
+                    if (secondaryW > 1f) {
+                        drawRoundRect(
+                            color = secondaryColor,
+                            topLeft = Offset.Zero,
+                            size = Size(secondaryW, size.height),
+                            cornerRadius = radius
+                        )
+                    }
+                } else {
+                    if (primaryW > 1f) {
+                        drawRoundRect(
+                            color = primaryColor,
+                            topLeft = Offset.Zero,
+                            size = Size(primaryW, size.height),
+                            cornerRadius = radius
+                        )
+                    }
+                    if (secondaryW > 1f) {
+                        drawRoundRect(
+                            color = secondaryColor,
+                            topLeft = Offset(primaryW + gap, 0f),
+                            size = Size(secondaryW, size.height),
+                            cornerRadius = radius
+                        )
+                    }
+                }
             }
-            if ((1f - animRatio) > 0.01f) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f - animRatio)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(secondaryColor)
-                )
-            }
-        }
-    }
+    )
 }
 
 /**

@@ -163,6 +163,7 @@ fun LiquidPillNavBar(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.forEach { item ->
+                    key(item.id) {
                     val selected = item.id == selectedId
                     val interaction = remember { MutableInteractionSource() }
                     val pressed by interaction.collectIsPressedAsState()
@@ -241,6 +242,7 @@ fun LiquidPillNavBar(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
                         }
+                    }
                     }
                 }
             }

@@ -618,7 +618,7 @@ private fun TotpCodeBanner(
     }
     val rem = TotpEngine.secondsRemaining(period, tickSec)
     val progress = rem.toFloat() / period.coerceAtLeast(1).toFloat()
-    val animatedProgress by animateFloatAsState(
+    val animatedProgressState = animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
         animationSpec = if (animationsEnabled) tween(durationMillis = 850, easing = LinearEasing)
         else androidx.compose.animation.core.snap(),
@@ -639,7 +639,7 @@ private fun TotpCodeBanner(
             Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawArc(ringColor.copy(alpha = 0.22f), -90f, 360f, false, style = Stroke(5.5f))
-                    drawArc(ringColor, -90f, 360f * animatedProgress, false, style = Stroke(5.5f, cap = StrokeCap.Round))
+                    drawArc(ringColor, -90f, 360f * animatedProgressState.value, false, style = Stroke(5.5f, cap = StrokeCap.Round))
                 }
                 Text(
                     PersianFormat.formatInt(rem),

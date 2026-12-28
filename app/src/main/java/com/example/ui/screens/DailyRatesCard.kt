@@ -100,9 +100,9 @@ internal fun DailyRatesCard(
         }
     }
 
-    val spinAngle = if (status.isRefreshing && animationsEnabled) {
+    val spinAngleState: androidx.compose.runtime.State<Float>? = if (status.isRefreshing && animationsEnabled) {
         val infinite = rememberInfiniteTransition(label = "rates_refresh_spin")
-        val deg by infinite.animateFloat(
+        infinite.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
@@ -111,8 +111,7 @@ internal fun DailyRatesCard(
             ),
             label = "rates_spin_angle"
         )
-        deg
-    } else 0f
+    } else null
 
     GlassCard(
         elevated = true,
@@ -188,7 +187,9 @@ internal fun DailyRatesCard(
                     imageVector = Icons.Rounded.Refresh,
                     contentDescription = "به‌روزرسانی نرخ روز",
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.graphicsLayer { rotationZ = spinAngle }
+                    modifier = Modifier.graphicsLayer {
+                        rotationZ = spinAngleState?.value ?: 0f
+                    }
                 )
             }
         }
@@ -377,6 +378,7 @@ private fun DailyRateTile(
             PrivacyAmountText(
                 rial = rate.priceRial,
                 hideAmounts = false,
+                animateChanges = false,
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = FontWeight.Bold

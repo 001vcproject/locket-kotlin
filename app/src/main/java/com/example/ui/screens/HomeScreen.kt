@@ -24,7 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -440,6 +440,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                                         rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
                                         hideAmounts = settings.hideAmounts,
                                         showSign = true,
+                                        animateChanges = false,
                                         color = when (tx.direction) {
                                             "IN" -> glass.depositColor
                                             "OUT" -> glass.withdrawColor
@@ -492,9 +493,12 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        val pointRials = trendPoints.map { it.second }
+                        val pointRials = remember(trendPoints) { trendPoints.map { it.second } }
+                        val floatPoints = remember(pointRials) { pointRials.map { it.toFloat() } }
+                        val minRial = remember(pointRials) { pointRials.minOrNull() ?: 0L }
+                        val maxRial = remember(pointRials) { pointRials.maxOrNull() ?: 0L }
                         BalanceSparklineChart(
-                            points = pointRials.map { it.toFloat() },
+                            points = floatPoints,
                             lineColor = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.fillMaxWidth().height(110.dp)
                         )
@@ -505,12 +509,12 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    "کمینه: ${Money.formatTomanFromRial(pointRials.min(), false)}",
+                                    "کمینه: ${Money.formatTomanFromRial(minRial, false)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Text(
-                                    "بیشینه: ${Money.formatTomanFromRial(pointRials.max(), false)}",
+                                    "بیشینه: ${Money.formatTomanFromRial(maxRial, false)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -557,7 +561,7 @@ private fun QuickActionTile(
     val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) 0.94f else 1f,
         animationSpec = LocketMotion.bouncySpring(animationsEnabled),
         label = "quick_action_scale"
@@ -565,7 +569,11 @@ private fun QuickActionTile(
     Column(
         modifier = modifier
             .heightIn(min = 48.dp)
-            .scale(scale)
+            .graphicsLayer {
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
+            }
             .clip(RoundedCornerShape(16.dp))
             .clickable(interactionSource = interaction, indication = ripple(color = tint.copy(alpha = 0.20f)), onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),

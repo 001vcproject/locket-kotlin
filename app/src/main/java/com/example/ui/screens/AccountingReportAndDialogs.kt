@@ -248,7 +248,7 @@ internal fun ReportRow(label: String, rial: Long, hideAmounts: Boolean, valueCol
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
-        PrivacyAmountText(rial = rial, hideAmounts = hideAmounts, color = valueColor, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+        PrivacyAmountText(rial = rial, hideAmounts = hideAmounts, animateChanges = false, color = valueColor, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
     }
 }
 

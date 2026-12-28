@@ -202,21 +202,19 @@ fun AnimatedEntrance(
         return
     }
     val progress = remember { Animatable(0f) }
+    val cappedDelay = delayMs.coerceIn(0, 90)
     LaunchedEffect(Unit) {
-        if (delayMs > 0) kotlinx.coroutines.delay(delayMs.toLong())
+        if (cappedDelay > 0) kotlinx.coroutines.delay(cappedDelay.toLong())
         progress.animateTo(
             targetValue = 1f,
-            animationSpec = tween(durationMillis = 280, easing = LocketMotion.FluidEase)
+            animationSpec = tween(durationMillis = 220, easing = LocketMotion.FluidEase)
         )
     }
     Box(
         modifier = modifier.graphicsLayer {
             val p = progress.value
-            alpha = (0.24f + 0.76f * p).coerceIn(0f, 1f)
-            translationY = (1f - p) * 18f
-            val s = 0.988f + 0.012f * p
-            scaleX = s
-            scaleY = s
+            alpha = (0.35f + 0.65f * p).coerceIn(0f, 1f)
+            translationY = (1f - p) * 12f
         }
     ) {
         content()
@@ -559,6 +557,7 @@ fun PrivacyAmountText(
     modifier: Modifier = Modifier,
     showUnit: Boolean = true,
     showSign: Boolean = false,
+    animateChanges: Boolean = true,
     color: Color = MaterialTheme.colorScheme.onSurface,
     style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleMedium
 ) {
@@ -571,10 +570,9 @@ fun PrivacyAmountText(
         )
     }
     val unitSuffix = if (showUnit && !hideAmounts) "تومان" else ""
-    val key = "$displayNumber|$unitSuffix"
     val animationsEnabled = LocalAnimationsEnabled.current
 
-    if (!animationsEnabled) {
+    if (!animationsEnabled || !animateChanges) {
         FitAmountLine(
             numberText = displayNumber,
             unitText = unitSuffix,
@@ -584,18 +582,23 @@ fun PrivacyAmountText(
         )
         return
     }
+    val key = "$displayNumber|$unitSuffix"
     AnimatedContent(
         targetState = key,
         transitionSpec = {
-            (fadeIn(LocketMotion.smoothTween(190, true)) + slideInVertically(LocketMotion.smoothTween(220, true)) { it / 5 }) togetherWith
-                (fadeOut(LocketMotion.exitTween(120, true)) + slideOutVertically(LocketMotion.exitTween(120, true)) { -it / 5 })
+            ((fadeIn(LocketMotion.smoothTween(180, true)) + slideInVertically(LocketMotion.smoothTween(200, true)) { it / 5 }) togetherWith
+                (fadeOut(LocketMotion.exitTween(110, true)) + slideOutVertically(LocketMotion.exitTween(110, true)) { -it / 5 }))
+                .using(SizeTransform(clip = false))
         },
         modifier = modifier,
         label = "privacy_amount_crossfade"
-    ) { _ ->
+    ) { stateKey ->
+        val sepIdx = stateKey.indexOf('|')
+        val shownNumber = if (sepIdx >= 0) stateKey.substring(0, sepIdx) else stateKey
+        val shownUnit = if (sepIdx >= 0) stateKey.substring(sepIdx + 1) else ""
         FitAmountLine(
-            numberText = displayNumber,
-            unitText = unitSuffix,
+            numberText = shownNumber,
+            unitText = shownUnit,
             color = color,
             style = style
         )
@@ -645,7 +648,7 @@ private fun FitAmountLine(
         overflow = TextOverflow.Clip,
         onTextLayout = { result ->
             if (result.didOverflowWidth && scale > 0.62f) {
-                scale = (scale - 0.08f).coerceAtLeast(0.62f)
+                scale = (scale - 0.12f).coerceAtLeast(0.62f)
             }
         },
         modifier = modifier

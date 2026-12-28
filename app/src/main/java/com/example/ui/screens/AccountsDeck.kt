@@ -110,6 +110,29 @@ internal fun computeAccountShares(accounts: List<BankAccountEntity>): Map<String
     }
 }
 
+private data class DayTxGroup(
+    val dayKey: String,
+    val label: String,
+    val netRial: Long,
+    val transactions: List<BankTransactionEntity>
+)
+
+private fun buildDayTxGroups(transactions: List<BankTransactionEntity>): List<DayTxGroup> {
+    if (transactions.isEmpty()) return emptyList()
+    return transactions
+        .groupBy { JalaliCalendar.fromEpochMillis(it.occurredAt).dayKey() }
+        .map { (key, dayTxs) ->
+            DayTxGroup(
+                dayKey = key,
+                label = JalaliCalendar.fromEpochMillis(dayTxs.first().occurredAt).formatLong(),
+                netRial = dayTxs
+                    .filter { !it.isInternalTransfer && !it.isAdjustment }
+                    .sumOf { if (it.direction == "OUT") -it.amountRial else it.amountRial },
+                transactions = dayTxs
+            )
+        }
+}
+
 /**
  * Unified "حساب‌های بانکی" section:
  * - Bank accounts appear in EXACTLY ONE place: a swipe-only spatial card deck.
@@ -171,8 +194,8 @@ internal fun BankAccountsOverviewSection(
                 (q.isEmpty() || PersianFormat.searchKey("${tx.merchantOrCounterparty} ${tx.reason} ${IranianBanks.byId(tx.bankId).nameFa}").contains(q))
         }
     }
-    val groupedByDay = remember(filteredTxs) {
-        filteredTxs.groupBy { JalaliCalendar.fromEpochMillis(it.occurredAt).dayKey() }
+    val dayGroups = remember(filteredTxs) {
+        buildDayTxGroups(filteredTxs)
     }
 
     LazyColumn(
@@ -458,12 +481,8 @@ internal fun BankAccountsOverviewSection(
                 )
             }
         } else {
-            groupedByDay.forEach { (dayKey, dayTxs) ->
-                val dayLabel = JalaliCalendar.fromEpochMillis(dayTxs.first().occurredAt).formatLong()
-                val dayNet = dayTxs
-                    .filter { !it.isInternalTransfer && !it.isAdjustment }
-                    .sumOf { if (it.direction == "OUT") -it.amountRial else it.amountRial }
-                item(key = "day_header_$dayKey") {
+            dayGroups.forEach { group ->
+                item(key = "day_header_${group.dayKey}") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -472,26 +491,27 @@ internal fun BankAccountsOverviewSection(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = dayLabel,
+                            text = group.label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         PrivacyAmountText(
-                            rial = dayNet,
+                            rial = group.netRial,
                             hideAmounts = hideAmounts,
                             showSign = true,
-                            color = if (dayNet >= 0L) glass.depositColor else glass.withdrawColor,
+                            animateChanges = false,
+                            color = if (group.netRial >= 0L) glass.depositColor else glass.withdrawColor,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                         )
                     }
                 }
-                itemsIndexed(dayTxs, key = { _, tx -> tx.id }) { idx, tx ->
+                itemsIndexed(group.transactions, key = { _, tx -> tx.id }) { idx, tx ->
                     TransactionGroupedRow(
                         tx = tx,
                         catName = catMap[tx.categoryId]?.nameFa,
                         hideAmounts = hideAmounts,
-                        position = GroupedRowPosition.forIndex(idx, dayTxs.size),
+                        position = GroupedRowPosition.forIndex(idx, group.transactions.size),
                         onClick = { onSelectTransaction(tx) },
                         modifier = Modifier.animateItem()
                     )
@@ -573,8 +593,8 @@ internal fun BankAccountDetailView(
     val filteredTxs = remember(accountTxs, dirFilter) {
         accountTxs.filter { dirFilter == "ALL" || it.direction == dirFilter }
     }
-    val groupedByDay = remember(filteredTxs) {
-        filteredTxs.groupBy { JalaliCalendar.fromEpochMillis(it.occurredAt).dayKey() }
+    val dayGroups = remember(filteredTxs) {
+        buildDayTxGroups(filteredTxs)
     }
 
     LazyColumn(
@@ -707,12 +727,8 @@ internal fun BankAccountDetailView(
                 )
             }
         } else {
-            groupedByDay.forEach { (dayKey, dayTxs) ->
-                val dayLabel = JalaliCalendar.fromEpochMillis(dayTxs.first().occurredAt).formatLong()
-                val dayNet = dayTxs
-                    .filter { !it.isInternalTransfer && !it.isAdjustment }
-                    .sumOf { if (it.direction == "OUT") -it.amountRial else it.amountRial }
-                item(key = "detail_day_$dayKey") {
+            dayGroups.forEach { group ->
+                item(key = "detail_day_${group.dayKey}") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -721,26 +737,27 @@ internal fun BankAccountDetailView(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = dayLabel,
+                            text = group.label,
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         PrivacyAmountText(
-                            rial = dayNet,
+                            rial = group.netRial,
                             hideAmounts = hideAmounts,
                             showSign = true,
-                            color = if (dayNet >= 0L) glass.depositColor else glass.withdrawColor,
+                            animateChanges = false,
+                            color = if (group.netRial >= 0L) glass.depositColor else glass.withdrawColor,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                         )
                     }
                 }
-                itemsIndexed(dayTxs, key = { _, tx -> tx.id }) { idx, tx ->
+                itemsIndexed(group.transactions, key = { _, tx -> tx.id }) { idx, tx ->
                     TransactionGroupedRow(
                         tx = tx,
                         catName = catMap[tx.categoryId]?.nameFa,
                         hideAmounts = hideAmounts,
-                        position = GroupedRowPosition.forIndex(idx, dayTxs.size),
+                        position = GroupedRowPosition.forIndex(idx, group.transactions.size),
                         onClick = { onSelectTransaction(tx) },
                         modifier = Modifier.animateItem()
                     )
@@ -782,6 +799,7 @@ private fun TransactionGroupedRow(
                     rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
                     hideAmounts = hideAmounts,
                     showSign = true,
+                    animateChanges = false,
                     color = when {
                         tx.isInternalTransfer || tx.isAdjustment -> MaterialTheme.colorScheme.onSurfaceVariant
                         tx.direction == "IN" -> glass.depositColor
@@ -826,7 +844,7 @@ internal fun SpatialBankCard(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val animationsEnabled = LocalAnimationsEnabled.current
-    val pressScale by animateFloatAsState(
+    val pressScaleState = animateFloatAsState(
         targetValue = if (pressed) 0.982f else 1f,
         animationSpec = LocketMotion.pressSpring(animationsEnabled),
         label = "deck_card_press"
@@ -836,8 +854,9 @@ internal fun SpatialBankCard(
         modifier = modifier
             .heightIn(min = 212.dp)
             .graphicsLayer {
-                scaleX = pressScale
-                scaleY = pressScale
+                val s = pressScaleState.value
+                scaleX = s
+                scaleY = s
             }
             .clip(cardShape)
             .drawWithCache {

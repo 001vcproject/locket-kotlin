@@ -18,12 +18,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DoneAll
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -185,12 +186,7 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
         AppGateState.SETUP_REQUIRED -> SetupWizardScreen(vm)
         AppGateState.LOCKED -> LockScreen(vm)
         AppGateState.UNLOCKED -> {
-            val senders by vm.senders.collectAsStateWithLifecycle()
-            val discrepancies by vm.discrepancies.collectAsStateWithLifecycle()
-            val reviewQueue by vm.reviewQueue.collectAsStateWithLifecycle()
-            val reminders by vm.reminders.collectAsStateWithLifecycle()
-            val linkSuggestions by vm.linkSuggestions.collectAsStateWithLifecycle()
-
+            val saveableStateHolder = rememberSaveableStateHolder()
             remember(vm) {
                 val reg = vm.container.moduleRegistry
                 reg.registerScreen("home") { HomeScreen(vm, { showSearchDialog = true }, { showAlertsDialog = true }) }
@@ -200,18 +196,8 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                 reg.registerScreen("settings") { SettingsScreen(vm) }
                 true
             }
-            val moduleOrder = remember {
+            val moduleOrder = remember(vm) {
                 vm.container.moduleRegistry.allModules().mapIndexed { i, m -> m.moduleId to i }.toMap()
-            }
-            val navItems = remember(alerts, senders, discrepancies, reviewQueue, reminders, linkSuggestions) {
-                vm.container.moduleRegistry.allModules().map { mod ->
-                    LiquidNavItem(
-                        id = mod.moduleId,
-                        label = mod.titleFa,
-                        icon = mod.icon,
-                        badgeCount = vm.container.moduleRegistry.badgeCountFor(mod.moduleId)
-                    )
-                }
             }
             LocketAmbientBackground {
                 Scaffold(
@@ -235,20 +221,17 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                                     val toIdx = moduleOrder[targetState] ?: 0
                                     // In RTL, moving to a later tab slides in from the left
                                     val dir = if (toIdx >= fromIdx) -1 else 1
-                                    (fadeIn(LocketMotion.smoothTween(220, true)) +
-                                        slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { dir * it / 6 } +
-                                        scaleIn(initialScale = 0.986f, animationSpec = LocketMotion.fluidSpring(true))) togetherWith
-                                        (fadeOut(LocketMotion.exitTween(130, true)) +
-                                            slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { -dir * it / 10 })
+                                    (fadeIn(LocketMotion.smoothTween(200, true)) +
+                                        slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { dir * it / 8 } +
+                                        scaleIn(initialScale = 0.992f, animationSpec = LocketMotion.fluidSpring(true))) togetherWith
+                                        (fadeOut(LocketMotion.exitTween(115, true)) +
+                                            slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { -dir * it / 12 })
                                 }
                             },
                             label = "main_tab_transition"
                         ) { tab ->
-                            // M-06: keep each tab's saveable state (drafts,
-                            // filters, open editors) alive across tab
-                            // switches instead of disposing it.
-                            val saveableStateHolder =
-                                androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                            // M-06: hoisted SaveableStateHolder keeps scroll
+                            // positions, drafts, and filters alive across tab switches.
                             saveableStateHolder.SaveableStateProvider(tab) {
                                 val renderer = vm.container.moduleRegistry.screenFor(tab)
                                 if (renderer != null) {
@@ -259,8 +242,8 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                             }
                         }
 
-                        LiquidPillNavBar(
-                            items = navItems,
+                        LocketBottomNavHost(
+                            vm = vm,
                             selectedId = currentTab,
                             onSelect = { vm.selectTab(it) },
                             modifier = Modifier.align(Alignment.BottomCenter)
@@ -309,8 +292,10 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                             } else {
                                 GroupedListCard(modifier = Modifier.heightIn(max = 300.dp)) {
                                     LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
-                                        items(hits.indices.toList()) { idx ->
-                                            val hit = hits[idx]
+                                        itemsIndexed(
+                                            items = hits,
+                                            key = { idx, hit -> "${hit.deepLink}_${hit.moduleLabel}_$idx" }
+                                        ) { idx, hit ->
                                             LocketListRow(
                                                 title = hit.title,
                                                 subtitle = hit.subtitle,
@@ -360,8 +345,10 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                         } else {
                             GroupedListCard(modifier = Modifier.heightIn(max = 320.dp)) {
                                 LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                                    items(alerts.indices.toList(), key = { alerts[it].id }) { idx ->
-                                        val a = alerts[idx]
+                                    itemsIndexed(
+                                        items = alerts,
+                                        key = { _, a -> a.id }
+                                    ) { idx, a ->
                                         LocketListRow(
                                             title = a.title,
                                             subtitle = a.message,
@@ -386,4 +373,40 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
         }
     }
     }
+}
+
+/**
+ * Isolated bottom-nav collector so badge updates (alerts, reminders, senders,
+ * discrepancies, review queue) only recompose the dock instead of the active tab.
+ */
+@Composable
+private fun LocketBottomNavHost(
+    vm: LocketViewModel,
+    selectedId: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val alerts by vm.alerts.collectAsStateWithLifecycle()
+    val senders by vm.senders.collectAsStateWithLifecycle()
+    val discrepancies by vm.discrepancies.collectAsStateWithLifecycle()
+    val reviewQueue by vm.reviewQueue.collectAsStateWithLifecycle()
+    val reminders by vm.reminders.collectAsStateWithLifecycle()
+    val linkSuggestions by vm.linkSuggestions.collectAsStateWithLifecycle()
+
+    val navItems = remember(vm, alerts, senders, discrepancies, reviewQueue, reminders, linkSuggestions) {
+        vm.container.moduleRegistry.allModules().map { mod ->
+            LiquidNavItem(
+                id = mod.moduleId,
+                label = mod.titleFa,
+                icon = mod.icon,
+                badgeCount = vm.container.moduleRegistry.badgeCountFor(mod.moduleId)
+            )
+        }
+    }
+    LiquidPillNavBar(
+        items = navItems,
+        selectedId = selectedId,
+        onSelect = onSelect,
+        modifier = modifier
+    )
 }
