@@ -399,9 +399,71 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
             }
         }
 
+        // «تراکنش‌های اخیر» directly beneath shortcuts for fast dashboard scanning
+        item {
+            LocketSectionHeader(
+                title = "تراکنش‌های اخیر",
+                count = transactions.size.takeIf { it > 0 },
+                actionLabel = "مشاهده همه",
+                onAction = { vm.selectTab("accounting") }
+            )
+        }
+        val recent = transactions.take(5)
+        if (recent.isEmpty()) {
+            item {
+                AnimatedEntrance(delayMs = 115) {
+                    com.example.ui.components.InlineLedgerEmptyState(
+                        icon = Icons.Rounded.AccountBalanceWallet,
+                        title = "هنوز تراکنشی ثبت نشده است",
+                        description = "پیامک‌های بانکی خود را از بخش حسابداری جای‌گذاری یا با لاکت به اشتراک بگذارید.",
+                        actionLabel = "رفتن به حسابداری",
+                        onAction = { vm.selectTab("accounting") }
+                    )
+                }
+            }
+        } else {
+            item {
+                AnimatedEntrance(delayMs = 115) {
+                    GroupedListCard {
+                        recent.forEachIndexed { idx, tx ->
+                            val bank = IranianBanks.byId(tx.bankId)
+                            LocketListRow(
+                                title = tx.merchantOrCounterparty.ifBlank { bank.nameFa },
+                                subtitle = JalaliCalendar.relativeDayLabel(tx.occurredAt) + " • " + JalaliCalendar.formatTime(tx.occurredAt) + " • " + bank.shortNameFa,
+                                badgeText = if (tx.isInternalTransfer) "داخلی" else null,
+                                badgeTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                leading = {
+                                    LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color)
+                                },
+                                trailing = {
+                                    PrivacyAmountText(
+                                        rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
+                                        hideAmounts = settings.hideAmounts,
+                                        showSign = true,
+                                        color = when (tx.direction) {
+                                            "IN" -> glass.depositColor
+                                            "OUT" -> glass.withdrawColor
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                },
+                                onClick = {
+                                    vm.navigate(
+                                        com.example.ui.LocketDeepLink.AccountingTransaction(tx.id)
+                                    )
+                                }
+                            )
+                            if (idx < recent.lastIndex) LocketListDivider()
+                        }
+                    }
+                }
+            }
+        }
+
         // «نرخ روز» live market rates card (TGJU)
         item(key = "home_daily_rates") {
-            AnimatedEntrance(delayMs = 120) {
+            AnimatedEntrance(delayMs = 135) {
                 DailyRatesCard(
                     rates = marketRates,
                     status = marketRatesStatus,
@@ -415,7 +477,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
 
         if (trendPoints.size >= 2 && !settings.hideAmounts) {
             item {
-                AnimatedEntrance(delayMs = 135) {
+                AnimatedEntrance(delayMs = 150) {
                     GlassCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -453,70 +515,6 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Recent Transactions inside one cohesive grouped card
-        item {
-            LocketSectionHeader(
-                title = "تراکنش‌های اخیر",
-                count = transactions.size.takeIf { it > 0 },
-                actionLabel = "مشاهده همه",
-                onAction = { vm.selectTab("accounting") }
-            )
-        }
-        val recent = transactions.take(5)
-        if (recent.isEmpty()) {
-            item {
-                AnimatedEntrance(delayMs = 150) {
-                    GlassCard {
-                        SectionStatusView(
-                            icon = Icons.Rounded.AccountBalanceWallet,
-                            title = "هنوز تراکنشی ثبت نشده است",
-                            description = "پیامک‌های بانکی خود را از بخش حسابداری جای‌گذاری یا با لاکت به اشتراک بگذارید.",
-                            actionLabel = "رفتن به حسابداری",
-                            onAction = { vm.selectTab("accounting") }
-                        )
-                    }
-                }
-            }
-        } else {
-            item {
-                AnimatedEntrance(delayMs = 150) {
-                    GroupedListCard {
-                        recent.forEachIndexed { idx, tx ->
-                            val bank = IranianBanks.byId(tx.bankId)
-                            LocketListRow(
-                                title = tx.merchantOrCounterparty.ifBlank { bank.nameFa },
-                                subtitle = JalaliCalendar.relativeDayLabel(tx.occurredAt) + " • " + JalaliCalendar.formatTime(tx.occurredAt) + " • " + bank.shortNameFa,
-                                badgeText = if (tx.isInternalTransfer) "داخلی" else null,
-                                badgeTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                leading = {
-                                    LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color)
-                                },
-                                trailing = {
-                                    PrivacyAmountText(
-                                        rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
-                                        hideAmounts = settings.hideAmounts,
-                                        showSign = true,
-                                        color = when (tx.direction) {
-                                            "IN" -> glass.depositColor
-                                            "OUT" -> glass.withdrawColor
-                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                },
-                                onClick = {
-                                    vm.navigate(
-                                        com.example.ui.LocketDeepLink.AccountingTransaction(tx.id)
-                                    )
-                                }
-                            )
-                            if (idx < recent.lastIndex) LocketListDivider()
                         }
                     }
                 }
@@ -566,32 +564,28 @@ private fun QuickActionTile(
     )
     Column(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .scale(scale)
-            .clip(RoundedCornerShape(18.dp))
-            .background(glass.glassSurface)
-            .border(
-                width = 0.75.dp,
-                color = glass.glassBorderSubtle,
-                shape = RoundedCornerShape(18.dp)
-            )
+            .clip(RoundedCornerShape(16.dp))
             .clickable(interactionSource = interaction, indication = ripple(color = tint.copy(alpha = 0.20f)), onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 4.dp),
+            .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(tint.copy(alpha = 0.18f)),
+                .size(46.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(tint.copy(alpha = if (glass.isDark) 0.16f else 0.11f)),
             contentAlignment = Alignment.Center
         ) {
-            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(21.dp))
         }
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )

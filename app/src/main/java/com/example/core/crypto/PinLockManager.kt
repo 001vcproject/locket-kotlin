@@ -192,7 +192,7 @@ class PinLockManager(
         val normalized = PersianFormat.toLatinDigits(pin)
         val innerWrapped: WrappedKey = readWrappedBundle(accountId)
             ?: return AppResult.Err(AppError.EncryptionFailed)
-        val unwrapped = CryptoEngine.unwrapDekWithSecret(innerWrapped, normalized)
+        val unwrapped = CryptoEngine.unwrapDekWithSecret(innerWrapped, normalized, logFailure = false)
         return when (unwrapped) {
             is AppResult.Ok -> {
                 val decoded = decodeBundle(unwrapped.value)
@@ -433,7 +433,7 @@ class PinLockManager(
         if (ct == null || iv == null || salt == null) {
             return AppResult.Err(AppError.Validation("کلید بازیابی برای این حساب ذخیره نشده است؛ می‌توانید از پشتیبان رمزنگاری‌شده استفاده کنید."))
         }
-        val unwrapped = CryptoEngine.unwrapDekWithSecret(WrappedKey(ct, iv, salt, iter), normalized)
+        val unwrapped = CryptoEngine.unwrapDekWithSecret(WrappedKey(ct, iv, salt, iter), normalized, logFailure = false)
         return when (unwrapped) {
             is AppResult.Ok -> {
                 val decoded = decodeBundle(unwrapped.value)

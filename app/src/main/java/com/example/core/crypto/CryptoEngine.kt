@@ -155,22 +155,32 @@ object CryptoEngine {
         return CipherPayload(b64Encode(encrypted), b64Encode(iv))
     }
 
-    fun decryptAesGcm(payload: CipherPayload, keyBytes: ByteArray): AppResult<ByteArray> = try {
+    fun decryptAesGcm(
+        payload: CipherPayload,
+        keyBytes: ByteArray,
+        logFailure: Boolean = true
+    ): AppResult<ByteArray> = try {
         val cipher = Cipher.getInstance(AES_GCM)
         val iv = b64Decode(payload.ivBase64)
         val ct = b64Decode(payload.ciphertextBase64)
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
         AppResult.Ok(cipher.doFinal(ct))
     } catch (e: Exception) {
-        SafeLogger.e("Crypto", "AES-GCM decryption failed", e.javaClass.simpleName)
+        if (logFailure) {
+            SafeLogger.e("Crypto", "AES-GCM decryption failed", e.javaClass.simpleName)
+        }
         AppResult.Err(AppError.EncryptionFailed)
     }
 
     fun encryptString(plaintext: String, keyBytes: ByteArray): CipherPayload =
         encryptAesGcm(plaintext.toByteArray(StandardCharsets.UTF_8), keyBytes)
 
-    fun decryptString(payload: CipherPayload, keyBytes: ByteArray): AppResult<String> =
-        decryptAesGcm(payload, keyBytes).map { String(it, StandardCharsets.UTF_8) }
+    fun decryptString(
+        payload: CipherPayload,
+        keyBytes: ByteArray,
+        logFailure: Boolean = true
+    ): AppResult<String> =
+        decryptAesGcm(payload, keyBytes, logFailure = logFailure).map { String(it, StandardCharsets.UTF_8) }
 
     fun wrapDekWithSecret(
         dek: ByteArray,
@@ -194,13 +204,18 @@ object CryptoEngine {
 
     fun unwrapDekWithSecret(
         wrapped: WrappedKey,
-        secret: String
+        secret: String,
+        logFailure: Boolean = true
     ): AppResult<ByteArray> {
         val salt = runCatching { b64Decode(wrapped.saltBase64) }.getOrNull()
             ?: return AppResult.Err(AppError.EncryptionFailed)
         val kek = deriveKey(secret, salt, wrapped.iterations)
         return try {
-            decryptAesGcm(CipherPayload(wrapped.wrappedBase64, wrapped.ivBase64), kek)
+            decryptAesGcm(
+                CipherPayload(wrapped.wrappedBase64, wrapped.ivBase64),
+                kek,
+                logFailure = logFailure
+            )
         } finally {
             kek.fill(0)
         }

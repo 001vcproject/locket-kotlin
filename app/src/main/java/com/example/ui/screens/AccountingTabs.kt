@@ -70,7 +70,7 @@ import com.example.ui.components.LocketMonogramTile
 import com.example.ui.components.LocketRatioBar
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.PrivacyAmountText
-import com.example.ui.components.SectionStatusView
+import com.example.ui.components.SecurityEmptyState
 import com.example.ui.components.LocketAmountField
 import com.example.ui.components.LocketTextField
 import com.example.ui.theme.LocalLocketGlass
@@ -268,13 +268,12 @@ internal fun SendersAndReviewTab(
 
         if (senders.isEmpty() && reviewQueue.isEmpty() && discrepancies.isEmpty()) {
             item {
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.Rounded.VerifiedUser,
-                        title = "موردی برای بررسی نیست",
-                        description = "فرستنده‌های بانکی شناسایی‌شده اینجا برای تأیید یا رد نمایش داده می‌شوند."
-                    )
-                }
+                SecurityEmptyState(
+                    icon = Icons.Rounded.VerifiedUser,
+                    title = "موردی برای بررسی نیست",
+                    description = "فرستنده‌های بانکی شناسایی‌شده اینجا برای تأیید یا رد نمایش داده می‌شوند.",
+                    accentTint = glass.depositColor
+                )
             }
         }
     }

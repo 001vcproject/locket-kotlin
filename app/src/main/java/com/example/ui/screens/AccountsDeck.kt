@@ -32,7 +32,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -73,12 +76,13 @@ import com.example.core.util.JalaliCalendar
 import com.example.core.util.PersianFormat
 import com.example.modules.accounting.AccountingRepository
 import com.example.modules.accounting.IranianBanks
+import com.example.ui.components.FilterMenuButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
 import com.example.ui.components.GroupedListRowCard
 import com.example.ui.components.GroupedRowPosition
-import com.example.ui.components.LiquidSegmentedControl
+import com.example.ui.components.InlineLedgerEmptyState
 import com.example.ui.components.LocketBadgePill
 import com.example.ui.components.LocketDialogShape
 import com.example.ui.components.LocketListDivider
@@ -86,7 +90,6 @@ import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketMonogramTile
 import com.example.ui.components.LtrText
 import com.example.ui.components.PrivacyAmountText
-import com.example.ui.components.SectionStatusView
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
@@ -140,6 +143,10 @@ internal fun BankAccountsOverviewSection(
     val totalIncludedRial = remember(accounts) { AccountingRepository.totalBalanceRial(accounts) }
     val shares = remember(visibleAccounts) { computeAccountShares(visibleAccounts) }
     var showHiddenDialog by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(query.isNotEmpty()) }
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) searchExpanded = true
+    }
 
     val initialPage = remember(visibleAccounts, selectedAccountId) {
         val idx = if (selectedAccountId != null) visibleAccounts.indexOfFirst { it.id == selectedAccountId } else -1
@@ -230,14 +237,47 @@ internal fun BankAccountsOverviewSection(
         // THE single place bank accounts appear: swipe-only card deck
         if (visibleAccounts.isEmpty()) {
             item(key = "accounts_empty") {
-                GlassCard(elevated = true) {
-                    SectionStatusView(
-                        icon = Icons.Rounded.AccountBalance,
-                        title = "حساب بانکی ثبت نشده است",
-                        description = "پس از تأیید فرستنده بانکی، کارت حساب‌ها اینجا ساخته می‌شوند."
-                    )
+                val placeholderShape = RoundedCornerShape(26.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(placeholderShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .border(1.dp, glass.glassBorder, placeholderShape)
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 58.dp, height = 38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.16f else 0.10f))
+                            .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalance,
+                            contentDescription = "حساب بانکی ثبت نشده است",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "حساب بانکی ثبت نشده است",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "پس از تأیید فرستنده بانکی، کارت حساب‌ها اینجا ساخته می‌شوند.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(18.dp))
             }
         } else {
             item(key = "spatial_bank_deck") {
@@ -319,59 +359,103 @@ internal fun BankAccountsOverviewSection(
             }
         }
 
-        // Directly under the deck: ALL transactions
+        // Directly under the deck: ALL transactions with compact financial toolbar
         item(key = "all_tx_header") {
+            val dirOptions = listOf("ALL" to "همه", "IN" to "واریز", "OUT" to "برداشت")
+            val activeDirLabel = dirOptions.firstOrNull { it.first == dirFilter }?.second ?: "همه"
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(4.dp)
-                        .height(16.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-                Text(
-                    text = "همه تراکنش‌ها",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                if (transactions.isNotEmpty()) {
-                    LocketBadgePill(
-                        text = PersianFormat.formatInt(transactions.size),
-                        tint = MaterialTheme.colorScheme.primary
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(4.dp)
+                            .height(16.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                    Text(
+                        text = "همه تراکنش‌ها",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (transactions.isNotEmpty()) {
+                        LocketBadgePill(
+                            text = PersianFormat.formatInt(transactions.size),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            if (searchExpanded && query.isNotEmpty()) onQueryChange("")
+                            searchExpanded = !searchExpanded
+                        },
+                        modifier = Modifier.testTag("toggle_tx_search")
+                    ) {
+                        Icon(
+                            imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = if (searchExpanded) "بستن جستجو" else "جستجو در تراکنش‌ها",
+                            tint = if (searchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilterMenuButton(
+                        label = activeDirLabel,
+                        options = dirOptions,
+                        selectedId = dirFilter,
+                        onSelect = onDirFilterChange,
+                        isActiveFilter = dirFilter != "ALL",
+                        leadingIcon = Icons.Rounded.FilterList,
+                        testTag = "tx_direction_filter"
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            GlassSearchBar(
-                query = query,
-                onQueryChange = onQueryChange,
-                placeholder = "جستجو در پذیرنده، علت یا بانک..."
-            )
-            Spacer(Modifier.height(10.dp))
-            val dirOptions = listOf("ALL", "IN", "OUT")
-            LiquidSegmentedControl(
-                options = listOf("همه", "واریز", "برداشت"),
-                selectedIndex = dirOptions.indexOf(dirFilter).coerceAtLeast(0),
-                onSelect = { idx -> onDirFilterChange(dirOptions[idx]) }
-            )
+            androidx.compose.animation.AnimatedVisibility(visible = searchExpanded) {
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    GlassSearchBar(
+                        query = query,
+                        onQueryChange = onQueryChange,
+                        placeholder = "جستجو در پذیرنده، علت یا بانک..."
+                    )
+                }
+            }
         }
 
         if (filteredTxs.isEmpty()) {
             item(key = "tx_empty") {
-                Spacer(Modifier.height(12.dp))
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                        title = "تراکنشی یافت نشد",
-                        description = "حسابداری فقط از روی پیامک‌های بانکی تأییدشده کار می‌کند و هیچ تراکنش دستی ندارد."
-                    )
-                }
+                Spacer(Modifier.height(10.dp))
+                InlineLedgerEmptyState(
+                    icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                    title = if (query.isNotBlank() || dirFilter != "ALL") "تراکنشی با این فیلتر یافت نشد" else "تراکنشی ثبت نشده است",
+                    description = if (query.isNotBlank() || dirFilter != "ALL") {
+                        "فیلتر جهت یا عبارت جستجو را تغییر دهید."
+                    } else {
+                        "حسابداری فقط از روی پیامک‌های بانکی تأییدشده کار می‌کند و هیچ تراکنش دستی ندارد."
+                    },
+                    actionLabel = if (query.isNotBlank() || dirFilter != "ALL") "پاک کردن فیلتر" else null,
+                    onAction = if (query.isNotBlank() || dirFilter != "ALL") {
+                        {
+                            onQueryChange("")
+                            onDirFilterChange("ALL")
+                            searchExpanded = false
+                        }
+                    } else null
+                )
             }
         } else {
             groupedByDay.forEach { (dayKey, dayTxs) ->
@@ -546,11 +630,16 @@ internal fun BankAccountDetailView(
             )
             Spacer(Modifier.height(12.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    .border(0.75.dp, glass.glassBorderSubtle, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                GlassCard(padding = 12.dp, accentTint = glass.depositColor, modifier = Modifier.weight(1f)) {
-                    Text("جمع واریزها", style = MaterialTheme.typography.labelSmall, color = glass.depositColor)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("جمع واریزها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     PrivacyAmountText(
                         rial = inTotal,
                         hideAmounts = hideAmounts,
@@ -558,8 +647,15 @@ internal fun BankAccountDetailView(
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                     )
                 }
-                GlassCard(padding = 12.dp, accentTint = glass.withdrawColor, modifier = Modifier.weight(1f)) {
-                    Text("جمع برداشت‌ها", style = MaterialTheme.typography.labelSmall, color = glass.withdrawColor)
+                Box(
+                    modifier = Modifier
+                        .padding(horizontal = 12.dp)
+                        .width(1.dp)
+                        .height(34.dp)
+                        .background(glass.glassBorderSubtle)
+                )
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("جمع برداشت‌ها", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     PrivacyAmountText(
                         rial = outTotal,
                         hideAmounts = hideAmounts,
@@ -568,41 +664,47 @@ internal fun BankAccountDetailView(
                     )
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
+            val dirOptions = listOf("ALL" to "همه", "IN" to "واریز", "OUT" to "برداشت")
+            val activeDirLabel = dirOptions.firstOrNull { it.first == dirFilter }?.second ?: "همه"
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "تراکنش‌های این حساب",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                LocketBadgePill(
-                    text = PersianFormat.formatInt(accountTxs.size),
-                    tint = MaterialTheme.colorScheme.primary
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "تراکنش‌های این حساب",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LocketBadgePill(
+                        text = PersianFormat.formatInt(accountTxs.size),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                FilterMenuButton(
+                    label = activeDirLabel,
+                    options = dirOptions,
+                    selectedId = dirFilter,
+                    onSelect = { dirFilter = it },
+                    isActiveFilter = dirFilter != "ALL",
+                    leadingIcon = Icons.Rounded.FilterList
                 )
             }
-            Spacer(Modifier.height(10.dp))
-            val dirOptions = listOf("ALL", "IN", "OUT")
-            LiquidSegmentedControl(
-                options = listOf("همه", "واریز", "برداشت"),
-                selectedIndex = dirOptions.indexOf(dirFilter).coerceAtLeast(0),
-                onSelect = { idx -> dirFilter = dirOptions[idx] }
-            )
         }
 
         if (filteredTxs.isEmpty()) {
             item(key = "detail_tx_empty") {
-                Spacer(Modifier.height(12.dp))
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.AutoMirrored.Rounded.ReceiptLong,
-                        title = "تراکنشی برای این حساب یافت نشد",
-                        description = "پیامک‌های بانکی مرتبط با این کارت پس از تأیید اینجا نمایش داده می‌شوند."
-                    )
-                }
+                Spacer(Modifier.height(10.dp))
+                InlineLedgerEmptyState(
+                    icon = Icons.AutoMirrored.Rounded.ReceiptLong,
+                    title = "تراکنشی برای این حساب یافت نشد",
+                    description = "پیامک‌های بانکی مرتبط با این کارت پس از تأیید اینجا نمایش داده می‌شوند."
+                )
             }
         } else {
             groupedByDay.forEach { (dayKey, dayTxs) ->

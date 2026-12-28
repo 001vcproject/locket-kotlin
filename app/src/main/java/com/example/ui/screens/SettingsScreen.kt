@@ -77,11 +77,11 @@ fun SettingsScreen(vm: LocketViewModel) {
     val listState = rememberLazyListState()
 
     // M-07: settings deep links land on the right section (categories
-    // section is LazyColumn item 11, right after the accounting toggles).
+    // section header is LazyColumn item 12).
     LaunchedEffect(pendingLink) {
         when (pendingLink) {
             LocketDeepLink.SettingsCategories -> {
-                listState.animateScrollToItem(11)
+                listState.animateScrollToItem(12)
                 vm.consumeDeepLink(LocketDeepLink.SettingsCategories)
             }
             LocketDeepLink.Settings -> {
@@ -142,62 +142,67 @@ fun SettingsScreen(vm: LocketViewModel) {
             )
         }
 
-        // Real Profile Card
+        // 1: Calm Profile Header Row
         item {
             AnimatedEntrance(delayMs = 0) {
-                GlassCard(elevated = true, accentTint = MaterialTheme.colorScheme.primary) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                GlassCard {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(50.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)
-                                    )
-                                )
-                                .border(2.dp, Color.White.copy(alpha = 0.45f), CircleShape),
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(profile?.avatarInitial.orEmpty(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 22.sp)
+                            Text(
+                                profile?.avatarInitial.orEmpty(),
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 20.sp
+                            )
                         }
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                profile?.displayName.orEmpty(),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    profile?.displayName.orEmpty(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                LocketBadgePill(
+                                    text = if (profile?.role == AccountRole.MAIN_ADMIN) "مدیر اصلی" else "عضو",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                             LtrText(
                                 profile?.email.orEmpty(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum"),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    if (profile?.role == AccountRole.MAIN_ADMIN) "مدیر اصلی" else "عضو دعوت‌شده",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            }
                         }
-                        IconButton(onClick = { showEditName = true }) { Icon(Icons.Rounded.Edit, "ویرایش نام") }
+                        IconButton(onClick = { showEditName = true }) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "ویرایش نام",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Standard 3-way Appearance Card (System / Light / Dark)
+        // 2: Standard 3-way Appearance Card (System / Light / Dark)
         item {
             AnimatedEntrance(delayMs = 35) {
                 val modes = AppThemeMode.entries
@@ -213,16 +218,14 @@ fun SettingsScreen(vm: LocketViewModel) {
                     AppThemeMode.DARK -> "نمای تیره استاندارد"
                 }
                 GlassCard {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(modeIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                        }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        LocketIconTile(
+                            icon = modeIcon,
+                            tint = MaterialTheme.colorScheme.primary,
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                            cornerRadius = 12.dp
+                        )
                         Column {
                             Text("ظاهر و پوسته", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(modeHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -240,32 +243,30 @@ fun SettingsScreen(vm: LocketViewModel) {
             }
         }
 
-        // Honest Sync Status Card
+        // 3: Honest Sync Status Card
         item {
             AnimatedEntrance(delayMs = 65) {
+                val syncIcon = when (syncStatus.kind) {
+                    com.example.core.account.SyncStateKind.MOCK_UP_TO_DATE -> Icons.Rounded.CloudDone
+                    com.example.core.account.SyncStateKind.SYNCING,
+                    com.example.core.account.SyncStateKind.QUEUED_WAITING,
+                    com.example.core.account.SyncStateKind.WAITING_WIFI -> Icons.Rounded.CloudQueue
+                    else -> Icons.Rounded.CloudOff
+                }
                 GlassCard {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                val syncIcon = when (syncStatus.kind) {
-                                    com.example.core.account.SyncStateKind.MOCK_UP_TO_DATE -> Icons.Rounded.CloudDone
-                                    com.example.core.account.SyncStateKind.SYNCING,
-                                    com.example.core.account.SyncStateKind.QUEUED_WAITING,
-                                    com.example.core.account.SyncStateKind.WAITING_WIFI -> Icons.Rounded.CloudQueue
-                                    else -> Icons.Rounded.CloudOff
-                                }
-                                Icon(syncIcon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                            }
+                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            LocketIconTile(
+                                icon = syncIcon,
+                                tint = MaterialTheme.colorScheme.primary,
+                                size = 38.dp,
+                                iconSize = 19.dp,
+                                cornerRadius = 12.dp
+                            )
                             Text("وضعیت همگام‌سازی", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
                         LocketBadgePill(
@@ -273,7 +274,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                             tint = if (SupabaseConfig.isConfigured) LocalLocketGlass.current.depositColor else LocalLocketGlass.current.warningColor
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
                     Text(SupabaseConfig.statusSummaryFa, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         "صف محلی رمزنگاری‌شده: ${PersianFormat.formatInt(syncStatus.pendingOutboxCount)} بسته • قرنطینه: ${PersianFormat.formatInt(syncStatus.quarantinedCount)}",
@@ -288,15 +289,19 @@ fun SettingsScreen(vm: LocketViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Spacer(Modifier.height(8.dp))
-                    SettingSwitchRow("پردازش خودکار صف محلی پس از بازگشایی", settings.autoSyncEnabled) {
+                    Spacer(Modifier.height(10.dp))
+                    LocketListDivider(insetStart = 0.dp)
+                    SettingSwitchRow("پردازش خودکار صف محلی پس از بازگشایی", settings.autoSyncEnabled, horizontalPadding = 0.dp) {
                         vm.settingsStore.update { s -> s.copy(autoSyncEnabled = it) }
                     }
-                    SettingSwitchRow("فقط روی وای‌فای (مختص دستگاه)", settings.wifiOnlySync) {
+                    LocketListDivider(insetStart = 0.dp)
+                    SettingSwitchRow("فقط روی وای‌فای (مختص دستگاه)", settings.wifiOnlySync, horizontalPadding = 0.dp) {
                         vm.settingsStore.update { s -> s.copy(wifiOnlySync = it) }
                     }
-                    Spacer(Modifier.height(6.dp))
+                    Spacer(Modifier.height(8.dp))
                     FilledTonalButton(onClick = { vm.runMockSyncCycle() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             if (SupabaseConfig.isConfigured) "همگام‌سازی فوری با سرور"
                             else "آزمایش تخلیه صف رمزنگاری‌شده محلی (آزمایشی)"
@@ -362,17 +367,28 @@ fun SettingsScreen(vm: LocketViewModel) {
             }
         }
 
-        // App Lock Settings (PIN-gated!)
+        // 6: App Lock Header
         item {
-            GlassCard {
-                Text("قفل برنامه (مختص همین دستگاه)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                SettingSwitchRow("بازگشایی با اثر انگشت", settings.fingerprintEnabled) { wantOn ->
+            LocketSectionHeader("قفل برنامه و امنیت دستگاه", accentColor = LocalLocketGlass.current.amberText)
+        }
+        // 7: App Lock Settings (PIN-gated, calm grouped layout)
+        item {
+            GroupedListCard {
+                SettingSwitchRow(
+                    "بازگشایی با اثر انگشت",
+                    settings.fingerprintEnabled,
+                    horizontalPadding = 16.dp
+                ) { wantOn ->
                     showPinGateForLock = {
                         if (wantOn) enrollBiometric() else vm.disableFingerprint()
                     }
                 }
-                SettingSwitchRow("مسدودسازی اسکرین‌شات و ضبط صفحه", settings.screenProtectionEnabled, badge = "دستگاه", badgeTint = LocalLocketGlass.current.amberText) { wantOn ->
+                LocketListDivider(insetStart = 16.dp)
+                SettingSwitchRow(
+                    "مسدودسازی اسکرین‌شات و ضبط صفحه",
+                    settings.screenProtectionEnabled,
+                    horizontalPadding = 16.dp
+                ) { wantOn ->
                     if (!wantOn) {
                         showPinGateForLock = {
                             vm.settingsStore.update { it.copy(screenProtectionEnabled = false) }
@@ -381,73 +397,89 @@ fun SettingsScreen(vm: LocketViewModel) {
                         vm.settingsStore.update { it.copy(screenProtectionEnabled = true) }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Text("قفل خودکار پس از:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-                val lockMinutes = listOf(0, 1, 5, 15)
-                LiquidSegmentedControl(
-                    options = listOf("فوری", "۱ د", "۵ د", "۱۵ د"),
-                    selectedIndex = lockMinutes.indexOf(settings.autoLockMinutes).coerceAtLeast(0),
-                    onSelect = { idx ->
-                        val min = lockMinutes[idx]
-                        showPinGateForLock = {
-                            vm.pinLock.autoLockMinutes = min
-                            vm.settingsStore.update { it.copy(autoLockMinutes = min) }
+                LocketListDivider(insetStart = 16.dp)
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text("قفل خودکار پس از:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    val lockMinutes = listOf(0, 1, 5, 15)
+                    LiquidSegmentedControl(
+                        options = listOf("فوری", "۱ د", "۵ د", "۱۵ د"),
+                        selectedIndex = lockMinutes.indexOf(settings.autoLockMinutes).coerceAtLeast(0),
+                        onSelect = { idx ->
+                            val min = lockMinutes[idx]
+                            showPinGateForLock = {
+                                vm.pinLock.autoLockMinutes = min
+                                vm.settingsStore.update { it.copy(autoLockMinutes = min) }
+                            }
                         }
-                    }
-                )
-                Spacer(Modifier.height(10.dp))
-                Text("پاک‌سازی خودکار حافظه کپی:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.height(6.dp))
-                val clipSecs = listOf(10, 30, 60)
-                LiquidSegmentedControl(
-                    options = clipSecs.map { "${PersianFormat.formatInt(it)} ثانیه" },
-                    selectedIndex = clipSecs.indexOf(settings.clipboardClearSeconds).coerceAtLeast(1),
-                    onSelect = { idx ->
-                        val sec = clipSecs[idx]
-                        vm.settingsStore.update { it.copy(clipboardClearSeconds = sec) }
-                    }
-                )
+                    )
+                }
+                LocketListDivider(insetStart = 16.dp)
+                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    Text("پاک‌سازی خودکار حافظه کپی:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(8.dp))
+                    val clipSecs = listOf(10, 30, 60)
+                    LiquidSegmentedControl(
+                        options = clipSecs.map { "${PersianFormat.formatInt(it)} ثانیه" },
+                        selectedIndex = clipSecs.indexOf(settings.clipboardClearSeconds).coerceAtLeast(1),
+                        onSelect = { idx ->
+                            val sec = clipSecs[idx]
+                            vm.settingsStore.update { it.copy(clipboardClearSeconds = sec) }
+                        }
+                    )
+                }
             }
         }
 
-
+        // 8: Permissions header
         // H-13: permissions can be (re)requested after setup, in context,
         // with denied-state UI and a system-settings fallback.
         item {
             LocketSectionHeader("مجوزهای دستگاه", accentColor = LocalLocketGlass.current.cyanText)
         }
+        // 9: Permissions section
         item {
             PermissionsSection(vm)
         }
 
-        // Synced vs Device-local Preferences with crisp badge pills
+        // 10: General Preferences header
         item {
-            LocketSectionHeader("تنظیمات عمومی", accentColor = LocalLocketGlass.current.mintText)
+            LocketSectionHeader("تنظیمات عمومی (مختص این دستگاه)", accentColor = LocalLocketGlass.current.mintText)
         }
+        // 11: General Preferences grouped switches with hairline dividers
         item {
-            GlassCard {
-                SettingSwitchRow("مخفی کردن مبالغ", settings.hideAmounts, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
+            GroupedListCard {
+                SettingSwitchRow("مخفی کردن مبالغ", settings.hideAmounts, horizontalPadding = 16.dp) {
                     vm.settingsStore.update { s -> s.copy(hideAmounts = it) }
                 }
-                SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی", settings.autoCategorySuggestions, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
+                LocketListDivider(insetStart = 16.dp)
+                SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی", settings.autoCategorySuggestions, horizontalPadding = 16.dp) {
                     vm.settingsStore.update { s -> s.copy(autoCategorySuggestions = it) }
                 }
-                SettingSwitchRow("تشخیص انتقال داخلی", settings.detectInternalTransfers, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
+                LocketListDivider(insetStart = 16.dp)
+                SettingSwitchRow("تشخیص انتقال داخلی", settings.detectInternalTransfers, horizontalPadding = 16.dp) {
                     vm.settingsStore.update { s -> s.copy(detectInternalTransfers = it) }
                 }
-                SettingSwitchRow("اعلان بی‌صدای تراکنش", settings.silentTransactionNotifications, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
+                LocketListDivider(insetStart = 16.dp)
+                SettingSwitchRow("اعلان بی‌صدای تراکنش", settings.silentTransactionNotifications, horizontalPadding = 16.dp) {
                     vm.settingsStore.update { s -> s.copy(silentTransactionNotifications = it) }
                 }
-                SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
+                LocketListDivider(insetStart = 16.dp)
+                SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled, horizontalPadding = 16.dp) {
                     vm.settingsStore.update { s -> s.copy(quietHoursEnabled = it) }
                 }
-                SettingSwitchRow("ردیابی پیامک و اعلان «لاکت فعال است»", settings.smsTrackingEnabled, badge = "دستگاه", badgeTint = LocalLocketGlass.current.amberText) {
+                LocketListDivider(insetStart = 16.dp)
+                SettingSwitchRow(
+                    "ردیابی پیامک و اعلان «لاکت فعال است»",
+                    settings.smsTrackingEnabled,
+                    horizontalPadding = 16.dp
+                ) {
                     vm.setSmsTrackingEnabled(it)
                 }
             }
         }
 
+        // 12: Category management header (deep link lands here!)
         // M-09: category management (add / rename / hide) — the repository
         // supported it but there was no UI at all.
         item {
@@ -456,6 +488,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                 accentColor = LocalLocketGlass.current.cyanText
             )
         }
+        // 13: Category management card
         item {
             CategoryManagementSection(
                 categories = categories,
@@ -465,7 +498,7 @@ fun SettingsScreen(vm: LocketViewModel) {
             )
         }
 
-        // Honest Email Flow Info + Sign Out + Real Version Number
+        // 14: Safe Lock Action + honest email recovery notice
         item {
             GlassCard {
                 Text(
@@ -480,31 +513,72 @@ fun SettingsScreen(vm: LocketViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = { vm.lockNow() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                OutlinedButton(
+                    onClick = { vm.lockNow() },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
                     Icon(Icons.Rounded.Lock, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("قفل کردن فوری برنامه")
                 }
-                Spacer(Modifier.height(6.dp))
-                TextButton(onClick = { showSignOutConfirm = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text("خروج از حساب روی این دستگاه", color = MaterialTheme.colorScheme.error)
-                }
-                TextButton(onClick = { showWipeConfirmStep = 1 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text("پاک‌سازی کامل داده‌های این دستگاه", color = MaterialTheme.colorScheme.error)
-                }
-                Spacer(Modifier.height(6.dp))
+            }
+        }
+
+        // 15: Separated Destructive Actions Zone
+        item {
+            GroupedListCard {
+                LocketListRow(
+                    title = "خروج از حساب روی این دستگاه",
+                    subtitle = "اطلاعات رمزنگاری‌شده حساب برای ورود دوباره حفظ می‌شود",
+                    leading = {
+                        LocketIconTile(
+                            Icons.Rounded.Logout,
+                            MaterialTheme.colorScheme.error,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            cornerRadius = 11.dp
+                        )
+                    },
+                    showChevron = false,
+                    onClick = { showSignOutConfirm = true }
+                )
+                LocketListDivider(insetStart = 64.dp)
+                LocketListRow(
+                    title = "پاک‌سازی کامل داده‌های این دستگاه",
+                    subtitle = "حذف دائم پایگاه داده محلی و خروج از حساب",
+                    leading = {
+                        LocketIconTile(
+                            Icons.Rounded.DeleteForever,
+                            MaterialTheme.colorScheme.error,
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            cornerRadius = 11.dp
+                        )
+                    },
+                    showChevron = false,
+                    onClick = { showWipeConfirmStep = 1 }
+                )
+            }
+        }
+
+        // 16: Minimal Version & Active Modules Footer
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
                 Text(
                     "لاکت نسخه ${PersianFormat.toPersianDigits(BuildConfig.VERSION_NAME)} • ماژول‌های فعال: ${PersianFormat.formatInt(vm.container.moduleRegistry.allModules().size)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(6.dp))
                 vm.container.moduleRegistry.allModules().filter { it.settingsSummaryFa != null }.forEach { mod ->
                     Text(
-                        "• ${mod.titleFa}: ${mod.settingsSummaryFa}",
+                        "${mod.titleFa}: ${mod.settingsSummaryFa}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                     )
                 }
             }

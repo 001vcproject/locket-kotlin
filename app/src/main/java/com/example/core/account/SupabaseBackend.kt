@@ -674,11 +674,19 @@ class SupabaseBackend(
                 is AppResult.Err -> return@withLock AppResult.Err(b.error)
             }
             var usedLegacyWrap = false
-            val dek = CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, wrapSecret).getOrNull()
-                ?: CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, password).getOrNull()?.also {
+            val dek = if (usedLegacyAuth) {
+                CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, password, logFailure = false).getOrNull()?.also {
                     usedLegacyWrap = true
-                }
-                ?: return@withLock AppResult.Err(AppError.EncryptionFailed)
+                } ?: CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, wrapSecret, logFailure = false).getOrNull()
+            } else {
+                CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, wrapSecret, logFailure = false).getOrNull()
+                    ?: CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, password, logFailure = false).getOrNull()?.also {
+                        usedLegacyWrap = true
+                    }
+            } ?: run {
+                SafeLogger.e("Crypto", "DEK unwrap failed for both current and legacy wrap secrets")
+                return@withLock AppResult.Err(AppError.EncryptionFailed)
+            }
 
             // H-11: Safe migration from legacy raw-password auth/wrap with rollback on failure.
             if (usedLegacyAuth || usedLegacyWrap) {
@@ -787,8 +795,8 @@ class SupabaseBackend(
                 is AppResult.Err -> return@withLock AppResult.Err(b.error)
             }
             val currentWrapSecret = CryptoEngine.deriveDekWrappingSecret(currentPassword)
-            val dek = CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, currentWrapSecret).getOrNull()
-                ?: CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, currentPassword).getOrNull()
+            val dek = CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, currentWrapSecret, logFailure = false).getOrNull()
+                ?: CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, currentPassword, logFailure = false).getOrNull()
                 ?: return@withLock AppResult.Err(AppError.WrongCurrentPassword)
             try {
                 val newWrapSecret = CryptoEngine.deriveDekWrappingSecret(newPassword)
@@ -881,7 +889,7 @@ class SupabaseBackend(
         val newWrapSecret = CryptoEngine.deriveDekWrappingSecret(newPassword)
         val newAuthSecret = CryptoEngine.deriveAuthSecret(newPassword, cleanEmail, kdfIterations)
         // Unwrap DEK locally and re-wrap under domain-separated wrap secret; raw password, recovery key and DEK never leave device.
-        val dek = CryptoEngine.unwrapDekWithSecret(recWrap, normalizedKey)
+        val dek = CryptoEngine.unwrapDekWithSecret(recWrap, normalizedKey, logFailure = false)
             .getOrNull() ?: return@withContext AppResult.Err(AppError.WrongRecoveryKey)
         val newPwWrap = try {
             CryptoEngine.wrapDekWithSecret(dek, newWrapSecret, kdfIterations)

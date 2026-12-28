@@ -9,6 +9,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
@@ -49,6 +50,8 @@ import com.example.modules.notebook.NotebookRepository
 import com.example.modules.notebook.ReminderKind
 import com.example.ui.LocketViewModel
 import com.example.ui.components.LocketFullScreenEditor
+import com.example.ui.components.EditorialEmptyState
+import com.example.ui.components.FilterMenuButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
@@ -61,7 +64,6 @@ import com.example.ui.components.LocketIconTile
 import com.example.ui.components.LocketListDivider
 import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
-import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
@@ -79,121 +81,178 @@ internal fun RemindersTab(
 ) {
     val glass = LocalLocketGlass.current
     var reminderToDelete by remember { mutableStateOf<ReminderEntity?>(null) }
+    val now = remember(reminders) { System.currentTimeMillis() }
+    val endOfToday = remember(now) {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = now
+        cal.set(java.util.Calendar.HOUR_OF_DAY, 23)
+        cal.set(java.util.Calendar.MINUTE, 59)
+        cal.set(java.util.Calendar.SECOND, 59)
+        cal.timeInMillis
+    }
+    val dueNow = remember(reminders, endOfToday) {
+        reminders.filter {
+            !it.completed && ((it.snoozedUntil?.takeIf { s -> s > now } ?: it.nextTriggerAt) <= endOfToday)
+        }
+    }
+    val upcoming = remember(reminders, endOfToday) {
+        reminders.filter {
+            !it.completed && ((it.snoozedUntil?.takeIf { s -> s > now } ?: it.nextTriggerAt) > endOfToday)
+        }
+    }
+    val completed = remember(reminders) { reminders.filter { it.completed } }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (reminders.isEmpty()) {
-            item {
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.Rounded.Alarm,
-                        title = "یادآوری ثبت نشده است",
-                        description = "از تولد (با نمایش سن) و دارو (معاف از ساعت سکوت) تا قبض، سفر و تمدید اشتراک را ثبت کنید."
-                    )
-                }
+            item(key = "reminders_empty") {
+                EditorialEmptyState(
+                    icon = Icons.Rounded.Alarm,
+                    title = "یادآوری ثبت نشده است",
+                    description = "از تولد (با نمایش سن) و دارو (معاف از ساعت سکوت) تا قبض، سفر و تمدید اشتراک را ثبت کنید."
+                )
             }
         } else {
-            items(reminders, key = { it.id }) { r ->
-                val kind = ReminderKind.fromId(r.reminderType)
-                // H-03: nextTriggerAt is the occurrence trigger; a pending
-                // snooze is shown instead while it is in the future.
-                val rel = JalaliCalendar.relativeDayLabel(
-                    r.snoozedUntil?.takeIf { it > System.currentTimeMillis() } ?: r.nextTriggerAt
-                )
-                val date = JalaliDate(r.targetJalaliYear, r.targetJalaliMonth, r.targetJalaliDay)
-                val accentTone = when {
-                    kind.exemptFromQuietHours -> glass.depositColor
-                    kind == ReminderKind.BIRTHDAY -> glass.violetText
-                    kind == ReminderKind.BILL_RENT -> glass.amberText
-                    else -> MaterialTheme.colorScheme.primary
+            val sections = listOf(
+                Triple("امروز و گذشته", dueNow, glass.warningColor),
+                Triple("پیش‌رو", upcoming, primaryColor),
+                Triple("انجام‌شده", completed, glass.depositColor)
+            ).filter { it.second.isNotEmpty() }
+
+            sections.forEach { (sectionTitle, sectionItems, sectionAccent) ->
+                item(key = "rem_header_$sectionTitle") {
+                    LocketSectionHeader(title = sectionTitle, count = sectionItems.size, accentColor = sectionAccent)
                 }
-                val kindIcon = when (kind) {
-                    ReminderKind.MEDICATION -> Icons.Rounded.Medication
-                    ReminderKind.BIRTHDAY -> Icons.Rounded.Cake
-                    ReminderKind.BILL_RENT -> Icons.AutoMirrored.Rounded.ReceiptLong
-                    ReminderKind.TRAVEL -> Icons.Rounded.Flight
-                    ReminderKind.VEHICLE -> Icons.Rounded.DirectionsCar
-                    ReminderKind.SUBSCRIPTION -> Icons.Rounded.Autorenew
-                    ReminderKind.ANNIVERSARY -> Icons.Rounded.Favorite
-                    ReminderKind.EXPIRY -> Icons.Rounded.EventBusy
-                    else -> if (kind.exemptFromQuietHours) Icons.Rounded.Medication else Icons.Rounded.Alarm
-                }
-                GlassCard(
-                    accentTint = if (kind.exemptFromQuietHours) glass.depositColor else null,
-                    modifier = Modifier.animateItem()
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        LocketIconTile(
-                            icon = kindIcon,
-                            tint = accentTone,
-                            size = 42.dp,
-                            iconSize = 20.dp,
-                            cornerRadius = 13.dp
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    r.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    textDecoration = if (r.completed) TextDecoration.LineThrough else TextDecoration.None,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                if (r.completed) {
-                                    LocketBadgePill("انجام‌شده", glass.depositColor)
-                                }
-                            }
-                            Text(
-                                "${kind.labelFa} • $rel (${date.formatShort()}) ساعت ${PersianFormat.pad2(r.hourOfDay)}:${PersianFormat.pad2(r.minuteOfHour)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                item(key = "rem_group_$sectionTitle") {
+                    GroupedListCard {
+                        sectionItems.forEachIndexed { idx, r ->
+                            val kind = ReminderKind.fromId(r.reminderType)
+                            val rel = JalaliCalendar.relativeDayLabel(
+                                r.snoozedUntil?.takeIf { it > now } ?: r.nextTriggerAt
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                            val date = JalaliDate(r.targetJalaliYear, r.targetJalaliMonth, r.targetJalaliDay)
+                            val accentTone = when {
+                                r.completed -> MaterialTheme.colorScheme.onSurfaceVariant
+                                kind.exemptFromQuietHours -> glass.depositColor
+                                kind == ReminderKind.BIRTHDAY -> glass.violetText
+                                kind == ReminderKind.BILL_RENT -> glass.amberText
+                                else -> MaterialTheme.colorScheme.primary
+                            }
+                            val kindIcon = when (kind) {
+                                ReminderKind.MEDICATION -> Icons.Rounded.Medication
+                                ReminderKind.BIRTHDAY -> Icons.Rounded.Cake
+                                ReminderKind.BILL_RENT -> Icons.AutoMirrored.Rounded.ReceiptLong
+                                ReminderKind.TRAVEL -> Icons.Rounded.Flight
+                                ReminderKind.VEHICLE -> Icons.Rounded.DirectionsCar
+                                ReminderKind.SUBSCRIPTION -> Icons.Rounded.Autorenew
+                                ReminderKind.ANNIVERSARY -> Icons.Rounded.Favorite
+                                ReminderKind.EXPIRY -> Icons.Rounded.EventBusy
+                                else -> if (kind.exemptFromQuietHours) Icons.Rounded.Medication else Icons.Rounded.Alarm
+                            }
+                            val subtitleText = buildString {
+                                append("$rel • ${date.formatShort()} ساعت ${PersianFormat.pad2(r.hourOfDay)}:${PersianFormat.pad2(r.minuteOfHour)}")
                                 if (kind == ReminderKind.BIRTHDAY && r.birthYearJalali != null) {
                                     JalaliCalendar.turningAge(r.birthYearJalali, r.targetJalaliYear)?.let { age ->
-                                        LocketBadgePill("تولد ${PersianFormat.formatInt(age)} سالگی", glass.violetText)
+                                        append(" • ${PersianFormat.formatInt(age)} سالگی")
                                     }
                                 }
-                                if (kind.exemptFromQuietHours) {
-                                    LocketBadgePill("معاف از ساعت سکوت", glass.depositColor)
-                                }
                                 r.amountRial?.let { amt ->
-                                    LocketBadgePill(Money.formatTomanFromRial(amt, hideAmounts), glass.amberText)
+                                    append(" • ${Money.formatTomanFromRial(amt, hideAmounts)}")
                                 }
                             }
-                        }
-                        Row {
-                            IconButton(onClick = { onEdit(r) }) {
-                                Icon(Icons.Rounded.Edit, "ویرایش یادآور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            var menuOpen by remember { mutableStateOf(false) }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                LocketIconTile(
+                                    icon = kindIcon,
+                                    tint = accentTone,
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    cornerRadius = 12.dp
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = r.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDecoration = if (r.completed) TextDecoration.LineThrough else TextDecoration.None,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (kind.exemptFromQuietHours && !r.completed) {
+                                            LocketBadgePill("مهم", glass.depositColor)
+                                        }
+                                    }
+                                    Text(
+                                        text = subtitleText,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (!r.completed) {
+                                    IconButton(onClick = { vm.completeReminder(r) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircleOutline,
+                                            contentDescription = "انجام شد",
+                                            tint = glass.depositColor
+                                        )
+                                    }
+                                }
+                                Box {
+                                    IconButton(onClick = { menuOpen = true }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "گزینه‌های یادآور",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                        if (!r.completed) {
+                                            DropdownMenuItem(
+                                                text = { Text("تعویق ۱ ساعت") },
+                                                leadingIcon = { Icon(Icons.Rounded.Snooze, contentDescription = null) },
+                                                onClick = { menuOpen = false; vm.snoozeReminder(r, 60) }
+                                            )
+                                            DropdownMenuItem(
+                                                text = { Text("تعویق ۳ ساعت") },
+                                                leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
+                                                onClick = { menuOpen = false; vm.snoozeReminder(r, 180) }
+                                            )
+                                        }
+                                        DropdownMenuItem(
+                                            text = { Text("ویرایش") },
+                                            leadingIcon = { Icon(Icons.Rounded.Edit, contentDescription = null) },
+                                            onClick = { menuOpen = false; onEdit(r) }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("حذف", color = MaterialTheme.colorScheme.error) },
+                                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                            onClick = { menuOpen = false; reminderToDelete = r }
+                                        )
+                                    }
+                                }
                             }
-                            IconButton(onClick = { reminderToDelete = r }) {
-                                Icon(Icons.Rounded.DeleteOutline, "حذف یادآور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                    if (!r.completed) {
-                        Spacer(Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AssistChip(onClick = { vm.snoozeReminder(r, 60) }, label = { Text("تعویق ۱ ساعت") }, modifier = Modifier.heightIn(min = 48.dp))
-                            AssistChip(onClick = { vm.snoozeReminder(r, 180) }, label = { Text("تعویق ۳ ساعت") }, modifier = Modifier.heightIn(min = 48.dp))
-                            AssistChip(onClick = { vm.completeReminder(r) }, label = { Text("انجام شد") }, modifier = Modifier.heightIn(min = 48.dp))
+                            if (idx < sectionItems.lastIndex) LocketListDivider(insetStart = 60.dp)
                         }
                     }
                 }
@@ -237,12 +296,78 @@ internal fun DebtsTab(
     val animationsEnabled = LocalAnimationsEnabled.current
     val positions = remember(debts) { vm.computePerPersonPositions(debts) }
     var debtToDelete by remember { mutableStateOf<DebtEntity?>(null) }
+    var debtFilter by rememberSaveable { mutableStateOf("ALL") }
+    val filterOptions = listOf(
+        "ALL" to "همه",
+        "OPEN" to "باز",
+        "CHECK" to "چک‌ها",
+        "SETTLED" to "تسویه‌شده"
+    )
+    val activeFilterLabel = filterOptions.firstOrNull { it.first == debtFilter }?.second ?: "همه"
+    val totalOwedToMe = remember(debts) {
+        debts.filter { it.direction != "I_OWE" && effectiveDebtStatus(it) !in setOf("SETTLED", "CLEARED", "RETURNED") }
+            .sumOf { (it.totalAmountRial - it.paidAmountRial).coerceAtLeast(0L) }
+    }
+    val totalIOwe = remember(debts) {
+        debts.filter { it.direction == "I_OWE" && effectiveDebtStatus(it) !in setOf("SETTLED", "CLEARED", "RETURNED") }
+            .sumOf { (it.totalAmountRial - it.paidAmountRial).coerceAtLeast(0L) }
+    }
+    val filteredDebts = remember(debts, debtFilter) {
+        debts.filter { d ->
+            val st = effectiveDebtStatus(d)
+            when (debtFilter) {
+                "OPEN" -> st !in setOf("SETTLED", "CLEARED", "RETURNED")
+                "CHECK" -> d.itemKind == "CHECK"
+                "SETTLED" -> st in setOf("SETTLED", "CLEARED", "RETURNED")
+                else -> true
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (debts.isNotEmpty()) {
+            item(key = "debts_summary_strip") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                        .border(0.75.dp, glass.glassBorderSubtle, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("طلب من", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = Money.formatTomanFromRial(totalOwedToMe, hideAmounts),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = glass.depositColor
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = 12.dp)
+                            .width(1.dp)
+                            .height(34.dp)
+                            .background(glass.glassBorderSubtle)
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("بدهی من", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = Money.formatTomanFromRial(totalIOwe, hideAmounts),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = glass.withdrawColor
+                        )
+                    }
+                }
+            }
+        }
         if (linkSuggestions.isNotEmpty()) {
             item {
                 LocketSectionHeader(
@@ -311,24 +436,48 @@ internal fun DebtsTab(
         }
 
         if (debts.isEmpty()) {
-            item {
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.Rounded.Handshake,
-                        title = "بدهی، قسط یا چکی ثبت نشده است",
-                        description = "می‌توانید بدهی‌ها، برنامه اقساط جلالی و چک‌ها را ثبت کنید و به تراکنش‌های بانکی متصل یا نقدی تسویه نمایید."
+            item(key = "debts_empty") {
+                EditorialEmptyState(
+                    icon = Icons.Rounded.Handshake,
+                    title = "بدهی، قسط یا چکی ثبت نشده است",
+                    description = "می‌توانید بدهی‌ها، برنامه اقساط جلالی و چک‌ها را ثبت کنید و به تراکنش‌های بانکی متصل یا نقدی تسویه نمایید."
+                )
+            }
+        } else {
+            item(key = "debts_list_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    LocketSectionHeader(
+                        title = "فهرست بدهی‌ها و چک‌ها",
+                        count = filteredDebts.size,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    FilterMenuButton(
+                        label = activeFilterLabel,
+                        options = filterOptions,
+                        selectedId = debtFilter,
+                        onSelect = { debtFilter = it },
+                        isActiveFilter = debtFilter != "ALL",
+                        leadingIcon = Icons.Rounded.FilterList
                     )
                 }
             }
-        } else {
-            item {
-                LocketSectionHeader(
-                    title = "فهرست بدهی‌ها و چک‌ها",
-                    count = debts.size,
-                    accentColor = MaterialTheme.colorScheme.primary
-                )
+            if (filteredDebts.isEmpty()) {
+                item(key = "debts_filtered_empty") {
+                    EditorialEmptyState(
+                        icon = Icons.Rounded.FilterList,
+                        title = "موردی با این فیلتر نیست",
+                        description = "فیلتر وضعیت را روی «همه» بگذارید تا تمام موارد نمایش داده شوند.",
+                        actionLabel = "نمایش همه",
+                        onAction = { debtFilter = "ALL" }
+                    )
+                }
             }
-            items(debts, key = { it.id }) { d ->
+            items(filteredDebts, key = { it.id }) { d ->
                 val remaining = (d.totalAmountRial - d.paidAmountRial).coerceAtLeast(0L)
                 val due = JalaliDate(d.dueJalaliYear, d.dueJalaliMonth, d.dueJalaliDay)
                 val rawInsts = remember(d.installmentScheduleJson) { NotebookRepository.parseInstallments(d.installmentScheduleJson) }
@@ -400,31 +549,44 @@ internal fun DebtsTab(
                         )
                     }
                     if (remaining > 0L || (d.itemKind == "CHECK" && effectiveStatus == "BOUNCED")) {
-                        Spacer(Modifier.height(6.dp))
-                        // M-05/M-11: full check actions, wrapping on narrow
-                        // screens — cleared, returned, bounced, and
-                        // revert-bounced (re-present the check).
-                        FlowRow(
+                        Spacer(Modifier.height(8.dp))
+                        var checkMenuOpen by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             if (remaining > 0L) {
-                                FilledTonalButton(onClick = { onCashSettle(d) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("تسویه نقدی") }
+                                FilledTonalButton(
+                                    onClick = { onCashSettle(d) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) { Text("تسویه نقدی") }
                             }
                             if (d.itemKind == "CHECK") {
-                                when (effectiveStatus) {
-                                    "PENDING", "OVERDUE" -> {
-                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "CLEARED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("وصول شد") }
-                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "BOUNCED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("برگشت خورد") }
-                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "RETURNED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("عودت") }
+                                Box {
+                                    TextButton(
+                                        onClick = { checkMenuOpen = true },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("تغییر وضعیت چک")
                                     }
-                                    "BOUNCED" -> {
-                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "PENDING") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("ارائه مجدد") }
-                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "CLEARED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("وصول شد") }
-                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "RETURNED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("عودت") }
-                                    }
-                                    "RETURNED" -> {
-                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "PENDING") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بازگرداندن") }
+                                    DropdownMenu(expanded = checkMenuOpen, onDismissRequest = { checkMenuOpen = false }) {
+                                        when (effectiveStatus) {
+                                            "PENDING", "OVERDUE" -> {
+                                                DropdownMenuItem(text = { Text("وصول شد") }, onClick = { checkMenuOpen = false; vm.updateCheckStatus(d, "CLEARED") })
+                                                DropdownMenuItem(text = { Text("برگشت خورد", color = MaterialTheme.colorScheme.error) }, onClick = { checkMenuOpen = false; vm.updateCheckStatus(d, "BOUNCED") })
+                                                DropdownMenuItem(text = { Text("عودت") }, onClick = { checkMenuOpen = false; vm.updateCheckStatus(d, "RETURNED") })
+                                            }
+                                            "BOUNCED" -> {
+                                                DropdownMenuItem(text = { Text("ارائه مجدد") }, onClick = { checkMenuOpen = false; vm.updateCheckStatus(d, "PENDING") })
+                                                DropdownMenuItem(text = { Text("وصول شد") }, onClick = { checkMenuOpen = false; vm.updateCheckStatus(d, "CLEARED") })
+                                                DropdownMenuItem(text = { Text("عودت") }, onClick = { checkMenuOpen = false; vm.updateCheckStatus(d, "RETURNED") })
+                                            }
+                                            "RETURNED" -> {
+                                                DropdownMenuItem(text = { Text("بازگرداندن") }, onClick = { checkMenuOpen = false; vm.updateCheckStatus(d, "PENDING") })
+                                            }
+                                        }
                                     }
                                 }
                             }

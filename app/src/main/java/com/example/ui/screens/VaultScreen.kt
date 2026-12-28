@@ -46,10 +46,11 @@ import com.example.ui.components.LocketBadgePill
 import com.example.ui.components.LocketDialogShape
 import com.example.ui.components.LocketHeaderBar
 import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.LtrText
 import com.example.ui.components.ScreenCaptureProtectionEffect
 import com.example.ui.components.SecretTextField
-import com.example.ui.components.SectionStatusView
+import com.example.ui.components.SecurityEmptyState
 import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
@@ -98,6 +99,8 @@ fun VaultScreen(vm: LocketViewModel) {
 
     val duplicateIds = remember(items) { vm.findDuplicateVaultIds(items) }
     val activeCount = remember(items) { items.count { !it.trashed } }
+    val trashCount = remember(items) { items.count { it.trashed } }
+    val isTrashView = filterTab == "TRASH"
     val filtered = remember(items, filterTab, query) {
         val byTab = items.filter { item ->
             when (filterTab) {
@@ -108,6 +111,12 @@ fun VaultScreen(vm: LocketViewModel) {
         }
         // Strictly searches ONLY title/username/website — NEVER secrets!
         vm.searchVaultSafe(byTab, query)
+    }
+    val favoriteItems = remember(filtered, filterTab) {
+        if (filterTab == "ALL") filtered.filter { it.favorite } else emptyList()
+    }
+    val regularItems = remember(filtered, filterTab) {
+        if (filterTab == "ALL" && favoriteItems.isNotEmpty()) filtered.filter { !it.favorite } else filtered
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -125,19 +134,31 @@ fun VaultScreen(vm: LocketViewModel) {
             },
             trailingContent = {
                 IconButton(
+                    onClick = { vm.updateUiState { it.copy(vaultFilterTab = if (isTrashView) "ALL" else "TRASH") } },
+                    modifier = Modifier.testTag("vault_toggle_trash")
+                ) {
+                    BadgedBox(badge = {
+                        if (trashCount > 0 && !isTrashView) Badge { Text(PersianFormat.formatInt(trashCount)) }
+                    }) {
+                        Icon(
+                            imageVector = if (isTrashView) Icons.Rounded.Inventory2 else Icons.Rounded.DeleteOutline,
+                            contentDescription = if (isTrashView) "بازگشت به موارد فعال" else "سطل زباله",
+                            tint = if (isTrashView) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                IconButton(
                     onClick = { showGenerator = true },
                     modifier = Modifier.testTag("vault_open_generator")
                 ) {
                     Icon(Icons.Rounded.Password, "ساخت رمز قوی")
                 }
-                FilledTonalButton(
+                FilledTonalIconButton(
                     onClick = { showAddDialog = true },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("vault_add_item")
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.size(48.dp).testTag("vault_add_item")
                 ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("افزودن")
+                    Icon(Icons.Rounded.Add, contentDescription = "افزودن مورد جدید")
                 }
             }
         )
@@ -149,22 +170,59 @@ fun VaultScreen(vm: LocketViewModel) {
             modifier = Modifier.padding(horizontal = 16.dp)
         )
         Spacer(Modifier.height(8.dp))
-        // M-11: FlowRow wraps instead of scrolling chips off-screen.
-        FlowRow(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            listOf("ALL" to "همه", "LOGIN" to "ورود", "TOTP" to "کد یک‌بارمصرف", "TOKEN" to "توکن", "TRASH" to "سطل زباله").forEach { (id, lbl) ->
-                FilterChip(
-                    selected = filterTab == id,
-                    onClick = { vm.updateUiState { it.copy(vaultFilterTab = id) } },
-                    label = { Text(lbl) },
-                    modifier = Modifier.heightIn(min = 48.dp)
+
+        if (isTrashView) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "سطل زباله (${PersianFormat.formatInt(trashCount)})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
                 )
+                TextButton(
+                    onClick = { vm.updateUiState { it.copy(vaultFilterTab = "ALL") } },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("بازگشت")
+                }
+            }
+        } else {
+            val primaryTabs = listOf(
+                "ALL" to "همه",
+                "LOGIN" to "ورود",
+                "TOTP" to "TOTP",
+                "TOKEN" to "توکن"
+            )
+            val selectedTabIndex = primaryTabs.indexOfFirst { it.first == filterTab }.coerceAtLeast(0)
+            SecondaryTabRow(
+                selectedTabIndex = selectedTabIndex,
+                containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                divider = { HorizontalDivider(color = LocalLocketGlass.current.glassBorderSubtle) },
+                modifier = Modifier.padding(horizontal = 16.dp)
+            ) {
+                primaryTabs.forEachIndexed { idx, (id, lbl) ->
+                    Tab(
+                        selected = idx == selectedTabIndex,
+                        onClick = { vm.updateUiState { it.copy(vaultFilterTab = id) } },
+                        text = {
+                            Text(
+                                text = lbl,
+                                fontWeight = if (idx == selectedTabIndex) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(10.dp))
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -172,17 +230,49 @@ fun VaultScreen(vm: LocketViewModel) {
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (filtered.isEmpty()) {
-                item {
-                    GlassCard {
-                        SectionStatusView(
-                            icon = Icons.Rounded.Shield,
-                            title = "موردی در گاوصندوق نیست",
-                            description = "رمزها، کدهای TOTP و توکن‌ها با کلید اختصاصی حساب رمزنگاری می‌شوند و روی این گوشی ایمن می‌مانند."
-                        )
-                    }
+                item(key = "vault_empty") {
+                    SecurityEmptyState(
+                        icon = if (isTrashView) Icons.Rounded.DeleteOutline else Icons.Rounded.Shield,
+                        title = if (isTrashView) "سطل زباله گاوصندوق خالی است" else "موردی در گاوصندوق نیست",
+                        description = if (isTrashView) {
+                            "موارد حذف‌شده موقتی پیش از حذف دائمی اینجا قرار می‌گیرند."
+                        } else {
+                            "رمزها، کدهای TOTP و توکن‌ها با کلید اختصاصی حساب رمزنگاری می‌شوند و روی این گوشی ایمن می‌مانند."
+                        },
+                        actionLabel = if (!isTrashView && query.isBlank()) "افزودن اولین مورد" else null,
+                        onAction = if (!isTrashView && query.isBlank()) { { showAddDialog = true } } else null
+                    )
                 }
             } else {
-                items(filtered, key = { it.id }) { item ->
+                if (favoriteItems.isNotEmpty()) {
+                    item(key = "vault_favorites_header") {
+                        LocketSectionHeader(
+                            title = "علاقه‌مندی‌ها",
+                            count = favoriteItems.size,
+                            accentColor = LocalLocketGlass.current.amberText
+                        )
+                    }
+                    items(favoriteItems, key = { it.id }) { item ->
+                        VaultItemCard(
+                            vm = vm,
+                            item = item,
+                            isDuplicate = item.id in duplicateIds,
+                            revealEpoch = revealEpoch,
+                            onOpenDetail = { detailItemId = item.id },
+                            modifier = Modifier.animateItem()
+                        )
+                    }
+                    if (regularItems.isNotEmpty()) {
+                        item(key = "vault_all_header") {
+                            LocketSectionHeader(
+                                title = "سایر موارد",
+                                count = regularItems.size,
+                                accentColor = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                items(regularItems, key = { it.id }) { item ->
                     VaultItemCard(
                         vm = vm,
                         item = item,
@@ -353,9 +443,8 @@ internal fun VaultItemCard(
                         LocketBadgePill("تکراری", MaterialTheme.colorScheme.error)
                     }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    LocketBadgePill(kindLabel, kindTint)
-                    if (item.usernameOrLabel.isNotBlank()) {
+                if (item.usernameOrLabel.isNotBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         LtrText(
                             item.usernameOrLabel,
                             style = MaterialTheme.typography.bodySmall,
@@ -376,6 +465,12 @@ internal fun VaultItemCard(
                             )
                         }
                     }
+                } else {
+                    Text(
+                        text = kindLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = kindTint
+                    )
                 }
                 if (item.websiteOrApp.isNotBlank()) {
                     LtrText(

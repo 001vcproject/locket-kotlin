@@ -49,6 +49,8 @@ import com.example.modules.notebook.NotebookRepository
 import com.example.modules.notebook.ReminderKind
 import com.example.ui.LocketViewModel
 import com.example.ui.components.LocketFullScreenEditor
+import com.example.ui.components.EditorialEmptyState
+import com.example.ui.components.FilterMenuButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
@@ -61,7 +63,6 @@ import com.example.ui.components.LocketIconTile
 import com.example.ui.components.LocketListDivider
 import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
-import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
@@ -145,7 +146,8 @@ fun NotebookScreen(vm: LocketViewModel) {
                 title = "دفترچه",
                 subtitle = headerSubtitle,
                 trailingContent = {
-                    FilledTonalButton(
+                    val composeLabel = when (subTab) { 0 -> "یادداشت جدید"; 1 -> "یادآور جدید"; else -> "بدهی یا چک جدید" }
+                    FilledTonalIconButton(
                         onClick = {
                             when (subTab) {
                                 0 -> creatingNoteType = "NOTE"
@@ -153,12 +155,13 @@ fun NotebookScreen(vm: LocketViewModel) {
                                 else -> { editingDebtId = null; showDebtDialog = true }
                             }
                         },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text(when (subTab) { 0 -> "یادداشت"; 1 -> "یادآور"; else -> "مورد جدید" })
+                        Icon(
+                            imageVector = if (subTab == 0) Icons.Rounded.EditNote else Icons.Rounded.Add,
+                            contentDescription = composeLabel
+                        )
                     }
                 }
             )
@@ -342,6 +345,18 @@ internal fun NotesTab(
     val filter = uiState.notesFilter
     val query = uiState.notesQuery
     var noteToDeleteForever by remember { mutableStateOf<NoteEntity?>(null) }
+    var searchExpanded by remember { mutableStateOf(query.isNotEmpty()) }
+    LaunchedEffect(query) {
+        if (query.isNotEmpty()) searchExpanded = true
+    }
+
+    val filterOptions = listOf(
+        "ACTIVE" to "فعال",
+        "CHECKLIST" to "چک‌لیست‌ها",
+        "ARCHIVE" to "بایگانی",
+        "TRASH" to "سطل زباله"
+    )
+    val activeFilterLabel = filterOptions.firstOrNull { it.first == filter }?.second ?: "فعال"
 
     val filtered = remember(notes, filter, query) {
         val q = PersianFormat.searchKey(query)
@@ -361,36 +376,84 @@ internal fun NotesTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        item {
-            GlassSearchBar(
-                query = query,
-                onQueryChange = { q -> vm.updateUiState { it.copy(notesQuery = q) } },
-                placeholder = "جستجو در یادداشت‌ها و چک‌لیست‌ها..."
-            )
-            Spacer(Modifier.height(8.dp))
-            // M-11: FlowRow wraps chip groups instead of hiding them
-            // off-screen in a horizontal scroll at large font scales.
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("ACTIVE" to "فعال", "CHECKLIST" to "چک‌لیست", "ARCHIVE" to "بایگانی", "TRASH" to "سطل زباله").forEach { (id, label) ->
-                    FilterChip(
-                        selected = filter == id,
-                        onClick = { vm.updateUiState { it.copy(notesFilter = id) } },
-                        label = { Text(label) },
-                        modifier = Modifier.heightIn(min = 48.dp)
+        item(key = "notes_toolbar") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterMenuButton(
+                        label = activeFilterLabel,
+                        options = filterOptions,
+                        selectedId = filter,
+                        onSelect = { id -> vm.updateUiState { it.copy(notesFilter = id) } },
+                        isActiveFilter = filter != "ACTIVE",
+                        leadingIcon = when (filter) {
+                            "TRASH" -> Icons.Rounded.DeleteOutline
+                            "ARCHIVE" -> Icons.Rounded.Archive
+                            "CHECKLIST" -> Icons.Rounded.Checklist
+                            else -> Icons.Rounded.FolderOpen
+                        },
+                        testTag = "notes_filter_menu"
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        TextButton(
+                            onClick = onCreateChecklist,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("چک‌لیست")
+                        }
+                        IconButton(
+                            onClick = {
+                                if (searchExpanded && query.isNotEmpty()) {
+                                    vm.updateUiState { it.copy(notesQuery = "") }
+                                }
+                                searchExpanded = !searchExpanded
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = if (searchExpanded) "بستن جستجو" else "جستجو در یادداشت‌ها",
+                                tint = if (searchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(visible = searchExpanded) {
+                    GlassSearchBar(
+                        query = query,
+                        onQueryChange = { q -> vm.updateUiState { it.copy(notesQuery = q) } },
+                        placeholder = "جستجو در عنوان یادداشت‌ها و چک‌لیست‌ها..."
                     )
                 }
-                AssistChip(onClick = onCreateChecklist, label = { Text("+ چک‌لیست جدید") }, modifier = Modifier.heightIn(min = 48.dp))
             }
         }
         if (filtered.isEmpty()) {
-            item {
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.Rounded.Description,
-                        title = "یادداشتی در این بخش نیست",
-                        description = "یادداشت‌ها و چک‌لیست‌ها رمزنگاری‌شده ذخیره می‌شوند و بدون برچسب یا رنگ اضافی ساده نگه داشته شده‌اند."
-                    )
-                }
+            item(key = "notes_empty") {
+                EditorialEmptyState(
+                    icon = when (filter) {
+                        "TRASH" -> Icons.Rounded.DeleteOutline
+                        "ARCHIVE" -> Icons.Rounded.Archive
+                        "CHECKLIST" -> Icons.Rounded.Checklist
+                        else -> Icons.Rounded.Description
+                    },
+                    title = when (filter) {
+                        "TRASH" -> "سطل زباله خالی است"
+                        "ARCHIVE" -> "یادداشتی بایگانی نشده است"
+                        "CHECKLIST" -> "چک‌لیستی ثبت نشده است"
+                        else -> "هنوز یادداشتی ندارید"
+                    },
+                    description = if (query.isNotBlank()) {
+                        "عبارت جستجو را تغییر دهید یا فیلتر دیگری انتخاب کنید."
+                    } else {
+                        "یادداشت‌ها و چک‌لیست‌ها رمزنگاری‌شده ذخیره می‌شوند و با آرامش بدون شلوغی نمایش داده می‌شوند."
+                    },
+                    actionLabel = if (filter == "CHECKLIST" && query.isBlank()) "ساخت چک‌لیست" else null,
+                    onAction = if (filter == "CHECKLIST" && query.isBlank()) onCreateChecklist else null
+                )
             }
         } else {
             items(filtered, key = { it.id }) { note ->
@@ -403,30 +466,44 @@ internal fun NotesTab(
                     value = withContext(Dispatchers.Default) { vm.decryptNoteSafe(note) }
                 }
                 val isChecklist = note.noteType == "CHECKLIST"
-                val tileTint = if (isChecklist) LocalLocketGlass.current.mintText else MaterialTheme.colorScheme.primary
+                var menuOpen by remember { mutableStateOf(false) }
+
                 GlassCard(
                     elevated = note.pinned,
                     accentTint = if (note.pinned) MaterialTheme.colorScheme.primary else null,
+                    padding = 16.dp,
                     onClick = { if (!note.trashed) onEdit(note) },
                     modifier = Modifier.animateItem()
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        LocketIconTile(
-                            icon = if (isChecklist) Icons.Rounded.Checklist else Icons.Rounded.Description,
-                            tint = tileTint,
-                            size = 38.dp,
-                            iconSize = 19.dp,
-                            cornerRadius = 12.dp
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
+                                if (note.pinned) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PushPin,
+                                        contentDescription = "سنجاق‌شده",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                if (isChecklist) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Checklist,
+                                        contentDescription = "چک‌لیست",
+                                        tint = LocalLocketGlass.current.mintText,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
                                 Text(
                                     note.title.ifBlank { if (isChecklist) "چک‌لیست بدون عنوان" else "یادداشت بدون عنوان" },
                                     style = MaterialTheme.typography.titleMedium,
@@ -435,16 +512,26 @@ internal fun NotesTab(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                if (note.pinned) {
-                                    LocketBadgePill("سنجاق", MaterialTheme.colorScheme.primary)
-                                }
                             }
                             if (isChecklist) {
                                 val doneCount = dec?.checklistDoneCount ?: 0
                                 val totalCount = dec?.checklistTotalCount ?: 0
-                                LocketBadgePill(
-                                    text = if (dec == null) "چک‌لیست..." else "چک‌لیست • ${PersianFormat.formatInt(doneCount)} از ${PersianFormat.formatInt(totalCount)}",
-                                    tint = LocalLocketGlass.current.mintText
+                                val animationsEnabled = LocalAnimationsEnabled.current
+                                val progress by animateFloatAsState(
+                                    targetValue = (dec?.checklistProgress ?: 0f).coerceIn(0f, 1f),
+                                    animationSpec = LocketMotion.fluidSpring(animationsEnabled),
+                                    label = "checklist_progress_${note.id}"
+                                )
+                                Text(
+                                    text = if (dec == null) "در حال رمزگشایی..." else "${PersianFormat.formatInt(doneCount)} از ${PersianFormat.formatInt(totalCount)} مورد انجام‌شده",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    color = LocalLocketGlass.current.mintText,
+                                    trackColor = LocalLocketGlass.current.mintText.copy(alpha = 0.16f),
+                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape)
                                 )
                             } else if (dec?.decryptFailed == true) {
                                 Text(
@@ -454,64 +541,58 @@ internal fun NotesTab(
                                 )
                             } else if (dec?.bodyText?.isNotBlank() == true) {
                                 Text(
-                                    dec!!.bodyText.take(120),
-                                    style = MaterialTheme.typography.bodySmall,
+                                    dec!!.bodyText.take(180),
+                                    style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
+                                    maxLines = 3,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                    }
-                    if (isChecklist) {
-                        Spacer(Modifier.height(10.dp))
-                        val animationsEnabled = LocalAnimationsEnabled.current
-                        val progress by animateFloatAsState(
-                            targetValue = (dec?.checklistProgress ?: 0f).coerceIn(0f, 1f),
-                            animationSpec = LocketMotion.fluidSpring(animationsEnabled),
-                            label = "checklist_progress_${note.id}"
-                        )
-                        val percent = ((dec?.checklistProgress ?: 0f).coerceIn(0f, 1f) * 100f).toInt()
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                color = LocalLocketGlass.current.mintText,
-                                trackColor = LocketColors.AuroraMint.copy(alpha = 0.16f),
-                                modifier = Modifier.weight(1f).height(7.dp).clip(CircleShape)
-                            )
-                            Text(
-                                "${PersianFormat.formatInt(percent)}٪",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = LocalLocketGlass.current.mintText,
-                                fontWeight = FontWeight.Bold
-                            )
+
+                        if (note.trashed) {
+                            Row {
+                                TextButton(onClick = { vm.restoreNote(note) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بازیابی") }
+                                TextButton(onClick = { noteToDeleteForever = note }, modifier = Modifier.heightIn(min = 48.dp)) { Text("حذف دائم", color = MaterialTheme.colorScheme.error) }
+                            }
+                        } else {
+                            Box {
+                                IconButton(onClick = { menuOpen = true }) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MoreVert,
+                                        contentDescription = "گزینه‌های یادداشت",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (note.pinned) "برداشتن سنجاق" else "سنجاق کردن") },
+                                        leadingIcon = { Icon(Icons.Rounded.PushPin, contentDescription = null) },
+                                        onClick = { menuOpen = false; vm.toggleNotePin(note) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(if (note.archived) "خروج از بایگانی" else "بایگانی") },
+                                        leadingIcon = { Icon(Icons.Rounded.Archive, contentDescription = null) },
+                                        onClick = { menuOpen = false; vm.toggleNoteArchive(note) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("انتقال به سطل زباله", color = MaterialTheme.colorScheme.error) },
+                                        leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                        onClick = { menuOpen = false; vm.trashNote(note) }
+                                    )
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (note.trashed) {
-                            TextButton(onClick = { vm.restoreNote(note) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بازیابی") }
-                            TextButton(onClick = { noteToDeleteForever = note }, modifier = Modifier.heightIn(min = 48.dp)) { Text("حذف دائم", color = MaterialTheme.colorScheme.error) }
-                        } else {
-                            IconButton(onClick = { vm.toggleNotePin(note) }) {
-                                Icon(Icons.Rounded.PushPin, "سنجاق", tint = if (note.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { vm.toggleNoteArchive(note) }) {
-                                Icon(Icons.Rounded.Archive, "بایگانی", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                            IconButton(onClick = { vm.trashNote(note) }) {
-                                Icon(Icons.Rounded.DeleteOutline, "انتقال به سطل زباله", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
+                    Text(
+                        text = JalaliCalendar.relativeDayLabel(note.updatedAt),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                    )
                 }
             }
         }

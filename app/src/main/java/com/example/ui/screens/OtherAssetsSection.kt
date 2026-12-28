@@ -77,6 +77,7 @@ import com.example.modules.assets.OtherAssetsRepository
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GroupedListRowCard
 import com.example.ui.components.GroupedRowPosition
+import com.example.ui.components.InlineLedgerEmptyState
 import com.example.ui.components.LocketAmountField
 import com.example.ui.components.LocketBadgePill
 import com.example.ui.components.LocketCodeField
@@ -84,7 +85,6 @@ import com.example.ui.components.LocketDialogShape
 import com.example.ui.components.LocketFullScreenEditor
 import com.example.ui.components.LocketTextField
 import com.example.ui.components.PrivacyAmountText
-import com.example.ui.components.SectionStatusView
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 
@@ -156,21 +156,19 @@ internal fun OtherAssetsSection(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 124.dp),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
-        // Total valuation hero card
+        // Total valuation hero card using unified theme tokens
         item(key = "other_assets_hero") {
             val heroShape = RoundedCornerShape(28.dp)
+            val heroStart = androidx.compose.ui.graphics.lerp(glass.heroStart, glass.amberText, 0.14f)
+            val heroEnd = androidx.compose.ui.graphics.lerp(glass.heroEnd, Color.Black, 0.25f)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(heroShape)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFF1A2232), Color(0xFF141821))
-                        )
-                    )
+                    .background(Brush.linearGradient(listOf(heroStart, heroEnd)))
                     .border(
                         0.75.dp,
-                        Brush.verticalGradient(listOf(Color(0x52E6C66E), Color(0x14FFFFFF))),
+                        Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.06f))),
                         heroShape
                     )
                     .padding(20.dp)
@@ -189,20 +187,20 @@ internal fun OtherAssetsSection(
                             modifier = Modifier
                                 .size(34.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0x33D4A017)),
+                                .background(Color.White.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 Icons.Rounded.Diamond,
                                 contentDescription = null,
-                                tint = Color(0xFFF5D47A),
+                                tint = Color.White,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                         Text(
                             text = "ارزش کل سایر دارایی‌ها",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.85f),
+                            color = Color.White.copy(alpha = 0.86f),
                             fontWeight = FontWeight.Medium
                         )
                     }
@@ -214,7 +212,7 @@ internal fun OtherAssetsSection(
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "به‌روزرسانی نرخ‌ها",
-                            tint = Color(0xFFF5D47A),
+                            tint = Color.White,
                             modifier = Modifier.graphicsLayer { rotationZ = spinAngle }
                         )
                     }
@@ -229,7 +227,7 @@ internal fun OtherAssetsSection(
                     Text(
                         text = "نرخ روز برای محاسبه ارزش در دسترس نیست",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFFDE68A)
+                        color = Color.White.copy(alpha = 0.86f)
                     )
                 } else {
                     PrivacyAmountText(
@@ -243,7 +241,7 @@ internal fun OtherAssetsSection(
                         Text(
                             text = "${PersianFormat.formatInt(valuation.unpricedCount)} دارایی هنوز نرخ ندارد و در جمع نیامده است.",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFFDE68A)
+                            color = Color.White.copy(alpha = 0.86f)
                         )
                     }
                 }
@@ -253,25 +251,25 @@ internal fun OtherAssetsSection(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.12f))
+                        .background(Color.White.copy(alpha = 0.14f))
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Icon(
                         imageVector = if (status.isOfflineOrError) Icons.Rounded.CloudOff else Icons.Rounded.Schedule,
                         contentDescription = null,
-                        tint = if (status.isOfflineOrError || isStale) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.85f),
+                        tint = Color.White.copy(alpha = 0.88f),
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = updatedLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (status.isOfflineOrError || isStale) Color(0xFFFDE68A) else Color.White.copy(alpha = 0.85f),
+                        color = Color.White.copy(alpha = 0.88f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(16.dp))
         }
 
         // Section header + add button
@@ -292,7 +290,7 @@ internal fun OtherAssetsSection(
                             .width(4.dp)
                             .height(16.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFD4A017))
+                            .background(glass.amberText)
                     )
                     Text(
                         text = "دارایی‌های ثبت‌شده",
@@ -302,42 +300,39 @@ internal fun OtherAssetsSection(
                     if (activeAssets.isNotEmpty()) {
                         LocketBadgePill(
                             text = PersianFormat.formatInt(activeAssets.size),
-                            tint = Color(0xFFD4A017)
+                            tint = glass.amberText
                         )
                     }
                 }
-                FilledTonalButton(
+                TextButton(
                     onClick = {
                         editingAssetId = null
                         showEditor = true
                     },
-                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .testTag("add_other_asset_button")
                 ) {
                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("ثبت دارایی")
+                    Text("ثبت دارایی", fontWeight = FontWeight.SemiBold)
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
         }
 
         if (activeAssets.isEmpty()) {
             item(key = "other_assets_empty") {
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.Rounded.Diamond,
-                        title = "هنوز دارایی غیربانکی ثبت نشده است",
-                        description = "طلا، سکه، دلار و سایر دارایی‌های خود را ثبت کنید تا ارزش آن‌ها بر اساس نرخ روز TGJU به‌صورت خودکار محاسبه شود.",
-                        actionLabel = "ثبت اولین دارایی",
-                        onAction = {
-                            editingAssetId = null
-                            showEditor = true
-                        }
-                    )
-                }
+                InlineLedgerEmptyState(
+                    icon = Icons.Rounded.Diamond,
+                    title = "هنوز دارایی غیربانکی ثبت نشده است",
+                    description = "طلا، سکه، دلار و سایر دارایی‌های خود را ثبت کنید تا ارزش آن‌ها بر اساس نرخ روز TGJU به‌صورت خودکار محاسبه شود.",
+                    actionLabel = "ثبت اولین دارایی",
+                    onAction = {
+                        editingAssetId = null
+                        showEditor = true
+                    }
+                )
             }
         } else {
             itemsIndexed(activeAssets, key = { _, a -> a.id }) { idx, asset ->

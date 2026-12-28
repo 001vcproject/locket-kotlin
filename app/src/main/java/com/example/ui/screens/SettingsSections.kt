@@ -71,15 +71,15 @@ internal fun SettingSwitchRow(
     checked: Boolean,
     badge: String? = null,
     badgeTint: Color = MaterialTheme.colorScheme.primary,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 4.dp,
     onChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .heightIn(min = 52.dp)
             .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = horizontalPadding, vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -165,49 +165,52 @@ internal fun CategoryManagementSection(
         if (categories.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             HorizontalDivider(color = LocalLocketGlass.current.glassBorderSubtle)
-            categories
+            val sortedCategories = categories
                 .sortedWith(compareBy({ it.kind }, { it.sortOrder }, { it.nameFa }))
-                .forEach { cat ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                cat.nameFa,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (cat.hidden) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                            Text(
-                                when (cat.kind) {
-                                    "INCOME" -> "درآمد"
-                                    "NEUTRAL" -> "خنثی"
-                                    else -> "هزینه"
-                                } + if (cat.hidden) " • مخفی" else "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(onClick = {
-                            renamingId = cat.id
-                            renameText = cat.nameFa
-                        }) {
-                            Icon(
-                                Icons.Rounded.Edit,
-                                contentDescription = "تغییر نام ${cat.nameFa}"
-                            )
-                        }
-                        TextButton(
-                            onClick = { onToggleHidden(cat) },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) { Text(if (cat.hidden) "نمایش" else "مخفی") }
+            sortedCategories.forEachIndexed { index, cat ->
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            cat.nameFa,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (cat.hidden) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                        )
+                        Text(
+                            when (cat.kind) {
+                                "INCOME" -> "درآمد"
+                                "NEUTRAL" -> "خنثی"
+                                else -> "هزینه"
+                            } + if (cat.hidden) " • مخفی" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    IconButton(onClick = {
+                        renamingId = cat.id
+                        renameText = cat.nameFa
+                    }) {
+                        Icon(
+                            Icons.Rounded.Edit,
+                            contentDescription = "تغییر نام ${cat.nameFa}"
+                        )
+                    }
+                    TextButton(
+                        onClick = { onToggleHidden(cat) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text(if (cat.hidden) "نمایش" else "مخفی") }
                 }
+                if (index < sortedCategories.lastIndex) {
+                    LocketListDivider(insetStart = 0.dp)
+                }
+            }
         }
     }
 
