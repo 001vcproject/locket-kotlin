@@ -20,7 +20,22 @@ interface AccountingDao {
     @Query("SELECT * FROM bank_senders WHERE id = :id LIMIT 1")
     suspend fun findSenderById(id: String): BankSenderEntity?
 
-    @Query("SELECT * FROM bank_accounts WHERE accountId = :accountId AND deleted = 0 ORDER BY hidden ASC, latestBalanceRial DESC")
+    // Only accounts backed by at least one approved (non-pending) transaction
+    // are ever shown. Accounts created while a sender is PENDING, and stale
+    // accounts left behind by REJECTED senders, stay invisible (and out of
+    // totals) until approval activates a transaction on them.
+    @Query("""
+        SELECT * FROM bank_accounts
+        WHERE accountId = :accountId AND deleted = 0
+          AND EXISTS (
+              SELECT 1 FROM bank_transactions
+              WHERE bank_transactions.accountId = bank_accounts.accountId
+                AND bank_transactions.bankAccountId = bank_accounts.id
+                AND bank_transactions.deleted = 0
+                AND bank_transactions.pendingApproval = 0
+          )
+        ORDER BY hidden ASC, latestBalanceRial DESC
+    """)
     fun observeBankAccounts(accountId: String): Flow<List<BankAccountEntity>>
 
     @Query("SELECT * FROM bank_accounts WHERE accountId = :accountId AND deleted = 0")
@@ -63,6 +78,12 @@ interface AccountingDao {
 
     @Query("DELETE FROM bank_transactions WHERE accountId = :accountId AND senderAddress = :senderAddress AND pendingApproval = 1")
     suspend fun discardPendingTransactionsForSender(accountId: String, senderAddress: String): Int
+
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND senderAddress = :senderAddress AND deleted = 0")
+    suspend fun getTransactionsForSender(accountId: String, senderAddress: String): List<BankTransactionEntity>
+
+    @Query("UPDATE bank_transactions SET pendingApproval = 1, updatedAt = :updatedAt, version = version + 1 WHERE accountId = :accountId AND senderAddress = :senderAddress AND deleted = 0 AND pendingApproval = 0")
+    suspend fun hideTransactionsForSender(accountId: String, senderAddress: String, updatedAt: Long): Int
 
     @Query("SELECT * FROM bank_transactions WHERE id = :id LIMIT 1")
     suspend fun findTransactionById(id: String): BankTransactionEntity?

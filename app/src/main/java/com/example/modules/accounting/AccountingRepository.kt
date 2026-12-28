@@ -227,6 +227,9 @@ class AccountingRepository(
         val cachedSenders = accountingDao.getSendersOnce(accountId).toMutableList()
         val cachedSendersByAddr = cachedSenders.associateByTo(linkedMapOf()) { it.senderAddress }
         mergeStaleDuplicateAccounts(accountId, now)
+        hideAccountsWithoutApprovedTransactions(accountId, now, deferredRecords)
+        val approvedBankAccountIds = accountingDao.getTransactionsOnce(accountId)
+            .map { it.bankAccountId }.toMutableSet()
         val cachedBankAccountsByKey = accountingDao.getBankAccountsOnce(accountId)
             .associateByTo(linkedMapOf()) { "${it.bankId}|${it.maskedTail}" }
         var cachedOtpHints = accountingDao.getActiveOtpHints(accountId, now).toMutableList()
@@ -366,10 +369,27 @@ class AccountingRepository(
                                     maskedTail = parsed.maskedTail,
                                     now = now,
                                     cache = cachedBankAccountsByKey,
-                                    deferred = deferredRecords
+                                    deferred = deferredRecords,
+                                    visible = !isPending
                                 )
                                 if (!isPending) {
                                     touchedAccountIds.add(bankAccount.id)
+                                    // First approved tx on an account hidden while
+                                    // pending/rejected makes it a real account again
+                                    // (a user-hidden account with approved history
+                                    // is in approvedBankAccountIds and stays hidden).
+                                    if (bankAccount.id !in approvedBankAccountIds &&
+                                        (bankAccount.hidden || !bankAccount.includeInTotal)
+                                    ) {
+                                        val shown = bankAccount.copy(
+                                            hidden = false, includeInTotal = true,
+                                            updatedAt = now, version = bankAccount.version + 1
+                                        )
+                                        accountingDao.upsertBankAccount(shown)
+                                        cachedBankAccountsByKey["${shown.bankId}|${shown.maskedTail}"] = shown
+                                        emitSyncRecord(SyncRecordSerializer.fromBankAccount(shown), deferredRecords)
+                                    }
+                                    approvedBankAccountIds.add(bankAccount.id)
                                 }
 
                                 // Optional non-ambiguous OTP merchant enrichment (no OTP stored!)
@@ -631,6 +651,18 @@ class AccountingRepository(
                 )
             }
             for (baId in touched) {
+                // Account may have been created hidden while the sender was
+                // pending/rejected; approval makes it a real account.
+                accountingDao.findBankAccountById(baId)?.let { ba ->
+                    if (ba.hidden || !ba.includeInTotal) {
+                        val shown = ba.copy(
+                            hidden = false, includeInTotal = true,
+                            updatedAt = now, version = ba.version + 1
+                        )
+                        accountingDao.upsertBankAccount(shown)
+                        emitSyncRecord(SyncRecordSerializer.fromBankAccount(shown))
+                    }
+                }
                 reconcileBankAccount(sender.accountId, baId, fullHistory = false)
             }
             runInternalTransferDetection(sender.accountId)
@@ -638,18 +670,41 @@ class AccountingRepository(
         return pendingTxs.size
     }
 
-    suspend fun rejectSender(sender: BankSenderEntity) {
-        val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
-        accountingDao.upsertSender(updated)
-        emitSyncRecord(SyncRecordSerializer.fromSender(updated))
-        accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
-    }
+    suspend fun rejectSender(sender: BankSenderEntity) = rejectOrRevokeSender(sender)
 
-    suspend fun revokeSender(sender: BankSenderEntity) {
-        val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
+    suspend fun revokeSender(sender: BankSenderEntity) = rejectOrRevokeSender(sender)
+
+    /**
+     * A rejected sender must never surface an account or transactions.
+     * Pending rows are discarded (a later re-approval + re-import recreates
+     * them); already-approved rows are hidden back to pendingApproval so
+     * re-approving restores them without data loss. Accounts left with no
+     * approved transaction disappear via observeBankAccounts.
+     */
+    private suspend fun rejectOrRevokeSender(sender: BankSenderEntity) {
+        val now = System.currentTimeMillis()
+        val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = now, version = sender.version + 1)
         accountingDao.upsertSender(updated)
         emitSyncRecord(SyncRecordSerializer.fromSender(updated))
+        val visibleTxs = accountingDao.getTransactionsForSender(sender.accountId, sender.senderAddress)
+            .filter { !it.pendingApproval }
+        // Discard never-approved rows first; approved rows below are only
+        // hidden, so this delete must not run after hiding them.
         accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
+        if (visibleTxs.isNotEmpty()) {
+            accountingDao.hideTransactionsForSender(sender.accountId, sender.senderAddress, now)
+            visibleTxs.forEach { tx ->
+                emitSyncRecord(
+                    SyncRecordSerializer.fromTransaction(
+                        tx.copy(pendingApproval = true, updatedAt = now, version = tx.version + 1)
+                    )
+                )
+            }
+            // Recompute balances of accounts that still have approved rows.
+            visibleTxs.map { it.bankAccountId }.distinct().forEach { baId ->
+                reconcileBankAccount(sender.accountId, baId, fullHistory = false)
+            }
+        }
     }
 
     /** Resolves a review queue item by either inserting a manually confirmed transaction or ignoring it (U03). */
@@ -848,13 +903,38 @@ class AccountingRepository(
         }
     }
 
+    /**
+     * Cleanup for accounts created before this rule (or by pending/rejected
+     * senders): with no approved transaction they are hidden and excluded
+     * from totals. Rows are kept so approval can restore them.
+     */
+    private suspend fun hideAccountsWithoutApprovedTransactions(
+        accountId: String,
+        now: Long,
+        deferred: MutableList<PlainSyncRecord>? = null
+    ) {
+        val approvedAccountIds = accountingDao.getTransactionsOnce(accountId)
+            .map { it.bankAccountId }.toSet()
+        for (acc in accountingDao.getBankAccountsOnce(accountId)) {
+            if (acc.id !in approvedAccountIds && (!acc.hidden || acc.includeInTotal)) {
+                val hiddenAcc = acc.copy(
+                    hidden = true, includeInTotal = false,
+                    updatedAt = now, version = acc.version + 1
+                )
+                accountingDao.upsertBankAccount(hiddenAcc)
+                emitSyncRecord(SyncRecordSerializer.fromBankAccount(hiddenAcc), deferred)
+            }
+        }
+    }
+
     private suspend fun findOrCreateBankAccountCached(
         accountId: String,
         bankId: String,
         maskedTail: String?,
         now: Long,
         cache: MutableMap<String, BankAccountEntity>,
-        deferred: MutableList<PlainSyncRecord>? = null
+        deferred: MutableList<PlainSyncRecord>? = null,
+        visible: Boolean = true
     ): BankAccountEntity {
         val tail = maskedTail?.takeLast(4).orEmpty().ifBlank { "0000" }
         val key = "$bankId|$tail"
@@ -884,13 +964,15 @@ class AccountingRepository(
             bankId = bankId,
             displayName = if (tail == "0000") bank.nameFa else "${bank.shortNameFa} (${tail})",
             maskedTail = tail,
-            includeInTotal = true,
+            includeInTotal = visible,
+            hidden = !visible,
             createdAt = now,
             updatedAt = now
         )
         accountingDao.upsertBankAccount(created)
         cache[key] = created
-        emitSyncRecord(SyncRecordSerializer.fromBankAccount(created), deferred)
+        // Pending/rejected senders never publish an account; approval emits it.
+        if (visible) emitSyncRecord(SyncRecordSerializer.fromBankAccount(created), deferred)
         return created
     }
 
