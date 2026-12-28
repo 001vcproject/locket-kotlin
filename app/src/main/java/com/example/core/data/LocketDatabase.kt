@@ -44,7 +44,7 @@ import java.io.File
         SyncQuarantineEntity::class,
         SyncMetaEntity::class
     ],
-    version = 4,
+    version = 4, // M-03/M-04: unique bank-account index + sync seen-seqs
     exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
