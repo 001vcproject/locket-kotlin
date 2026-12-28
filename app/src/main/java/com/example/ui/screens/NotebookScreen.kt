@@ -493,7 +493,11 @@ private fun RemindersTab(
         } else {
             items(reminders, key = { it.id }) { r ->
                 val kind = ReminderKind.fromId(r.reminderType)
-                val rel = JalaliCalendar.relativeDayLabel(r.nextTriggerAt)
+                // H-03: nextTriggerAt is the occurrence trigger; a pending
+                // snooze is shown instead while it is in the future.
+                val rel = JalaliCalendar.relativeDayLabel(
+                    r.snoozedUntil?.takeIf { it > System.currentTimeMillis() } ?: r.nextTriggerAt
+                )
                 val date = JalaliDate(r.targetJalaliYear, r.targetJalaliMonth, r.targetJalaliDay)
                 val accentTone = when {
                     kind.exemptFromQuietHours -> glass.depositColor

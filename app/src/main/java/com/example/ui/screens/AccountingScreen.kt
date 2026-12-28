@@ -63,6 +63,7 @@ import com.example.ui.components.LocketHeaderBar
 import com.example.ui.components.LocketIconTile
 import com.example.ui.components.LocketListDivider
 import com.example.ui.components.LocketListRow
+import com.example.ui.components.LtrText
 import com.example.ui.components.LocketMonogramTile
 import com.example.ui.components.LocketRatioBar
 import com.example.ui.components.LocketSectionHeader
@@ -387,7 +388,7 @@ private fun AccountsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.Bottom
                     ) {
-                        Text(
+                        LtrText(
                             PersianFormat.formatMaskedCardTail(acc.maskedTail),
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontFamily = VazirmatnFamily,
@@ -458,11 +459,14 @@ private fun SendersAndReviewTab(
                     Spacer(Modifier.height(6.dp))
                     s.lastBalanceRial?.let { Text("آخرین مانده: ${Money.formatTomanFromRial(it, hideAmounts)}", style = MaterialTheme.typography.bodySmall) }
                     s.lastAmountRial?.let { Text("آخرین تراکنش: ${Money.formatTomanFromRial(it, hideAmounts)} (${if (s.lastDirection == "IN") "واریز" else "برداشت"})", style = MaterialTheme.typography.bodySmall) }
-                    Text(
-                        "کارت/حساب: ${PersianFormat.formatMaskedCardTail(s.maskedTail)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrText(
+                            PersianFormat.formatMaskedCardTail(s.maskedTail),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { vm.approveSender(s) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }
@@ -915,7 +919,9 @@ private fun TransactionDetailDialog(
     var reason by remember { mutableStateOf(tx.reason) }
     var selectedCat by remember { mutableStateOf(tx.categoryId) }
     val bank = IranianBanks.byId(tx.bankId)
-    val matchingCats = categories.filter { !it.hidden && (it.kind == tx.direction || it.kind == "NEUTRAL") }
+    // C-03: tx.direction is IN/OUT/NEUTRAL while category.kind is
+    // INCOME/EXPENSE/NEUTRAL — map through CategoryKind, never compare raw.
+    val matchingCats = DefaultCategories.categoriesForDirection(categories, tx.direction)
     val suggestedName = categories.firstOrNull { it.id == tx.suggestedCategoryId }?.nameFa
 
     AlertDialog(
@@ -929,10 +935,13 @@ private fun TransactionDetailDialog(
             ) {
                 Text("مبلغ: ${Money.formatTomanFromRial(tx.amountRial, hideAmounts)}", fontWeight = FontWeight.Bold)
                 Text("زمان: ${JalaliCalendar.formatDateTime(tx.occurredAt)}", style = MaterialTheme.typography.bodySmall)
-                Text(
-                    "کارت/حساب: ${PersianFormat.formatMaskedCardTail(tx.maskedTail)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
-                )
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall)
+                    LtrText(
+                        PersianFormat.formatMaskedCardTail(tx.maskedTail),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
+                    )
+                }
                 if (suggestedName != null && tx.categoryId == null) {
                     FilledTonalButton(onClick = onAcceptSuggestion, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("تأیید پیشنهاد هوشمند: $suggestedName")

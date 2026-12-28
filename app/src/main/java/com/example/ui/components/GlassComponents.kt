@@ -3,6 +3,7 @@ package com.example.ui.components
 import android.app.Activity
 import android.os.Build
 import android.provider.Settings
+import android.view.Window
 import android.view.WindowManager
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -48,10 +49,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -995,24 +1003,107 @@ fun JalaliDatePickerDialog(
 }
 
 /**
+ * C-05: Latin strings (TOTP codes, passwords, tokens, recovery keys, invite
+ * codes, card tails, emails, usernames) must render strictly LTR even inside
+ * the app's forced-RTL layout — otherwise a TOTP code "123 456" is displayed
+ * as "456 123". Wraps the text in an LTR layout direction AND forces
+ * [TextDirection.Ltr] on the paragraph itself.
+ */
+@Composable
+fun LtrText(
+    text: String,
+    modifier: Modifier = Modifier,
+    style: TextStyle = LocalTextStyle.current,
+    color: Color = Color.Unspecified,
+    fontFamily: FontFamily? = null,
+    fontWeight: FontWeight? = null,
+    fontSize: TextUnit = TextUnit.Unspecified,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = TextOverflow.Clip,
+    textAlign: TextAlign? = null,
+    onTextLayout: ((TextLayoutResult) -> Unit)? = null
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Text(
+            text = text,
+            modifier = modifier,
+            style = style.copy(textDirection = TextDirection.Ltr),
+            color = color,
+            fontFamily = fontFamily,
+            fontWeight = fontWeight,
+            fontSize = fontSize,
+            letterSpacing = letterSpacing,
+            maxLines = maxLines,
+            overflow = overflow,
+            textAlign = textAlign,
+            onTextLayout = onTextLayout ?: {}
+        )
+    }
+}
+
+/**
+ * C-04: single ref-counted owner of FLAG_SECURE per window.
+ *
+ * Previously every [ScreenCaptureProtectionEffect] cleared the flag on
+ * dispose, so leaving Vault/Lock removed protection even while the global
+ * screen-protection setting (MainActivity) was still on. Now each effect
+ * acquires/releases a reference and the flag is cleared only when the last
+ * reference goes away.
+ */
+object SecureWindowFlagController {
+    private val refCounts = HashMap<Window, Int>()
+
+    @Synchronized
+    fun acquire(window: Window) {
+        val count = (refCounts[window] ?: 0) + 1
+        refCounts[window] = count
+        if (count == 1) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    @Synchronized
+    fun release(window: Window) {
+        val count = (refCounts[window] ?: 0) - 1
+        if (count <= 0) {
+            refCounts.remove(window)
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            refCounts[window] = count
+        }
+    }
+
+    @Synchronized
+    fun refCount(window: Window): Int = refCounts[window] ?: 0
+}
+
+/**
  * Enables Android FLAG_SECURE while sensitive screens (Lock, Vault, Recovery Key) are visible
- * to block screenshots and screen recording.
+ * to block screenshots and screen recording. Nested effects are ref-counted
+ * via [SecureWindowFlagController] (C-04), so disposing an inner effect never
+ * clears protection an outer effect still holds.
  *
  * Skips FLAG_SECURE only on debug emulator builds so streaming preview emulators do not render
  * a solid black screen. Real physical devices and all release builds always enforce FLAG_SECURE.
  */
 @Composable
-fun ScreenCaptureProtectionEffect(enabled: Boolean = true) {
+fun ScreenCaptureProtectionEffect(
+    enabled: Boolean = true,
+    bypassEmulatorPreviewGuard: Boolean = false
+) {
     val context = LocalContext.current
-    val shouldApply = remember(enabled) { enabled && !(BuildConfig.DEBUG && isLikelyEmulator()) }
-    DisposableEffect(shouldApply) {
+    val shouldApply = remember(enabled, bypassEmulatorPreviewGuard) {
+        enabled && (bypassEmulatorPreviewGuard || !(BuildConfig.DEBUG && isLikelyEmulator()))
+    }
+    DisposableEffect(shouldApply, context) {
         val window = (context as? Activity)?.window
         if (shouldApply && window != null) {
-            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            SecureWindowFlagController.acquire(window)
         }
         onDispose {
             if (shouldApply && window != null) {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                SecureWindowFlagController.release(window)
             }
         }
     }

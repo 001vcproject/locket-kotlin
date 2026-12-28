@@ -10,7 +10,6 @@ import com.example.core.backup.EncryptedBackupManager
 import com.example.core.config.SupabaseConfig
 import com.example.core.data.*
 import com.example.core.modules.ModuleAttentionItem
-import com.example.core.modules.ModuleSearchHit
 import com.example.core.notifications.LocketNotifications
 import com.example.core.util.*
 import com.example.modules.accounting.*
@@ -25,6 +24,19 @@ import org.json.JSONObject
 import javax.crypto.Cipher
 
 enum class AppGateState { SETUP_REQUIRED, LOCKED, UNLOCKED }
+
+/**
+ * C-01: the setup step that may actually be shown. Steps 2+ (recovery key,
+ * PIN, import — including the biometric offer shown on the PIN step) need
+ * the in-memory DEK; after process death it is gone, so an incomplete setup
+ * must restart from the account step (1) where sign-in regenerates the
+ * recovery key. Persisting step 2/3 alone was a dead-end: setupPin always
+ * failed and there was no back button.
+ */
+fun effectiveSetupStep(persistedStep: Int, setupCompleted: Boolean, hasDekInMemory: Boolean): Int {
+    val step = persistedStep.coerceIn(0, 4)
+    return if (!setupCompleted && !hasDekInMemory && step >= 2) 1 else step
+}
 
 data class SearchHit(
     val title: String,
@@ -171,6 +183,21 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     init {
+        // C-01: process death during setup leaves a persisted step >= 2 with
+        // no DEK in memory. Route back to the account step immediately so
+        // sign-in can regenerate the recovery key instead of dead-ending
+        // on the PIN step.
+        val initialSettings = settingsStore.settings.value
+        val routedStep = effectiveSetupStep(
+            initialSettings.setupStepIndex,
+            initialSettings.setupCompleted,
+            hasDekInMemory = false
+        )
+        if (!initialSettings.setupCompleted &&
+            routedStep != initialSettings.setupStepIndex.coerceIn(0, 4)
+        ) {
+            settingsStore.update { it.copy(setupStepIndex = routedStep) }
+        }
         container.bindKeyProviders(
             dekProvider = { _activeDek.value },
             deviceIdProvider = { settings.value.activeDeviceId ?: "local" }
@@ -382,12 +409,46 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                     _activeDek.value = session.dek
                     activeDbKey = recoveredDbKey
                     _profile.value = session.profile
-                    settingsStore.update {
-                        it.copy(
-                            activeAccountId = accId,
-                            activeDeviceId = session.deviceId,
-                            setupStepIndex = maxOf(it.setupStepIndex, if (_pendingRecoveryKey.value != null) 2 else 3)
-                        )
+                    if (!settings.value.setupCompleted) {
+                        // C-01: setup was interrupted (or restarted from the
+                        // account step) — the previously shown recovery key
+                        // may never have been saved, so regenerate it,
+                        // re-wrap the DEK under the new key, and show it
+                        // again at step 2 before PIN setup.
+                        when (val regen = container.authPort.regenerateRecoveryKey(accId, session.dek)) {
+                            is AppResult.Ok -> {
+                                _pendingRecoveryKey.value = regen.value
+                                pendingRecoveryForWrap = regen.value
+                                // If the DB key is already recoverable, sync
+                                // the PIN-lock recovery wrap right away;
+                                // otherwise setupPin stores it.
+                                recoveredDbKey?.let { dbKey ->
+                                    pinLock.storeRecoveryWrappedKeys(accId, regen.value, session.dek, dbKey)
+                                }
+                            }
+                            is AppResult.Err -> {
+                                session.dek.fill(0)
+                                _activeDek.value = null
+                                activeDbKey = null
+                                onResult(regen.error)
+                                return@launch
+                            }
+                        }
+                        settingsStore.update {
+                            it.copy(
+                                activeAccountId = accId,
+                                activeDeviceId = session.deviceId,
+                                setupStepIndex = 2
+                            )
+                        }
+                    } else {
+                        settingsStore.update {
+                            it.copy(
+                                activeAccountId = accId,
+                                activeDeviceId = session.deviceId,
+                                setupStepIndex = maxOf(it.setupStepIndex, if (_pendingRecoveryKey.value != null) 2 else 3)
+                            )
+                        }
                     }
                     refreshProfileAndAdminState()
                     onResult(null)
@@ -1368,37 +1429,6 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             val now = System.currentTimeMillis()
             reminders.value.count { !it.completed && it.nextTriggerAt <= now + 86_400_000L } + _linkSuggestions.value.size
         }
-        reg.registerSearchProvider("accounting") { query ->
-            val q = PersianFormat.searchKey(query)
-            if (q.isEmpty()) emptyList() else transactions.value.filter {
-                PersianFormat.searchKey("${it.merchantOrCounterparty} ${it.reason} ${IranianBanks.byId(it.bankId).nameFa}").contains(q)
-            }.take(8).map { tx ->
-                ModuleSearchHit(
-                    tx.merchantOrCounterparty.ifBlank { IranianBanks.byId(tx.bankId).nameFa },
-                    Money.formatTomanFromRial(tx.amountRial, settings.value.hideAmounts),
-                    "حسابداری",
-                    "accounting"
-                )
-            }
-        }
-        reg.registerSearchProvider("notebook") { query ->
-            val q = PersianFormat.searchKey(query)
-            if (q.isEmpty()) emptyList() else {
-                val noteHits = notes.value.filter { !it.trashed && PersianFormat.searchKey(it.title).contains(q) }.take(8).map { n ->
-                    ModuleSearchHit(n.title, if (n.noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", "دفترچه", "notebook")
-                }
-                val remHits = reminders.value.filter { PersianFormat.searchKey("${it.title} ${it.notes}").contains(q) }.take(8).map { r ->
-                    ModuleSearchHit(r.title, ReminderKind.fromId(r.reminderType).labelFa, "یادآور", "notebook")
-                }
-                noteHits + remHits
-            }
-        }
-        reg.registerSearchProvider("vault") { query ->
-            val q = PersianFormat.searchKey(query)
-            if (q.isEmpty()) emptyList() else searchVaultSafe(vaultItems.value.filter { !it.trashed }, query).take(8).map { v ->
-                ModuleSearchHit(v.title, v.usernameOrLabel.ifBlank { v.websiteOrApp }, "گاوصندوق", "vault")
-            }
-        }
         reg.registerAttentionProvider("accounting") {
             val list = mutableListOf<ModuleAttentionItem>()
             val pendingSenders = senders.value.count { it.status == "PENDING" }
@@ -1435,11 +1465,28 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             AttentionItem(it.id, it.title, it.subtitle, it.targetRoute, it.isUrgent)
         }
 
-    /** Global search dynamically aggregating every registered module (NEVER vault secrets!). */
-    fun globalSearch(query: String): List<SearchHit> =
-        container.moduleRegistry.searchAll(query).map {
-            SearchHit(it.title, it.subtitle, it.moduleLabel, it.targetRoute)
+    /**
+     * C-06: global search queries the DAOs directly (one-shot suspend reads),
+     * so notes/reminders/vault items are found from Home even if those tabs
+     * were never visited. The old implementation read WhileSubscribed
+     * StateFlow values, which are empty until their screen collects them.
+     * Vault secrets are never searched.
+     */
+    suspend fun globalSearch(query: String): List<SearchHit> {
+        if (query.isBlank()) return emptyList()
+        val db = container.database ?: return emptyList()
+        val accId = settings.value.activeAccountId ?: return emptyList()
+        return kotlinx.coroutines.withContext(Dispatchers.IO) {
+            GlobalSearch.search(
+                query = query,
+                transactions = db.accountingDao().getTransactionsOnce(accId),
+                notes = db.notebookDao().getNotesOnce(accId),
+                reminders = db.notebookDao().getRemindersOnce(accId),
+                vaultItems = db.vaultDao().getVaultItemsOnce(accId),
+                hideAmounts = settings.value.hideAmounts
+            )
         }
+    }
 
     private suspend fun refreshProfileAndAdminState() {
         val accId = settings.value.activeAccountId ?: return

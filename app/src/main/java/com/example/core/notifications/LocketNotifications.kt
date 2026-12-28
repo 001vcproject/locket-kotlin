@@ -15,7 +15,12 @@ import com.example.core.data.AppSettingsStore
 import com.example.core.data.LocketDatabase
 import com.example.core.data.ReminderEntity
 import com.example.core.util.JalaliCalendar
+import com.example.core.util.JalaliDate
+import com.example.modules.notebook.RecurrenceSpec
 import com.example.modules.notebook.ReminderKind
+import com.example.modules.notebook.ReminderOccurrence
+import com.example.modules.notebook.ReminderRecurrence
+import com.example.modules.notebook.recurrenceSpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -40,6 +45,8 @@ object LocketNotifications {
     const val EXTRA_TX_ID = "locket_tx_id"
     const val EXTRA_REMINDER_ID = "locket_reminder_id"
     const val EXTRA_SNOOZE_MINUTES = "locket_snooze_min"
+    const val EXTRA_OCCURRENCE_TRIGGER = "locket_occurrence_trigger"
+    const val EXTRA_IS_SNOOZE = "locket_is_snooze"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -209,7 +216,7 @@ object LocketNotifications {
         val isSilentByQuiet = quietHoursEnabled && inQuiet && !kind.exemptFromQuietHours
         val channelId = if (kind.exemptFromQuietHours) CHANNEL_MEDICATION else CHANNEL_REMINDERS
 
-        val relDay = JalaliCalendar.relativeDayLabel(reminder.nextTriggerAt)
+        val relDay = JalaliCalendar.relativeDayLabel(ReminderRecurrence.occurrenceTriggerAt(reminder))
         val body = buildString {
             append("${kind.labelFa} • $relDay")
             if (reminder.birthYearJalali != null && kind == ReminderKind.BIRTHDAY) {
@@ -235,6 +242,7 @@ object LocketNotifications {
             Intent(context, LocketNotificationActionReceiver::class.java).apply {
                 putExtra(EXTRA_REMINDER_ID, reminder.id)
                 putExtra(EXTRA_SNOOZE_MINUTES, 60)
+                putExtra(EXTRA_OCCURRENCE_TRIGGER, ReminderRecurrence.occurrenceTriggerAt(reminder))
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -244,6 +252,7 @@ object LocketNotifications {
             Intent(context, LocketNotificationActionReceiver::class.java).apply {
                 putExtra(EXTRA_REMINDER_ID, reminder.id)
                 putExtra(EXTRA_SNOOZE_MINUTES, 180)
+                putExtra(EXTRA_OCCURRENCE_TRIGGER, ReminderRecurrence.occurrenceTriggerAt(reminder))
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
@@ -269,16 +278,131 @@ object LocketNotifications {
 
     private const val PREFS_ALARM_INDEX = "locket_alarm_index_v1"
 
-    /** Minimal locked-readable alarm record (strictly NO title, notes, or amount). */
+    /**
+     * Minimal locked-readable alarm record (strictly NO title, notes, or amount).
+     *
+     * C-02: besides the armed main-alarm trigger it carries the non-sensitive
+     * recurrence parameters and the current/next occurrence, so the receiver
+     * can schedule the next occurrence while the encrypted DB is locked.
+     * Snooze is stored separately from the recurrence schedule (H-03).
+     * [triggerAtMillis] is the armed main alarm (0 = none armed, e.g. a due
+     * one-off reminder); [occurrenceTriggerAtMillis] is the current
+     * occurrence, which stays due until "done" or the next cycle fires.
+     */
     data class AlarmIndexEntry(
         val id: String,
         val triggerAtMillis: Long,
-        val exemptFromQuietHours: Boolean
-    )
+        val exemptFromQuietHours: Boolean,
+        val recurrence: String = "ONCE",
+        val customIntervalDays: Int = 0,
+        val anchorDay: Int = 1,
+        val hourOfDay: Int = 9,
+        val minuteOfHour: Int = 0,
+        val advanceNoticeMinutes: Int = 0,
+        val targetJalaliYear: Int = 0,
+        val targetJalaliMonth: Int = 0,
+        val targetJalaliDay: Int = 0,
+        val occurrenceTriggerAtMillis: Long = triggerAtMillis,
+        val nextTargetJalaliYear: Int = 0,
+        val nextTargetJalaliMonth: Int = 0,
+        val nextTargetJalaliDay: Int = 0,
+        val nextOccurrenceTriggerAtMillis: Long = 0L,
+        val lastFiredOccurrenceTriggerAtMillis: Long = 0L,
+        val snoozeTriggerAtMillis: Long = 0L,
+        val snoozeOccurrenceTriggerAtMillis: Long = 0L
+    ) {
+        fun spec(): RecurrenceSpec = RecurrenceSpec(
+            recurrence = recurrence,
+            customIntervalDays = customIntervalDays,
+            anchorDay = anchorDay,
+            hourOfDay = hourOfDay,
+            minuteOfHour = minuteOfHour,
+            advanceNoticeMinutes = advanceNoticeMinutes
+        )
 
-    private fun saveAlarmIndexEntry(context: Context, entry: AlarmIndexEntry) {
+        /** Current occurrence, or null for legacy (pre-C-02) entries without a target date. */
+        fun currentOccurrence(): ReminderOccurrence? =
+            if (targetJalaliYear > 0 && targetJalaliMonth in 1..12 && targetJalaliDay in 1..31) {
+                ReminderOccurrence(
+                    JalaliDate(targetJalaliYear, targetJalaliMonth, targetJalaliDay),
+                    occurrenceTriggerAtMillis
+                )
+            } else {
+                null
+            }
+
+        fun nextOccurrence(): ReminderOccurrence? {
+            val current = currentOccurrence() ?: return null
+            if (nextOccurrenceTriggerAtMillis > 0L && nextTargetJalaliYear > 0) {
+                return ReminderOccurrence(
+                    JalaliDate(nextTargetJalaliYear, nextTargetJalaliMonth, nextTargetJalaliDay),
+                    nextOccurrenceTriggerAtMillis
+                )
+            }
+            return spec().nextOccurrence(current)
+        }
+    }
+
+    /** Serializes an index entry (v2 pipe format; legacy v1 was "trigger|exempt"). */
+    fun serializeAlarmIndexEntry(entry: AlarmIndexEntry): String = listOf(
+        "v2",
+        entry.triggerAtMillis.toString(),
+        if (entry.exemptFromQuietHours) "1" else "0",
+        entry.recurrence,
+        entry.customIntervalDays.toString(),
+        entry.anchorDay.toString(),
+        entry.hourOfDay.toString(),
+        entry.minuteOfHour.toString(),
+        entry.advanceNoticeMinutes.toString(),
+        entry.targetJalaliYear.toString(),
+        entry.targetJalaliMonth.toString(),
+        entry.targetJalaliDay.toString(),
+        entry.occurrenceTriggerAtMillis.toString(),
+        entry.nextTargetJalaliYear.toString(),
+        entry.nextTargetJalaliMonth.toString(),
+        entry.nextTargetJalaliDay.toString(),
+        entry.nextOccurrenceTriggerAtMillis.toString(),
+        entry.lastFiredOccurrenceTriggerAtMillis.toString(),
+        entry.snoozeTriggerAtMillis.toString(),
+        entry.snoozeOccurrenceTriggerAtMillis.toString()
+    ).joinToString("|")
+
+    fun parseAlarmIndexEntry(id: String, raw: String): AlarmIndexEntry? {
+        val parts = raw.split("|")
+        if (parts.firstOrNull() != "v2") {
+            // Legacy v1: "trigger|exempt" — recurrence unknown until unlock reconcile.
+            val ts = parts.getOrNull(0)?.toLongOrNull() ?: return null
+            return AlarmIndexEntry(id, ts, parts.getOrNull(1) == "1")
+        }
+        fun longAt(i: Int): Long = parts.getOrNull(i)?.toLongOrNull() ?: 0L
+        fun intAt(i: Int): Int = parts.getOrNull(i)?.toIntOrNull() ?: 0
+        return AlarmIndexEntry(
+            id = id,
+            triggerAtMillis = longAt(1),
+            exemptFromQuietHours = parts.getOrNull(2) == "1",
+            recurrence = parts.getOrNull(3)?.takeIf { it.isNotBlank() } ?: "ONCE",
+            customIntervalDays = intAt(4),
+            anchorDay = intAt(5),
+            hourOfDay = intAt(6),
+            minuteOfHour = intAt(7),
+            advanceNoticeMinutes = intAt(8),
+            targetJalaliYear = intAt(9),
+            targetJalaliMonth = intAt(10),
+            targetJalaliDay = intAt(11),
+            occurrenceTriggerAtMillis = longAt(12),
+            nextTargetJalaliYear = intAt(13),
+            nextTargetJalaliMonth = intAt(14),
+            nextTargetJalaliDay = intAt(15),
+            nextOccurrenceTriggerAtMillis = longAt(16),
+            lastFiredOccurrenceTriggerAtMillis = longAt(17),
+            snoozeTriggerAtMillis = longAt(18),
+            snoozeOccurrenceTriggerAtMillis = longAt(19)
+        )
+    }
+
+    fun saveAlarmIndexEntry(context: Context, entry: AlarmIndexEntry) {
         val prefs = context.getSharedPreferences(PREFS_ALARM_INDEX, Context.MODE_PRIVATE)
-        prefs.edit().putString(entry.id, "${entry.triggerAtMillis}|${if (entry.exemptFromQuietHours) 1 else 0}").apply()
+        prefs.edit().putString(entry.id, serializeAlarmIndexEntry(entry)).apply()
     }
 
     private fun removeAlarmIndexEntry(context: Context, reminderId: String) {
@@ -290,25 +414,265 @@ object LocketNotifications {
         val prefs = context.getSharedPreferences(PREFS_ALARM_INDEX, Context.MODE_PRIVATE)
         return prefs.all.mapNotNull { (id, value) ->
             val str = value as? String ?: return@mapNotNull null
-            val parts = str.split("|")
-            val ts = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
-            val exempt = parts.getOrNull(1) == "1"
-            AlarmIndexEntry(id, ts, exempt)
+            parseAlarmIndexEntry(id, str)
         }
     }
 
-    fun cancelReminderAlarm(context: Context, reminderId: String) {
-        val am = context.getSystemService(AlarmManager::class.java)
-        val pi = PendingIntent.getBroadcast(
-            context,
-            reminderId.hashCode(),
-            Intent(context, LocketReminderReceiver::class.java).apply {
-                putExtra(EXTRA_REMINDER_ID, reminderId)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    fun readAlarmIndexEntry(context: Context, reminderId: String): AlarmIndexEntry? =
+        readAlarmIndex(context).firstOrNull { it.id == reminderId }
+
+    /**
+     * Builds the index entry for [reminder], preserving a still-pending
+     * snooze / last-fired marker from [existing], and never regressing
+     * behind an index that advanced while locked (DB row not yet reconciled).
+     */
+    fun entryForReminder(
+        reminder: ReminderEntity,
+        nowMillis: Long,
+        existing: AlarmIndexEntry? = null
+    ): AlarmIndexEntry {
+        val exempt = ReminderKind.fromId(reminder.reminderType).exemptFromQuietHours
+        val current = ReminderRecurrence.currentOccurrence(reminder)
+        if (existing != null &&
+            existing.occurrenceTriggerAtMillis > current.triggerAtMillis &&
+            existing.recurrence == reminder.recurrence &&
+            existing.currentOccurrence() != null
+        ) {
+            val snoozeUntil = reminder.snoozedUntil?.takeIf { it > nowMillis }
+            return existing.copy(
+                exemptFromQuietHours = exempt,
+                snoozeTriggerAtMillis = snoozeUntil ?: existing.snoozeTriggerAtMillis,
+                snoozeOccurrenceTriggerAtMillis = if (snoozeUntil != null) {
+                    existing.occurrenceTriggerAtMillis
+                } else {
+                    existing.snoozeOccurrenceTriggerAtMillis
+                }
+            )
+        }
+        val spec = reminder.recurrenceSpec()
+        val next = spec.nextOccurrence(current)
+        val mainAlarm = ReminderRecurrence.mainAlarmOccurrence(spec, current, nowMillis)
+        val ownSnooze = reminder.snoozedUntil?.takeIf { it > nowMillis }
+        val preservedSnooze = existing?.takeIf {
+            it.snoozeTriggerAtMillis > nowMillis &&
+                it.snoozeOccurrenceTriggerAtMillis == current.triggerAtMillis
+        }
+        return AlarmIndexEntry(
+            id = reminder.id,
+            triggerAtMillis = mainAlarm?.triggerAtMillis ?: 0L,
+            exemptFromQuietHours = exempt,
+            recurrence = spec.recurrence,
+            customIntervalDays = spec.customIntervalDays,
+            anchorDay = spec.anchorDay,
+            hourOfDay = spec.hourOfDay,
+            minuteOfHour = spec.minuteOfHour,
+            advanceNoticeMinutes = spec.advanceNoticeMinutes,
+            targetJalaliYear = current.date.year,
+            targetJalaliMonth = current.date.month,
+            targetJalaliDay = current.date.day,
+            occurrenceTriggerAtMillis = current.triggerAtMillis,
+            nextTargetJalaliYear = next?.date?.year ?: 0,
+            nextTargetJalaliMonth = next?.date?.month ?: 0,
+            nextTargetJalaliDay = next?.date?.day ?: 0,
+            nextOccurrenceTriggerAtMillis = next?.triggerAtMillis ?: 0L,
+            lastFiredOccurrenceTriggerAtMillis =
+                existing?.lastFiredOccurrenceTriggerAtMillis ?: 0L,
+            snoozeTriggerAtMillis = ownSnooze ?: preservedSnooze?.snoozeTriggerAtMillis ?: 0L,
+            snoozeOccurrenceTriggerAtMillis = when {
+                ownSnooze != null -> current.triggerAtMillis
+                preservedSnooze != null -> preservedSnooze.snoozeOccurrenceTriggerAtMillis
+                else -> 0L
+            }
         )
-        am?.cancel(pi)
+    }
+
+    private fun occurrenceForTrigger(
+        spec: RecurrenceSpec,
+        from: ReminderOccurrence,
+        triggerAtMillis: Long
+    ): ReminderOccurrence? {
+        var occ = from
+        var guard = 0
+        while (occ.triggerAtMillis < triggerAtMillis && guard++ < 10_000) {
+            occ = spec.nextOccurrence(occ) ?: return null
+        }
+        return occ.takeIf { it.triggerAtMillis == triggerAtMillis }
+    }
+
+    /**
+     * Pure fire transition (C-02/H-03): given an index entry and the
+     * occurrence that fired, returns the updated entry and whether to post
+     * an alert. Firing never advances the current occurrence by itself —
+     * it arms the next occurrence; the target only moves when a later
+     * cycle fires (or the user taps done). Snooze fires never advance.
+     */
+    fun transitionOnFire(
+        entry: AlarmIndexEntry,
+        firedOccurrenceTriggerAtMillis: Long,
+        isSnooze: Boolean,
+        nowMillis: Long
+    ): Pair<AlarmIndexEntry, Boolean> {
+        if (isSnooze) {
+            val cleared = if (firedOccurrenceTriggerAtMillis == 0L ||
+                entry.snoozeOccurrenceTriggerAtMillis == firedOccurrenceTriggerAtMillis
+            ) {
+                entry.copy(snoozeTriggerAtMillis = 0L, snoozeOccurrenceTriggerAtMillis = 0L)
+            } else {
+                entry
+            }
+            return cleared to true
+        }
+        val fired = if (firedOccurrenceTriggerAtMillis > 0L) {
+            firedOccurrenceTriggerAtMillis
+        } else {
+            entry.triggerAtMillis
+        }
+        val current = entry.currentOccurrence()
+            // Legacy entry: recurrence unknown until unlock reconcile, so
+            // disarm after this fire instead of refiring a past trigger.
+            ?: return entry.copy(
+                triggerAtMillis = 0L,
+                lastFiredOccurrenceTriggerAtMillis = fired
+            ) to (entry.lastFiredOccurrenceTriggerAtMillis != fired)
+        if (fired < current.triggerAtMillis) return entry to false // stale alarm
+        val spec = entry.spec()
+        val newCurrent = if (fired == current.triggerAtMillis) {
+            current
+        } else {
+            occurrenceForTrigger(spec, current, fired) ?: return entry to false
+        }
+        val snoozeSuppresses = entry.snoozeTriggerAtMillis > nowMillis &&
+            entry.snoozeOccurrenceTriggerAtMillis == fired
+        val notify = entry.lastFiredOccurrenceTriggerAtMillis != fired && !snoozeSuppresses
+        val next = spec.nextOccurrence(newCurrent)
+        val updated = entry.copy(
+            triggerAtMillis = next?.triggerAtMillis ?: 0L,
+            targetJalaliYear = newCurrent.date.year,
+            targetJalaliMonth = newCurrent.date.month,
+            targetJalaliDay = newCurrent.date.day,
+            occurrenceTriggerAtMillis = newCurrent.triggerAtMillis,
+            nextTargetJalaliYear = next?.date?.year ?: 0,
+            nextTargetJalaliMonth = next?.date?.month ?: 0,
+            nextTargetJalaliDay = next?.date?.day ?: 0,
+            nextOccurrenceTriggerAtMillis = next?.triggerAtMillis ?: 0L,
+            lastFiredOccurrenceTriggerAtMillis = fired,
+            snoozeTriggerAtMillis = if (entry.snoozeOccurrenceTriggerAtMillis < fired) {
+                0L
+            } else {
+                entry.snoozeTriggerAtMillis
+            },
+            snoozeOccurrenceTriggerAtMillis = if (entry.snoozeOccurrenceTriggerAtMillis < fired) {
+                0L
+            } else {
+                entry.snoozeOccurrenceTriggerAtMillis
+            }
+        )
+        return updated to notify
+    }
+
+    /**
+     * Catch-up for elapsed cycles (device off / locked): current occurrence
+     * becomes the latest due one and the next future occurrence is armed.
+     * Expired snoozes are dropped (boot notifies recent ones before this).
+     */
+    fun catchUpEntry(entry: AlarmIndexEntry, nowMillis: Long): AlarmIndexEntry {
+        val current = entry.currentOccurrence()
+            // Legacy entry with a past trigger: disarm (boot alerts once
+            // for recent ones; unlock reconcile rebuilds recurrence).
+            ?: return if (entry.triggerAtMillis in 1..nowMillis) {
+                entry.copy(triggerAtMillis = 0L)
+            } else {
+                entry
+            }
+        val spec = entry.spec()
+        val latestDue = ReminderRecurrence.latestDueOccurrence(spec, current, nowMillis)
+        val next = spec.nextOccurrence(latestDue)
+        val mainAlarm = ReminderRecurrence.mainAlarmOccurrence(spec, latestDue, nowMillis)
+        val snoozeAlive = entry.snoozeTriggerAtMillis > nowMillis &&
+            entry.snoozeOccurrenceTriggerAtMillis == latestDue.triggerAtMillis
+        return entry.copy(
+            triggerAtMillis = mainAlarm?.triggerAtMillis ?: 0L,
+            targetJalaliYear = latestDue.date.year,
+            targetJalaliMonth = latestDue.date.month,
+            targetJalaliDay = latestDue.date.day,
+            occurrenceTriggerAtMillis = latestDue.triggerAtMillis,
+            nextTargetJalaliYear = next?.date?.year ?: 0,
+            nextTargetJalaliMonth = next?.date?.month ?: 0,
+            nextTargetJalaliDay = next?.date?.day ?: 0,
+            nextOccurrenceTriggerAtMillis = next?.triggerAtMillis ?: 0L,
+            snoozeTriggerAtMillis = if (snoozeAlive) entry.snoozeTriggerAtMillis else 0L,
+            snoozeOccurrenceTriggerAtMillis = if (snoozeAlive) {
+                entry.snoozeOccurrenceTriggerAtMillis
+            } else {
+                0L
+            }
+        )
+    }
+
+    private fun mainAlarmPendingIntent(
+        context: Context,
+        reminderId: String,
+        occurrenceTriggerAtMillis: Long
+    ): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        reminderId.hashCode(),
+        Intent(context, LocketReminderReceiver::class.java).apply {
+            putExtra(EXTRA_REMINDER_ID, reminderId)
+            putExtra(EXTRA_OCCURRENCE_TRIGGER, occurrenceTriggerAtMillis)
+            putExtra(EXTRA_IS_SNOOZE, false)
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun snoozeAlarmPendingIntent(
+        context: Context,
+        reminderId: String,
+        occurrenceTriggerAtMillis: Long
+    ): PendingIntent = PendingIntent.getBroadcast(
+        context,
+        (reminderId + "_snooze_alarm").hashCode(),
+        Intent(context, LocketReminderReceiver::class.java).apply {
+            putExtra(EXTRA_REMINDER_ID, reminderId)
+            putExtra(EXTRA_OCCURRENCE_TRIGGER, occurrenceTriggerAtMillis)
+            putExtra(EXTRA_IS_SNOOZE, true)
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+
+    private fun cancelMainAlarm(context: Context, reminderId: String) {
+        context.getSystemService(AlarmManager::class.java)
+            ?.cancel(mainAlarmPendingIntent(context, reminderId, 0L))
+    }
+
+    private fun cancelSnoozeAlarm(context: Context, reminderId: String) {
+        context.getSystemService(AlarmManager::class.java)
+            ?.cancel(snoozeAlarmPendingIntent(context, reminderId, 0L))
+    }
+
+    fun cancelReminderAlarm(context: Context, reminderId: String) {
+        cancelMainAlarm(context, reminderId)
+        cancelSnoozeAlarm(context, reminderId)
         removeAlarmIndexEntry(context, reminderId)
+    }
+
+    /** Arms main + snooze alarms exactly as described by [entry]. */
+    fun scheduleFromEntry(context: Context, entry: AlarmIndexEntry, nowMillis: Long) {
+        if (entry.triggerAtMillis > 0L) {
+            scheduleAlarmRaw(context, entry.id, entry.triggerAtMillis, entry.triggerAtMillis, false)
+        } else {
+            cancelMainAlarm(context, entry.id)
+        }
+        if (entry.snoozeTriggerAtMillis > nowMillis) {
+            scheduleAlarmRaw(
+                context,
+                entry.id,
+                entry.snoozeTriggerAtMillis,
+                entry.snoozeOccurrenceTriggerAtMillis,
+                true
+            )
+        } else {
+            cancelSnoozeAlarm(context, entry.id)
+        }
     }
 
     fun scheduleReminderAlarm(context: Context, reminder: ReminderEntity) {
@@ -316,22 +680,25 @@ object LocketNotifications {
             cancelReminderAlarm(context, reminder.id)
             return
         }
-        val exempt = ReminderKind.fromId(reminder.reminderType).exemptFromQuietHours
-        val trigger = reminder.nextTriggerAt.coerceAtLeast(System.currentTimeMillis() + 5_000L)
-        saveAlarmIndexEntry(context, AlarmIndexEntry(reminder.id, reminder.nextTriggerAt, exempt))
-        scheduleAlarmRaw(context, reminder.id, trigger)
+        val now = System.currentTimeMillis()
+        val entry = entryForReminder(reminder, now, readAlarmIndexEntry(context, reminder.id))
+        saveAlarmIndexEntry(context, entry)
+        scheduleFromEntry(context, entry, now)
     }
 
-    fun scheduleAlarmRaw(context: Context, reminderId: String, triggerAtMillis: Long) {
+    fun scheduleAlarmRaw(
+        context: Context,
+        reminderId: String,
+        triggerAtMillis: Long,
+        occurrenceTriggerAtMillis: Long = triggerAtMillis,
+        isSnooze: Boolean = false
+    ) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = PendingIntent.getBroadcast(
-            context,
-            reminderId.hashCode(),
-            Intent(context, LocketReminderReceiver::class.java).apply {
-                putExtra(EXTRA_REMINDER_ID, reminderId)
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pi = if (isSnooze) {
+            snoozeAlarmPendingIntent(context, reminderId, occurrenceTriggerAtMillis)
+        } else {
+            mainAlarmPendingIntent(context, reminderId, occurrenceTriggerAtMillis)
+        }
         val trigger = triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 5_000L)
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
         runCatching {
@@ -343,22 +710,125 @@ object LocketNotifications {
         }
     }
 
-    /** Reconciles the locked-readable alarm index and AlarmManager schedule from the unlocked DB. */
+    /**
+     * Locked-state fire handling (C-02): advance the index schedule and arm
+     * the next occurrence without touching the encrypted DB. Returns
+     * whether a neutral alert should be posted.
+     */
+    fun applyLockedFire(
+        context: Context,
+        reminderId: String,
+        firedOccurrenceTriggerAtMillis: Long,
+        isSnooze: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Boolean {
+        val entry = readAlarmIndexEntry(context, reminderId) ?: return !isSnooze
+        val (updated, notify) = transitionOnFire(
+            entry, firedOccurrenceTriggerAtMillis, isSnooze, nowMillis
+        )
+        saveAlarmIndexEntry(context, updated)
+        scheduleFromEntry(context, updated, nowMillis)
+        return notify
+    }
+
+    /** Records a snooze in the index only (DB locked); main schedule untouched. */
+    fun applyLockedSnooze(
+        context: Context,
+        reminderId: String,
+        occurrenceTriggerAtMillis: Long,
+        snoozeMinutes: Int,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val entry = readAlarmIndexEntry(context, reminderId) ?: return
+        val updated = entry.copy(
+            snoozeTriggerAtMillis = nowMillis + snoozeMinutes * 60_000L,
+            snoozeOccurrenceTriggerAtMillis = if (occurrenceTriggerAtMillis > 0L) {
+                occurrenceTriggerAtMillis
+            } else {
+                entry.occurrenceTriggerAtMillis
+            }
+        )
+        saveAlarmIndexEntry(context, updated)
+        scheduleFromEntry(context, updated, nowMillis)
+    }
+
+    /**
+     * Reconciles DB rows, the locked-readable index and AlarmManager on
+     * unlock (C-02): syncs occurrences that advanced while locked, catches
+     * up overdue recurring reminders to the latest due occurrence, arms the
+     * next future alarm, and alerts once for a recently-due occurrence that
+     * never fired. One-off overdue reminders stay due (no alarm) until done.
+     */
     suspend fun reconcileAllAlarmsFromDb(context: Context, db: LocketDatabase) {
         val pending = db.notebookDao().getAllPendingRemindersAcrossAccounts()
         val activeIds = pending.map { it.id }.toSet()
-        // Remove stale entries no longer in DB
         readAlarmIndex(context).filter { it.id !in activeIds }.forEach {
             cancelReminderAlarm(context, it.id)
         }
         val now = System.currentTimeMillis()
+        val settings = AppSettingsStore(context).settings.value
         for (r in pending) {
-            if (r.nextTriggerAt > now) {
-                scheduleReminderAlarm(context, r)
-            } else {
+            val existing = readAlarmIndexEntry(context, r.id)
+            var effective = r
+            // Occurrences advanced while locked live only in the index: sync DB.
+            val indexOccurrence = existing?.currentOccurrence()
+            if (existing != null && indexOccurrence != null &&
+                indexOccurrence.triggerAtMillis >
+                ReminderRecurrence.occurrenceTriggerAt(effective) &&
+                existing.recurrence == effective.recurrence
+            ) {
+                effective = ReminderRecurrence.advancedTo(effective, indexOccurrence, now)
+                if (existing.snoozeTriggerAtMillis > now &&
+                    existing.snoozeOccurrenceTriggerAtMillis == indexOccurrence.triggerAtMillis
+                ) {
+                    effective = effective.copy(snoozedUntil = existing.snoozeTriggerAtMillis)
+                }
+            }
+            // Catch up cycles that elapsed with no fire (device off).
+            val spec = effective.recurrenceSpec()
+            val latestDue = ReminderRecurrence.latestDueOccurrence(
+                spec, ReminderRecurrence.currentOccurrence(effective), now
+            )
+            if (latestDue.triggerAtMillis !=
+                ReminderRecurrence.occurrenceTriggerAt(effective)
+            ) {
+                val keepSnooze = effective.snoozedUntil?.takeIf {
+                    it > now &&
+                        ReminderRecurrence.occurrenceTriggerAt(effective) ==
+                        latestDue.triggerAtMillis
+                }
+                effective = ReminderRecurrence.advancedTo(effective, latestDue, now)
+                    .copy(snoozedUntil = keepSnooze)
+            }
+            if (effective.snoozedUntil != null && effective.snoozedUntil <= now) {
+                effective = effective.copy(
+                    snoozedUntil = null,
+                    nextTriggerAt = ReminderRecurrence.occurrenceTriggerAt(effective)
+                )
+            }
+            if (effective != r) {
+                db.notebookDao().upsertReminder(effective)
+            }
+            scheduleReminderAlarm(context, effective)
+            // Alert once for a recently due occurrence that never fired.
+            val occurrenceTrigger = ReminderRecurrence.occurrenceTriggerAt(effective)
+            val entryAfter = readAlarmIndexEntry(context, effective.id)
+            val snoozed = effective.snoozedUntil?.let { it > now } == true ||
+                (entryAfter?.snoozeTriggerAtMillis ?: 0L) > now
+            if (occurrenceTrigger in (now - 24 * 60 * 60 * 1000L)..now &&
+                entryAfter != null &&
+                entryAfter.lastFiredOccurrenceTriggerAtMillis != occurrenceTrigger &&
+                !snoozed
+            ) {
+                showReminderNotification(
+                    context, effective,
+                    settings.quietHoursEnabled,
+                    settings.quietHoursStartHour,
+                    settings.quietHoursEndHour
+                )
                 saveAlarmIndexEntry(
                     context,
-                    AlarmIndexEntry(r.id, r.nextTriggerAt, ReminderKind.fromId(r.reminderType).exemptFromQuietHours)
+                    entryAfter.copy(lastFiredOccurrenceTriggerAtMillis = occurrenceTrigger)
                 )
             }
         }
@@ -385,30 +855,35 @@ class LocketBootReceiver : BroadcastReceiver() {
         val twentyFourHoursAgo = now - 24 * 60 * 60 * 1000L
         val db = LocketDatabase.getOpenInstanceOrNull()
         if (db == null) {
-            // T07: Even when locked, reschedule alarms & deliver overdue (<24h) neutral alerts from the minimal index
-            val entries = LocketNotifications.readAlarmIndex(context)
-            for (entry in entries) {
-                if (entry.triggerAtMillis in twentyFourHoursAgo..now) {
-                    LocketNotifications.showLockedReminderNotification(context, entry.id)
-                } else if (entry.triggerAtMillis > now) {
-                    LocketNotifications.scheduleAlarmRaw(context, entry.id, entry.triggerAtMillis)
+            // Locked: catch up elapsed cycles from the index alone, alert
+            // once (neutral) for a recently due occurrence/snooze, and arm
+            // the next future occurrence so recurrence survives reboot.
+            for (entry in LocketNotifications.readAlarmIndex(context)) {
+                val caughtUp = LocketNotifications.catchUpEntry(entry, now)
+                val occurrence = caughtUp.occurrenceTriggerAtMillis
+                val dueRecently = occurrence in twentyFourHoursAgo..now &&
+                    caughtUp.lastFiredOccurrenceTriggerAtMillis != occurrence &&
+                    caughtUp.snoozeTriggerAtMillis <= now
+                val snoozeDueRecently = entry.snoozeTriggerAtMillis in twentyFourHoursAgo..now
+                val toSave = if (dueRecently) {
+                    caughtUp.copy(lastFiredOccurrenceTriggerAtMillis = occurrence)
+                } else {
+                    caughtUp
                 }
+                if (dueRecently || snoozeDueRecently) {
+                    LocketNotifications.showLockedReminderNotification(context, entry.id)
+                }
+                // Persist + arm via a fire-free path: save through schedule
+                // of the caught-up entry.
+                LocketNotifications.saveAlarmIndexEntry(context, toSave)
+                LocketNotifications.scheduleFromEntry(context, toSave, now)
             }
             return
         }
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val reminders = db.notebookDao().getAllPendingRemindersAcrossAccounts()
-                for (r in reminders) {
-                    if (r.nextTriggerAt in twentyFourHoursAgo..now) {
-                        LocketNotifications.showReminderNotification(
-                            context, r, settings.quietHoursEnabled, settings.quietHoursStartHour, settings.quietHoursEndHour
-                        )
-                    } else if (r.nextTriggerAt > now) {
-                        LocketNotifications.scheduleReminderAlarm(context, r)
-                    }
-                }
+                LocketNotifications.reconcileAllAlarmsFromDb(context, db)
             } finally {
                 pendingResult.finish()
             }
@@ -419,40 +894,100 @@ class LocketBootReceiver : BroadcastReceiver() {
 class LocketReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(LocketNotifications.EXTRA_REMINDER_ID) ?: return
+        val firedOccurrence = intent.getLongExtra(
+            LocketNotifications.EXTRA_OCCURRENCE_TRIGGER, 0L
+        )
+        val isSnooze = intent.getBooleanExtra(LocketNotifications.EXTRA_IS_SNOOZE, false)
         val db = LocketDatabase.getOpenInstanceOrNull()
         if (db == null) {
-            // Post neutral alert without opening encrypted DB in locked state
-            LocketNotifications.showLockedReminderNotification(context, id)
+            // C-02: locked — neutral alert, and the index arms the next
+            // occurrence so daily/monthly recurrence does not stop here.
+            val notify = LocketNotifications.applyLockedFire(
+                context, id, firedOccurrence, isSnooze
+            )
+            if (notify) {
+                LocketNotifications.showLockedReminderNotification(context, id)
+            }
             return
         }
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val settings = AppSettingsStore(context).settings.value
-                val reminder = db.notebookDao().findReminderById(id)
-                if (reminder != null && !reminder.completed && !reminder.deleted) {
+                val dao = db.notebookDao()
+                val reminder = dao.findReminderById(id)
+                if (reminder == null || reminder.completed || reminder.deleted) {
+                    LocketNotifications.cancelReminderAlarm(context, id)
+                    return@launch
+                }
+                val now = System.currentTimeMillis()
+                val currentTrigger = ReminderRecurrence.occurrenceTriggerAt(reminder)
+                if (isSnooze) {
+                    // H-03: snooze fire alerts for the same occurrence and
+                    // never advances the recurrence.
+                    val cleared = if (reminder.snoozedUntil != null &&
+                        (firedOccurrence == 0L || firedOccurrence == currentTrigger)
+                    ) {
+                        reminder.copy(
+                            snoozedUntil = null,
+                            nextTriggerAt = currentTrigger,
+                            updatedAt = now,
+                            version = reminder.version + 1
+                        ).also { dao.upsertReminder(it) }
+                    } else {
+                        reminder
+                    }
                     LocketNotifications.showReminderNotification(
-                        context, reminder, settings.quietHoursEnabled, settings.quietHoursStartHour, settings.quietHoursEndHour
+                        context, cleared, settings.quietHoursEnabled,
+                        settings.quietHoursStartHour, settings.quietHoursEndHour
                     )
-                    // T07: Advance recurring reminders automatically when fired (preserving anchorDay)
-                    if (reminder.recurrence != "ONCE") {
-                        val nextDate = com.example.modules.notebook.NotebookRepository.computeNextOccurrenceDate(reminder)
-                        if (nextDate != null) {
-                            val nextTrigger = JalaliCalendar.toEpochMillis(nextDate, reminder.hourOfDay, reminder.minuteOfHour, 0) -
-                                reminder.advanceNoticeMinutes * 60_000L
-                            val advanced = reminder.copy(
-                                targetJalaliYear = nextDate.year,
-                                targetJalaliMonth = nextDate.month,
-                                targetJalaliDay = nextDate.day,
-                                nextTriggerAt = nextTrigger,
-                                snoozedUntil = null,
-                                updatedAt = System.currentTimeMillis(),
-                                version = reminder.version + 1
-                            )
-                            db.notebookDao().upsertReminder(advanced)
-                            LocketNotifications.scheduleReminderAlarm(context, advanced)
+                    LocketNotifications.scheduleReminderAlarm(context, cleared)
+                    return@launch
+                }
+                val fired = if (firedOccurrence > 0L) firedOccurrence else currentTrigger
+                if (fired < currentTrigger) {
+                    // Stale alarm for an already-advanced occurrence.
+                    LocketNotifications.scheduleReminderAlarm(context, reminder)
+                    return@launch
+                }
+                var effective = reminder
+                if (fired > currentTrigger) {
+                    // Next cycle fired: advance the stored occurrence to it
+                    // exactly once, then arm the following occurrence.
+                    val spec = reminder.recurrenceSpec()
+                    val indexOccurrence = LocketNotifications
+                        .readAlarmIndexEntry(context, id)?.currentOccurrence()
+                    val target = when {
+                        indexOccurrence != null &&
+                            indexOccurrence.triggerAtMillis == fired -> indexOccurrence
+                        else -> {
+                            var occ = ReminderRecurrence.currentOccurrence(reminder)
+                            var guard = 0
+                            while (occ.triggerAtMillis < fired && guard++ < 10_000) {
+                                occ = spec.nextOccurrence(occ) ?: break
+                            }
+                            occ.takeIf { it.triggerAtMillis == fired }
                         }
                     }
+                    if (target != null) {
+                        effective = ReminderRecurrence.advancedTo(reminder, target, now)
+                        dao.upsertReminder(effective)
+                    }
+                }
+                val snoozeSuppresses = effective.snoozedUntil?.let { it > now } == true
+                if (!snoozeSuppresses) {
+                    LocketNotifications.showReminderNotification(
+                        context, effective, settings.quietHoursEnabled,
+                        settings.quietHoursStartHour, settings.quietHoursEndHour
+                    )
+                }
+                // Arm next occurrence; current stays due until done/superseded.
+                LocketNotifications.scheduleReminderAlarm(context, effective)
+                LocketNotifications.readAlarmIndexEntry(context, id)?.let { entry ->
+                    LocketNotifications.saveAlarmIndexEntry(
+                        context,
+                        entry.copy(lastFiredOccurrenceTriggerAtMillis = fired)
+                    )
                 }
             } finally {
                 pendingResult.finish()
@@ -465,16 +1000,39 @@ class LocketNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(LocketNotifications.EXTRA_REMINDER_ID) ?: return
         val snoozeMin = intent.getIntExtra(LocketNotifications.EXTRA_SNOOZE_MINUTES, 60)
-        val db = LocketDatabase.getOpenInstanceOrNull() ?: return
+        val occurrence = intent.getLongExtra(
+            LocketNotifications.EXTRA_OCCURRENCE_TRIGGER, 0L
+        )
+        val db = LocketDatabase.getOpenInstanceOrNull()
+        if (db == null) {
+            // Snooze tapped after the app locked: keep it in the index as a
+            // separate one-off alarm; recurrence schedule is untouched.
+            LocketNotifications.applyLockedSnooze(context, id, occurrence, snoozeMin)
+            NotificationManagerCompat.from(context).cancel(id.hashCode())
+            return
+        }
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val dao = db.notebookDao()
                 val reminder = dao.findReminderById(id) ?: return@launch
-                val until = System.currentTimeMillis() + snoozeMin * 60_000L
-                val updated = reminder.copy(snoozedUntil = until, nextTriggerAt = until, updatedAt = System.currentTimeMillis())
-                dao.upsertReminder(updated)
-                LocketNotifications.scheduleReminderAlarm(context, updated)
+                val now = System.currentTimeMillis()
+                val currentTrigger = ReminderRecurrence.occurrenceTriggerAt(reminder)
+                if (occurrence > 0L && occurrence < currentTrigger) {
+                    // Stale notification from a previous cycle: one-off
+                    // snooze alert only, stored occurrence must not move.
+                    LocketNotifications.applyLockedSnooze(context, id, occurrence, snoozeMin, now)
+                } else {
+                    // H-03: snooze never overwrites the occurrence trigger.
+                    val updated = reminder.copy(
+                        snoozedUntil = now + snoozeMin * 60_000L,
+                        nextTriggerAt = currentTrigger,
+                        updatedAt = now,
+                        version = reminder.version + 1
+                    )
+                    dao.upsertReminder(updated)
+                    LocketNotifications.scheduleReminderAlarm(context, updated)
+                }
                 NotificationManagerCompat.from(context).cancel(id.hashCode())
             } finally {
                 pendingResult.finish()

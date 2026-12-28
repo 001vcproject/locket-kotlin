@@ -126,6 +126,18 @@ interface AuthPort {
         deviceName: String
     ): AppResult<AuthSession>
 
+    /**
+     * C-01: re-wraps the account DEK under a freshly generated recovery key
+     * and returns the new key (shown once). Used when setup was interrupted
+     * by process death after the original key was displayed: the old key is
+     * invalidated. [dek] must be the authenticated session DEK.
+     */
+    suspend fun regenerateRecoveryKey(
+        accountId: String,
+        dek: ByteArray
+    ): AppResult<String> =
+        AppResult.Err(com.example.core.util.AppError.ServerNotConfigured)
+
     suspend fun changePassword(
         accountId: String,
         currentPassword: String,

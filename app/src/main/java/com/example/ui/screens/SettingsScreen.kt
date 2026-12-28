@@ -56,6 +56,7 @@ import com.example.ui.components.LocketIconTile
 import com.example.ui.components.LocketListDivider
 import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
+import com.example.ui.components.LtrText
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.VazirmatnFamily
@@ -143,7 +144,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
+                            LtrText(
                                 profile?.email.orEmpty(),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -469,7 +470,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     createdCode?.let { code ->
                         GlassCard(padding = 10.dp) {
                             Text("کد ساخته‌شده (فقط یک‌بار نمایش):", style = MaterialTheme.typography.labelSmall)
-                            Text(
+                            LtrText(
                                 code,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontFamily = VazirmatnFamily,
@@ -484,13 +485,24 @@ fun SettingsScreen(vm: LocketViewModel) {
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                     invites.forEach { inv ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "${inv.invitedEmail} (${if (inv.usedAt != null) "استفاده‌شده" else if (inv.revokedAt != null) "باطل" else "فعال"})",
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.weight(1f).padding(end = 6.dp)
-                            )
+                            ) {
+                                LtrText(
+                                    inv.invitedEmail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    "(${if (inv.usedAt != null) "استفاده‌شده" else if (inv.revokedAt != null) "باطل" else "فعال"})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
                             if (inv.usedAt == null && inv.revokedAt == null) {
                                 TextButton(onClick = { vm.revokeInvite(inv.id) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("ابطال") }
                             }

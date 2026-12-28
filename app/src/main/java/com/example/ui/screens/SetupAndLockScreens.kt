@@ -72,12 +72,14 @@ import com.example.core.util.Money
 import com.example.core.util.PersianFormat
 import com.example.modules.accounting.IranianBanks
 import com.example.ui.LocketViewModel
+import com.example.ui.effectiveSetupStep
 import com.example.ui.components.AnimatedEntrance
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LiquidSegmentedControl
 import com.example.ui.components.LocketAmbientBackground
 import com.example.ui.components.LocketMarkBadge
 import com.example.ui.components.LocketPrimaryButton
+import com.example.ui.components.LtrText
 import com.example.ui.components.ScreenCaptureProtectionEffect
 import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.VazirmatnFamily
@@ -94,7 +96,14 @@ fun SetupWizardScreen(vm: LocketViewModel) {
     val pendingRecovery by vm.pendingRecoveryKey.collectAsStateWithLifecycle()
     val importProgress by vm.importProgress.collectAsStateWithLifecycle()
     val senders by vm.senders.collectAsStateWithLifecycle()
-    val step = settings.setupStepIndex.coerceIn(0, 4)
+    val activeDek by vm.activeDek.collectAsStateWithLifecycle()
+    // C-01: never render recovery/PIN/import steps without the in-memory
+    // DEK (process death) — fall back to the account step for sign-in.
+    val step = effectiveSetupStep(
+        settings.setupStepIndex,
+        settings.setupCompleted,
+        hasDekInMemory = activeDek != null
+    )
 
     val stepTitles = listOf(
         "دسترسی‌های پایه",
@@ -184,6 +193,17 @@ fun SetupWizardScreen(vm: LocketViewModel) {
                     2 -> SetupRecoveryStep(vm, pendingRecovery)
                     3 -> SetupPinStep(vm)
                     else -> SetupImportStep(vm, importProgress, senders, settings.hideAmounts)
+                }
+            }
+            // C-01: back navigation through the wizard (previously none, so
+            // a dead-end step could not be escaped).
+            if (step > 0) {
+                Spacer(Modifier.height(12.dp))
+                TextButton(
+                    onClick = { vm.advanceSetupStep(step - 1) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("setup_back_button")
+                ) {
+                    Text("بازگشت به گام قبل", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             Spacer(Modifier.height(16.dp))
@@ -612,7 +632,7 @@ private fun SetupRecoveryStep(vm: LocketViewModel, recoveryKey: String?) {
                     .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
+                LtrText(
                     text = recoveryKey,
                     fontFamily = VazirmatnFamily,
                     fontWeight = FontWeight.Bold,
@@ -949,10 +969,13 @@ private fun SetupImportStep(
                     sender.lastBalanceRial?.let { bal ->
                         Text("آخرین مانده: ${Money.formatTomanFromRial(bal, hideAmounts)}", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text(
-                        "کارت/حساب: ${PersianFormat.formatMaskedCardTail(sender.maskedTail)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall)
+                        LtrText(
+                            PersianFormat.formatMaskedCardTail(sender.maskedTail),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(onClick = { vm.approveSender(sender) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }

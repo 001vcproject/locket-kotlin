@@ -237,7 +237,12 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
 
             if (showSearchDialog) {
                 var query by remember { mutableStateOf("") }
-                val hits = remember(query) { vm.globalSearch(query) }
+                var hits by remember { mutableStateOf<List<com.example.ui.SearchHit>>(emptyList()) }
+                // C-06: search hits come from DAO queries (suspend), not from
+                // tab-collected StateFlows, so unvisited tabs still match.
+                LaunchedEffect(query) {
+                    hits = if (query.isBlank()) emptyList() else vm.globalSearch(query)
+                }
                 AlertDialog(
                     onDismissRequest = { showSearchDialog = false },
                     shape = LocketDialogShape,

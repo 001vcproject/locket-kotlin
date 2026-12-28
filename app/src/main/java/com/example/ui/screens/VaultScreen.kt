@@ -45,6 +45,7 @@ import com.example.ui.components.LocketBadgePill
 import com.example.ui.components.LocketDialogShape
 import com.example.ui.components.LocketHeaderBar
 import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LtrText
 import com.example.ui.components.ScreenCaptureProtectionEffect
 import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
@@ -280,7 +281,7 @@ private fun VaultItemCard(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     LocketBadgePill(kindLabel, kindTint)
                     if (item.usernameOrLabel.isNotBlank()) {
-                        Text(
+                        LtrText(
                             item.usernameOrLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -290,7 +291,7 @@ private fun VaultItemCard(
                     }
                 }
                 if (item.websiteOrApp.isNotBlank()) {
-                    Text(
+                    LtrText(
                         item.websiteOrApp,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = VazirmatnFamily,
@@ -359,7 +360,7 @@ private fun VaultItemCard(
                         }
                         val codeText = codeRes?.getOrNull()?.let { PersianFormat.formatSecretCodeLatin(it) }
                         if (codeText != null) {
-                            Text(
+                            LtrText(
                                 codeText,
                                 style = MaterialTheme.typography.headlineSmall.copy(
                                     fontFamily = VazirmatnFamily,
@@ -403,7 +404,7 @@ private fun VaultItemCard(
                             transitionSpec = { fadeIn(LocketMotion.smoothTween(180)) togetherWith fadeOut(LocketMotion.smoothTween(120)) },
                             label = "vault_secret_reveal"
                         ) { displayed ->
-                            Text(
+                            LtrText(
                                 text = displayed,
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontFamily = VazirmatnFamily,
@@ -596,7 +597,7 @@ private fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> U
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 GlassCard(padding = 14.dp, accentTint = strengthColor) {
-                    Text(
+                    LtrText(
                         generated,
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontFamily = VazirmatnFamily,

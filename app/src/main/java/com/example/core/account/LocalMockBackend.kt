@@ -167,6 +167,32 @@ class LocalMockBackend(
         AppResult.Ok(AuthSession(profile, deviceId, dek))
     }
 
+    override suspend fun regenerateRecoveryKey(
+        accountId: String,
+        dek: ByteArray
+    ): AppResult<String> = mutex.withLock {
+        val bundle = keyBundles[accountId]
+            ?: return@withLock AppResult.Err(AppError.AccountNotFound)
+        // Caller is an authenticated session holding the DEK from password
+        // unwrap in signIn. Guard the size so a truncated key can never
+        // replace a good recovery wrap.
+        if (dek.size != 32) {
+            return@withLock AppResult.Err(AppError.EncryptionFailed)
+        }
+        val recoveryKey = CryptoEngine.generateRecoveryKey()
+        val recWrap = CryptoEngine.wrapDekWithSecret(
+            dek,
+            CryptoEngine.normalizeRecoveryKey(recoveryKey),
+            kdfIterations
+        )
+        keyBundles[accountId] = bundle.copy(
+            recoveryWrap = recWrap,
+            keyVersion = bundle.keyVersion + 1
+        )
+        persistToDisk()
+        AppResult.Ok(recoveryKey)
+    }
+
     override suspend fun changePassword(
         accountId: String,
         currentPassword: String,

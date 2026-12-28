@@ -229,32 +229,52 @@ class NotebookRepository(
         return AppResult.Ok(entity)
     }
 
+    /**
+     * H-03: snooze is a separate one-off alert for the current occurrence.
+     * It must not move the target date or overwrite the occurrence trigger
+     * (the old code set nextTriggerAt = snooze time, so the following fire
+     * advanced the recurrence a second time and skipped an occurrence).
+     */
     suspend fun snoozeReminder(reminder: ReminderEntity, minutes: Int): ReminderEntity {
-        val until = System.currentTimeMillis() + minutes * 60_000L
-        val updated = reminder.copy(snoozedUntil = until, nextTriggerAt = until, updatedAt = System.currentTimeMillis(), version = reminder.version + 1)
+        val current = notebookDao.findReminderById(reminder.id) ?: reminder
+        if (current.completed || current.deleted) return current
+        val now = System.currentTimeMillis()
+        val updated = current.copy(
+            snoozedUntil = now + minutes * 60_000L,
+            nextTriggerAt = ReminderRecurrence.occurrenceTriggerAt(current),
+            updatedAt = now,
+            version = current.version + 1
+        )
         notebookDao.upsertReminder(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
         reminderScheduler.schedule(updated)
         return updated
     }
 
+    /**
+     * H-03: "done" advances the current occurrence exactly once. Re-reads
+     * the stored row first: if the caller's snapshot is for an occurrence
+     * that was already advanced (alarm fire of the next cycle, double tap,
+     * stale UI), this is a no-op instead of skipping another occurrence.
+     */
     suspend fun completeOrAdvanceReminder(reminder: ReminderEntity): ReminderEntity {
-        val nextDate = computeNextOccurrenceDate(reminder)
-        val updated = if (nextDate != null) {
-            val trigger = JalaliCalendar.toEpochMillis(nextDate, reminder.hourOfDay, reminder.minuteOfHour, 0) -
-                reminder.advanceNoticeMinutes * 60_000L
-            reminder.copy(
-                targetJalaliYear = nextDate.year,
-                targetJalaliMonth = nextDate.month,
-                targetJalaliDay = nextDate.day,
-                nextTriggerAt = trigger,
-                snoozedUntil = null,
-                completed = false,
-                updatedAt = System.currentTimeMillis(),
-                version = reminder.version + 1
-            )
+        val current = notebookDao.findReminderById(reminder.id) ?: reminder
+        if (current.completed || current.deleted) return current
+        if (ReminderRecurrence.occurrenceTriggerAt(reminder) <
+            ReminderRecurrence.occurrenceTriggerAt(current)
+        ) {
+            return current
+        }
+        val now = System.currentTimeMillis()
+        val spec = current.recurrenceSpec()
+        val next = spec.nextOccurrence(ReminderRecurrence.currentOccurrence(current))
+        val updated = if (next != null) {
+            // Advance at least one occurrence; if "done" comes several
+            // cycles late, land on the first future occurrence (catch-up).
+            val target = ReminderRecurrence.firstFutureOccurrence(spec, next, now) ?: next
+            ReminderRecurrence.advancedTo(current, target, now)
         } else {
-            reminder.copy(completed = true, snoozedUntil = null, updatedAt = System.currentTimeMillis(), version = reminder.version + 1)
+            current.copy(completed = true, snoozedUntil = null, updatedAt = now, version = current.version + 1)
         }
         notebookDao.upsertReminder(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
@@ -648,18 +668,8 @@ class NotebookRepository(
 
     companion object {
         /** Computes the next Jalali occurrence preserving [ReminderEntity.anchorDay] across short months (T21). */
-        fun computeNextOccurrenceDate(reminder: ReminderEntity): JalaliDate? {
-            val baseDate = JalaliDate(reminder.targetJalaliYear, reminder.targetJalaliMonth, reminder.targetJalaliDay)
-            val anchor = reminder.anchorDay.takeIf { it in 1..31 } ?: reminder.targetJalaliDay
-            return when (reminder.recurrence) {
-                "DAILY" -> JalaliCalendar.addDays(baseDate, 1)
-                "WEEKLY" -> JalaliCalendar.addDays(baseDate, 7)
-                "MONTHLY_JALALI" -> JalaliCalendar.addMonthsWithAnchor(reminder.targetJalaliYear, reminder.targetJalaliMonth, anchor, 1)
-                "YEARLY_JALALI" -> JalaliCalendar.addYears(baseDate, 1)
-                "CUSTOM_DAYS" -> if (reminder.customIntervalDays > 0) JalaliCalendar.addDays(baseDate, reminder.customIntervalDays) else null
-                else -> null
-            }
-        }
+        fun computeNextOccurrenceDate(reminder: ReminderEntity): JalaliDate? =
+            ReminderRecurrence.nextOccurrence(reminder)?.date
 
         /**
          * Derives each installment's paid/remaining state dynamically from active non-undone payments (T18).

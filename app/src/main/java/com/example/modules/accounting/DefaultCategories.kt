@@ -4,8 +4,50 @@ import com.example.core.data.CategoryEntity
 import com.example.core.data.SuggestionRuleEntity
 import com.example.core.util.PersianFormat
 
+/**
+ * Category kind stored on [CategoryEntity.kind]. This is deliberately a
+ * different vocabulary from a transaction's direction (`IN`/`OUT`/`NEUTRAL`
+ * on BankTransactionEntity.direction): comparing the two directly was C-03,
+ * which left the transaction dialog with no income/expense categories.
+ * Always go through [forTxDirection] / [DefaultCategories.categoriesForDirection].
+ */
+enum class CategoryKind {
+    INCOME, EXPENSE, NEUTRAL;
+
+    companion object {
+        /** Maps a transaction direction to the category kind it may use. */
+        fun forTxDirection(direction: String): CategoryKind? = when (direction.uppercase()) {
+            "IN" -> INCOME
+            "OUT" -> EXPENSE
+            "NEUTRAL" -> NEUTRAL
+            else -> null
+        }
+
+        fun fromStored(kind: String): CategoryKind? =
+            entries.firstOrNull { it.name == kind.uppercase() }
+    }
+}
+
 /** Approved default categories and seed smart-suggestion keywords. */
 object DefaultCategories {
+
+    /**
+     * Visible categories assignable to a transaction with [direction]:
+     * income categories for `IN`, expense categories for `OUT`, and neutral
+     * categories in both cases (a neutral transaction gets neutral only).
+     */
+    fun categoriesForDirection(
+        categories: List<CategoryEntity>,
+        direction: String
+    ): List<CategoryEntity> {
+        val wanted = CategoryKind.forTxDirection(direction) ?: return emptyList()
+        return categories.filter { cat ->
+            if (cat.hidden) return@filter false
+            val kind = CategoryKind.fromStored(cat.kind) ?: return@filter false
+            kind == wanted || kind == CategoryKind.NEUTRAL
+        }
+    }
+
     const val CAT_INTERNAL_TRANSFER = "neutral_internal_transfer"
     const val CAT_OPENING_BALANCE = "neutral_opening_balance"
 
