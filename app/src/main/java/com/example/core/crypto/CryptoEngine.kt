@@ -1,6 +1,7 @@
 package com.example.core.crypto
 
 import android.os.Build
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -167,8 +168,17 @@ object CryptoEngine {
 interface KeystoreProvider {
     fun encryptWithDeviceKey(plaintext: ByteArray): CipherPayload
     fun decryptWithDeviceKey(payload: CipherPayload): AppResult<ByteArray>
+
+    /**
+     * H-08: implementations must let [KeyPermanentlyInvalidatedException]
+     * propagate (not swallow it into null) so the caller can delete the
+     * invalidated alias and wrapped blob instead of reusing them forever.
+     */
     fun createBiometricEncryptCipher(): Cipher?
     fun createBiometricDecryptCipher(ivBase64: String): Cipher?
+
+    /** H-08: deletes only the biometric alias (never the device key). */
+    fun deleteBiometricKey() {}
     fun clearDeviceKey()
 }
 
@@ -240,13 +250,17 @@ class AndroidKeystoreProvider : KeystoreProvider {
         AppResult.Err(AppError.EncryptionFailed)
     }
 
-    override fun createBiometricEncryptCipher(): Cipher? = runCatching {
+    override fun createBiometricEncryptCipher(): Cipher? = try {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateBiometricKey())
         cipher
-    }.getOrNull()
+    } catch (e: KeyPermanentlyInvalidatedException) {
+        throw e // H-08: caller deletes alias + blob and disables the setting
+    } catch (_: Exception) {
+        null
+    }
 
-    override fun createBiometricDecryptCipher(ivBase64: String): Cipher? = runCatching {
+    override fun createBiometricDecryptCipher(ivBase64: String): Cipher? = try {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(
             Cipher.DECRYPT_MODE,
@@ -254,7 +268,15 @@ class AndroidKeystoreProvider : KeystoreProvider {
             GCMParameterSpec(128, CryptoEngine.b64Decode(ivBase64))
         )
         cipher
-    }.getOrNull()
+    } catch (e: KeyPermanentlyInvalidatedException) {
+        throw e // H-08: caller deletes alias + blob and disables the setting
+    } catch (_: Exception) {
+        null
+    }
+
+    override fun deleteBiometricKey() {
+        runCatching { keyStore.deleteEntry(BIOMETRIC_KEY_ALIAS) }
+    }
 
     override fun clearDeviceKey() {
         runCatching { keyStore.deleteEntry(DEVICE_KEY_ALIAS) }

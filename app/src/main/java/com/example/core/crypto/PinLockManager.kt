@@ -2,6 +2,7 @@ package com.example.core.crypto
 
 import android.content.Context
 import android.os.SystemClock
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
 import com.example.core.util.PersianFormat
@@ -445,8 +446,62 @@ class PinLockManager(
     private fun normalizeRecoveryKey(raw: String): String =
         PersianFormat.toLatinDigits(raw).trim().uppercase().replace(Regex("[\\s-]"), "")
 
+    /**
+     * H-08: set when a biometric key was found permanently invalidated and
+     * cleaned up, so the UI can disable the setting and tell the user to
+     * re-enroll. Consumed via [consumeBiometricInvalidationNotice].
+     */
+    @Volatile
+    var biometricInvalidationPending: Boolean = false
+        private set
+
+    fun consumeBiometricInvalidationNotice(): Boolean {
+        val pending = biometricInvalidationPending
+        biometricInvalidationPending = false
+        return pending
+    }
+
+    /**
+     * H-08: the biometric key was invalidated by a new enrollment. Delete
+     * the alias and the wrapped blob and disable the setting, instead of
+     * reusing the dead alias forever.
+     */
+    fun handleBiometricInvalidation(accountId: String?) {
+        keystore.deleteBiometricKey()
+        val editor = prefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, false)
+        if (!accountId.isNullOrEmpty()) {
+            editor.remove(KEY_BIO_DEK_CT + accountId).remove(KEY_BIO_DEK_IV + accountId)
+        } else {
+            // Unknown account: drop every biometric blob; none can ever unwrap again.
+            prefs.all.keys
+                .filter { it.startsWith(KEY_BIO_DEK_CT) || it.startsWith(KEY_BIO_DEK_IV) }
+                .forEach { editor.remove(it) }
+        }
+        editor.commit()
+        biometricInvalidationPending = true
+    }
+
+    /** Removes the biometric blob + alias and disables the setting (explicit disable). */
+    fun clearBiometricEnrollment(accountId: String?) {
+        keystore.deleteBiometricKey()
+        val editor = prefs.edit().putBoolean(KEY_BIOMETRIC_ENABLED, false)
+        if (!accountId.isNullOrEmpty()) {
+            editor.remove(KEY_BIO_DEK_CT + accountId).remove(KEY_BIO_DEK_IV + accountId)
+        }
+        editor.commit()
+    }
+
+    /** True if a biometric wrapped blob exists for [accountId] (tests/diagnostics). */
+    fun hasBiometricBlob(accountId: String): Boolean =
+        prefs.getString(KEY_BIO_DEK_CT + accountId, null) != null
+
     /** Prepares an encrypting Cipher for BiometricPrompt.CryptoObject enrollment. */
-    fun prepareBiometricEnrollCipher(): Cipher? = keystore.createBiometricEncryptCipher()
+    fun prepareBiometricEnrollCipher(accountId: String? = null): Cipher? = try {
+        keystore.createBiometricEncryptCipher()
+    } catch (_: KeyPermanentlyInvalidatedException) {
+        handleBiometricInvalidation(accountId)
+        null
+    }
 
     /** Finishes enrolling biometric unlock for BOTH account DEK and SQLCipher DB key. */
     fun finishBiometricEnrollment(
@@ -454,21 +509,35 @@ class PinLockManager(
         accountDek: ByteArray,
         databaseKey: ByteArray,
         authenticatedCipher: Cipher
-    ) {
+    ): AppResult<Unit> {
         val bundleBytes = encodeBundle(accountDek, databaseKey)
-        val ct = authenticatedCipher.doFinal(bundleBytes)
-        bundleBytes.fill(0)
-        prefs.edit()
-            .putString(KEY_BIO_DEK_CT + accountId, CryptoEngine.b64Encode(ct))
-            .putString(KEY_BIO_DEK_IV + accountId, CryptoEngine.b64Encode(authenticatedCipher.iv))
-            .putBoolean(KEY_BIOMETRIC_ENABLED, true)
-            .apply()
+        return try {
+            val ct = authenticatedCipher.doFinal(bundleBytes)
+            prefs.edit()
+                .putString(KEY_BIO_DEK_CT + accountId, CryptoEngine.b64Encode(ct))
+                .putString(KEY_BIO_DEK_IV + accountId, CryptoEngine.b64Encode(authenticatedCipher.iv))
+                .putBoolean(KEY_BIOMETRIC_ENABLED, true)
+                .apply()
+            AppResult.Ok(Unit)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            handleBiometricInvalidation(accountId)
+            AppResult.Err(AppError.BiometricInvalidated)
+        } catch (_: Exception) {
+            AppResult.Err(AppError.EncryptionFailed)
+        } finally {
+            bundleBytes.fill(0)
+        }
     }
 
     /** Prepares a decrypting Cipher for genuine BiometricPrompt.CryptoObject unlock. */
     fun prepareBiometricUnlockCipher(accountId: String): Cipher? {
         val iv = prefs.getString(KEY_BIO_DEK_IV + accountId, null) ?: return null
-        return keystore.createBiometricDecryptCipher(iv)
+        return try {
+            keystore.createBiometricDecryptCipher(iv)
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            handleBiometricInvalidation(accountId)
+            null
+        }
     }
 
     /** Decrypts both account DEK and SQLCipher DB key using the authenticated BiometricPrompt Cipher. */
@@ -479,6 +548,9 @@ class PinLockManager(
         val decoded = decodeBundle(raw)
         raw.fill(0)
         if (decoded != null) AppResult.Ok(decoded) else AppResult.Err(AppError.EncryptionFailed)
+    } catch (_: KeyPermanentlyInvalidatedException) {
+        handleBiometricInvalidation(accountId)
+        AppResult.Err(AppError.BiometricInvalidated)
     } catch (e: Exception) {
         AppResult.Err(AppError.EncryptionFailed)
     }

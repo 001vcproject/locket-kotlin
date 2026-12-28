@@ -17,6 +17,9 @@ interface AccountingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSender(sender: BankSenderEntity)
 
+    @Query("SELECT * FROM bank_senders WHERE id = :id LIMIT 1")
+    suspend fun findSenderById(id: String): BankSenderEntity?
+
     @Query("SELECT * FROM bank_accounts WHERE accountId = :accountId AND deleted = 0 ORDER BY hidden ASC, latestBalanceRial DESC")
     fun observeBankAccounts(accountId: String): Flow<List<BankAccountEntity>>
 
@@ -25,6 +28,9 @@ interface AccountingDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBankAccount(account: BankAccountEntity)
+
+    @Query("SELECT * FROM bank_accounts WHERE id = :id LIMIT 1")
+    suspend fun findBankAccountById(id: String): BankAccountEntity?
 
     @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 AND pendingApproval = 0 ORDER BY occurredAt DESC")
     fun observeTransactions(accountId: String): Flow<List<BankTransactionEntity>>
@@ -68,11 +74,17 @@ interface AccountingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCategory(item: CategoryEntity)
 
+    @Query("SELECT * FROM tx_categories WHERE id = :id LIMIT 1")
+    suspend fun findCategoryById(id: String): CategoryEntity?
+
     @Query("SELECT * FROM suggestion_rules WHERE accountId = :accountId")
     suspend fun getSuggestionRules(accountId: String): List<SuggestionRuleEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSuggestionRule(rule: SuggestionRuleEntity)
+
+    @Query("SELECT * FROM suggestion_rules WHERE id = :id LIMIT 1")
+    suspend fun findSuggestionRuleById(id: String): SuggestionRuleEntity?
 
     @Query("SELECT * FROM sms_review_queue WHERE accountId = :accountId AND resolved = 0 ORDER BY receivedAt DESC")
     fun observeReviewQueue(accountId: String): Flow<List<ReviewQueueEntity>>
@@ -160,6 +172,13 @@ interface NotebookDao {
 
     @Query("SELECT * FROM debt_payments WHERE debtId = :debtId AND undone = 0")
     suspend fun getActivePaymentsForDebt(debtId: String): List<DebtPaymentEntity>
+
+    /** H-06: backup includes undone payments so restore cannot resurrect them. */
+    @Query("SELECT * FROM debt_payments WHERE debtId = :debtId")
+    suspend fun getAllPaymentsForDebt(debtId: String): List<DebtPaymentEntity>
+
+    @Query("SELECT * FROM debt_payments WHERE accountId = :accountId")
+    suspend fun getPaymentsOnce(accountId: String): List<DebtPaymentEntity>
 
     @Query("SELECT * FROM debt_payments WHERE id = :id LIMIT 1")
     suspend fun findPaymentById(id: String): DebtPaymentEntity?

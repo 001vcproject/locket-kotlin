@@ -2,6 +2,9 @@ package com.example.ui
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.example.LocketApplication
 import com.example.core.account.*
@@ -17,6 +20,8 @@ import com.example.modules.notebook.*
 import com.example.modules.vault.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -79,7 +84,21 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     val pendingRecoveryKey: StateFlow<String?> = _pendingRecoveryKey.asStateFlow()
 
     @Volatile private var pendingRecoveryForWrap: String? = null
-    @Volatile private var externalActivityLaunchedAtMs: Long = 0L
+
+    // H-02: scoped to real ActivityResult launches, cleared on result.
+    private val externalExemption = ExternalActivityExemption()
+    @Volatile private var autoLockJob: Job? = null
+
+    // Declared before init: registered on ProcessLifecycleOwner there.
+    private val processLifecycleObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) {
+            onAppForegrounded()
+        }
+
+        override fun onStop(owner: LifecycleOwner) {
+            onAppBackgrounded()
+        }
+    }
 
     private val _currentTab = MutableStateFlow("home")
     val currentTab: StateFlow<String> = _currentTab.asStateFlow()
@@ -203,6 +222,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             deviceIdProvider = { settings.value.activeDeviceId ?: "local" }
         )
         registerBuiltInModuleHooks()
+        // H-01: lock management lives at application/process scope, not on
+        // one Activity's ON_START. ProcessLifecycleOwner also absorbs
+        // rotation (its stop dispatch is delayed), so 'immediate' mode no
+        // longer locks on configuration change (H-02).
+        ProcessLifecycleOwner.get().lifecycle.addObserver(processLifecycleObserver)
         viewModelScope.launch {
             _hasAnyAccount.value = container.authPort.hasAnyAccount()
             refreshProfileAndAdminState()
@@ -274,29 +298,63 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         _incomingSharedSms.value = null
     }
 
-    /** T16: Exempts one foreground return from auto-lock after launching SAF file picker or BiometricPrompt. */
-    fun markExternalActivityLaunched() {
-        externalActivityLaunchedAtMs = System.currentTimeMillis()
+    /**
+     * H-02: begin the auto-lock exemption for a real ActivityResult launch
+     * (file picker, permission request). BiometricPrompt must never call
+     * this. The matching result callback must call
+     * [clearExternalActivityExemption].
+     */
+    fun markExternalActivityLaunched(kind: ExternalActivityKind = ExternalActivityKind.FILE_PICKER) {
+        externalExemption.begin(kind)
     }
 
-    private fun consumeExternalActivityExempt(): Boolean {
-        val ts = externalActivityLaunchedAtMs
-        externalActivityLaunchedAtMs = 0L
-        return ts > 0L && (System.currentTimeMillis() - ts) in 0L..90_000L
+    /** H-02: the ActivityResult returned; the next backgrounding is not exempt. */
+    fun clearExternalActivityExemption() {
+        externalExemption.clear()
     }
 
     fun onAppBackgrounded() {
-        if (externalActivityLaunchedAtMs == 0L) {
-            _vaultRevealEpoch.value = System.currentTimeMillis() // Immediately hide revealed Vault secrets
-        }
+        // Vault reveals always hide on backgrounding, exempt or not (H-02).
+        _vaultRevealEpoch.value = System.currentTimeMillis()
         pinLock.markBackgrounded()
         container.realtimePort.stop()
+        scheduleDelayedAutoLock()
+    }
+
+    /**
+     * H-01: while backgrounded, a delayed job in the application scope
+     * locks the app and closes the DB after the configured timeout, so
+     * keys do not stay in memory until the next foreground. SMS arriving
+     * after that goes to the encrypted spool (the receiver sees no open
+     * DB/repository). A real external-activity launch exempts this one
+     * backgrounding; its result callback clears the exemption.
+     */
+    private fun scheduleDelayedAutoLock() {
+        autoLockJob?.cancel()
+        val settings = settingsStore.settings.value
+        if (!settings.setupCompleted || settings.activeAccountId.isNullOrEmpty() || !pinLock.hasPin) return
+        if (_gate.value != AppGateState.UNLOCKED) return
+        if (externalExemption.isActive()) return
+        val delayMs = autoLockDelayMs(settings.autoLockMinutes)
+        autoLockJob = container.appScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            // Re-check: a picker may have been launched meanwhile, or the
+            // user may already have locked/unlocked again.
+            if (!externalExemption.isActive() && _gate.value == AppGateState.UNLOCKED) {
+                lockNow()
+            }
+        }
     }
 
     fun onAppForegrounded() {
-        val exempt = consumeExternalActivityExempt()
+        autoLockJob?.cancel()
+        autoLockJob = null
         val s = settingsStore.settings.value
-        if (!exempt && s.setupCompleted && !s.activeAccountId.isNullOrEmpty() && pinLock.hasPin) {
+        if (!externalExemption.isActive() && s.setupCompleted &&
+            !s.activeAccountId.isNullOrEmpty() && pinLock.hasPin
+        ) {
+            // Fallback if the delayed job never ran (e.g. process frozen):
+            // the monotonic background timestamp still decides.
             if (_gate.value == AppGateState.UNLOCKED && pinLock.shouldAutoLockOnForeground()) {
                 lockNow()
             }
@@ -308,14 +366,37 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun lockNow() {
+        autoLockJob?.cancel()
+        autoLockJob = null
+        externalExemption.clear()
         _activeDek.value?.fill(0)
         _activeDek.value = null
         activeDbKey?.fill(0)
         activeDbKey = null
         pendingRecoveryForWrap = null
+        _pendingRecoveryKey.value = null
         container.closeAndLockDatabase()
         _currentTab.value = "home" // Clearing navigation stack prevents back-bypass
-        _gate.value = AppGateState.LOCKED
+        // During setup there is nothing to lock yet; stay in the wizard
+        // (C-01 routes a DEK-less setup back to the account step).
+        _gate.value = if (settingsStore.settings.value.setupCompleted) {
+            AppGateState.LOCKED
+        } else {
+            AppGateState.SETUP_REQUIRED
+        }
+    }
+
+    /** H-01: explicit exit and ViewModel teardown always lock. */
+    fun lockForExit() {
+        if (_gate.value == AppGateState.UNLOCKED || container.database != null) {
+            lockNow()
+        }
+    }
+
+    override fun onCleared() {
+        ProcessLifecycleOwner.get().lifecycle.removeObserver(processLifecycleObserver)
+        lockForExit()
+        super.onCleared()
     }
 
     // ---- Setup Wizard (Permissions -> Account -> Recovery Key -> PIN/DB Key -> Import/Approval) ----
@@ -590,7 +671,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                     val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey)
                     if (opened) onResult(true, null) else onResult(false, AppError.EncryptionFailed.userMessageFa)
                 }
-                is AppResult.Err -> onResult(false, res.error.userMessageFa)
+                is AppResult.Err -> {
+                    if (res.error is AppError.BiometricInvalidated) {
+                        pinLock.consumeBiometricInvalidationNotice()
+                        settingsStore.update { it.copy(fingerprintEnabled = false) }
+                    }
+                    onResult(false, res.error.userMessageFa)
+                }
             }
         }
     }
@@ -747,18 +834,46 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         val accId = settings.value.activeAccountId ?: return
         val dek = _activeDek.value ?: return
         val dbKey = activeDbKey ?: return
-        runCatching {
-            pinLock.finishBiometricEnrollment(accId, dek, dbKey, authenticatedCipher)
-            settingsStore.update { it.copy(fingerprintEnabled = true) }
-            emitToast("بازگشایی با اثر انگشت فعال شد.")
-        }.onFailure {
-            emitToast("فعال‌سازی اثر انگشت انجام نشد.")
+        when (val res = pinLock.finishBiometricEnrollment(accId, dek, dbKey, authenticatedCipher)) {
+            is AppResult.Ok -> {
+                settingsStore.update { it.copy(fingerprintEnabled = true) }
+                emitToast("بازگشایی با اثر انگشت فعال شد.")
+            }
+            is AppResult.Err -> {
+                if (res.error is AppError.BiometricInvalidated) {
+                    settingsStore.update { it.copy(fingerprintEnabled = false) }
+                }
+                emitToast(res.error.userMessageFa)
+            }
         }
     }
 
     fun disableFingerprint() {
-        pinLock.fingerprintEnabled = false
+        pinLock.clearBiometricEnrollment(settings.value.activeAccountId)
         settingsStore.update { it.copy(fingerprintEnabled = false) }
+    }
+
+    /**
+     * H-08: prepare a biometric cipher, and if the key was permanently
+     * invalidated (alias + blob already deleted by PinLockManager), sync
+     * the setting off and tell the user to re-enroll after PIN entry.
+     */
+    fun prepareBiometricEnrollCipher(): Cipher? {
+        val cipher = pinLock.prepareBiometricEnrollCipher(settings.value.activeAccountId)
+        if (cipher == null && pinLock.consumeBiometricInvalidationNotice()) {
+            settingsStore.update { it.copy(fingerprintEnabled = false) }
+            emitToast(AppError.BiometricInvalidated.userMessageFa)
+        }
+        return cipher
+    }
+
+    fun prepareBiometricUnlockCipher(accountId: String): Cipher? {
+        val cipher = pinLock.prepareBiometricUnlockCipher(accountId)
+        if (cipher == null && pinLock.consumeBiometricInvalidationNotice()) {
+            settingsStore.update { it.copy(fingerprintEnabled = false) }
+            emitToast(AppError.BiometricInvalidated.userMessageFa)
+        }
+        return cipher
     }
 
     // ---- Accounting Actions ----
@@ -946,8 +1061,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         container.notebookRepository?.computePerPersonPositions(debtList) ?: emptyList()
 
     fun decryptNoteSafe(note: NoteEntity): DecryptedNote {
-        val dek = _activeDek.value ?: return DecryptedNote(note, "", emptyList())
-        val repo = container.notebookRepository ?: return DecryptedNote(note, "", emptyList())
+        // H-05: no key/repository is a decrypt failure, not an empty note.
+        val dek = _activeDek.value
+            ?: return DecryptedNote(note, "", emptyList(), decryptFailed = true)
+        val repo = container.notebookRepository
+            ?: return DecryptedNote(note, "", emptyList(), decryptFailed = true)
         return repo.decryptNote(note, dek)
     }
 
@@ -1321,6 +1439,91 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * H-10: 'forgot password' from the sign-in step. Verifies the recovery
+     * key, sets the new account password, then wraps the recovered DEK/DB
+     * key under a new user-chosen PIN (4 or 6 digits) and opens the
+     * encrypted DB — the flow ends with real DB access, not a dead end.
+     */
+    fun resetPasswordWithRecoveryKeyAndSetPin(
+        email: String,
+        recoveryKey: String,
+        newPassword: String,
+        newPin: String,
+        onDone: (AppError?) -> Unit
+    ) {
+        if (!Regex("^(\\d{4}|\\d{6})$").matches(PersianFormat.toLatinDigits(newPin))) {
+            onDone(AppError.Validation("پین جدید باید دقیقاً ۴ یا ۶ رقم باشد."))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            when (val res = container.authPort.resetPasswordWithRecoveryKey(email, recoveryKey, newPassword)) {
+                is AppResult.Err -> onDone(res.error)
+                is AppResult.Ok -> {
+                    val session = res.value
+                    val accId = session.profile.id
+                    // Recover the DB key: recovery-wrapped bundle first,
+                    // then DEK-wrapped; generate only for a fresh account
+                    // with no existing DB file (never orphan existing data).
+                    val recovered = pinLock.unlockKeysWithRecoveryKey(accId, recoveryKey).getOrNull()
+                    val dbKey = recovered?.databaseKey
+                        ?: pinLock.unwrapDatabaseKeyWithDek(accId, session.dek)
+                        ?: run {
+                            val existingDbFile =
+                                LocketDatabase.databaseFileForAccount(getApplication(), accId)
+                            if (existingDbFile.exists()) {
+                                recovered?.zeroize()
+                                session.dek.fill(0)
+                                onDone(
+                                    AppError.Validation(
+                                        "کلید پایگاه‌داده قبلی این حساب بازیابی نشد. لطفاً از نسخه پشتیبان رمزنگاری‌شده استفاده کنید."
+                                    )
+                                )
+                                return@launch
+                            }
+                            pinLock.generateDatabaseKey()
+                        }
+                    val pinRes = pinLock.setPin(newPin)
+                    if (pinRes is AppResult.Err) {
+                        recovered?.zeroize()
+                        session.dek.fill(0)
+                        dbKey.fill(0)
+                        onDone(pinRes.error)
+                        return@launch
+                    }
+                    val wrapRes = pinLock.storePinWrappedKeys(accId, newPin, session.dek, dbKey)
+                    if (wrapRes is AppResult.Err) {
+                        recovered?.zeroize()
+                        session.dek.fill(0)
+                        dbKey.fill(0)
+                        onDone(wrapRes.error)
+                        return@launch
+                    }
+                    pinLock.storeDekWrappedDatabaseKey(accId, session.dek, dbKey)
+                    pinLock.storeRecoveryWrappedKeys(accId, recoveryKey, session.dek, dbKey)
+                    recovered?.accountDek?.fill(0)
+                    _profile.value = session.profile
+                    settingsStore.update {
+                        it.copy(
+                            activeAccountId = accId,
+                            activeDeviceId = session.deviceId,
+                            setupCompleted = true,
+                            setupStepIndex = 5
+                        )
+                    }
+                    val opened = openUnlockedSession(accId, session.dek, dbKey)
+                    if (opened) {
+                        container.accountingRepository?.ensureDefaultCategories(accId)
+                        emitToast("رمز عبور و پین جدید ثبت شد و پایگاه‌داده باز گردید.")
+                        onDone(null)
+                    } else {
+                        onDone(AppError.EncryptionFailed)
+                    }
+                }
+            }
+        }
+    }
+
     fun runMockSyncCycle() {
         val accId = settings.value.activeAccountId ?: return
         val devId = settings.value.activeDeviceId ?: "local"
@@ -1345,7 +1548,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         val db = container.database ?: return
         val displayName = _profile.value?.displayName.orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
-            val payload = EncryptedBackupManager.buildFullDatabasePayload(db, accId, dek)
+            // H-05: a record that fails to decrypt aborts the export loudly.
+            val payload = try {
+                EncryptedBackupManager.buildFullDatabasePayload(db, accId, dek)
+            } catch (e: com.example.core.backup.BackupDecryptException) {
+                onDone(null, AppError.BackupError(e.message ?: "پشتیبان ساخته نشد."))
+                return@launch
+            }
             val res = kotlinx.coroutines.withContext(Dispatchers.Default) {
                 EncryptedBackupManager.exportEncrypted(payload, passphrase, displayName)
             }
@@ -1378,7 +1587,17 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             when (res) {
                 is AppResult.Ok -> {
                     try {
-                        val summary = EncryptedBackupManager.restoreFullDatabasePayload(db, accId, dek, res.value.payloadJson)
+                        // H-06: enqueue applied rows for sync and reschedule
+                        // alarms from the restored reminders.
+                        val summary = EncryptedBackupManager.restoreFullDatabasePayload(
+                            db, accId, dek, res.value.payloadJson,
+                            onRecordChanged = { record -> container.enqueueSyncRecord(record) },
+                            afterRestore = {
+                                runCatching {
+                                    LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db)
+                                }
+                            }
+                        )
                         emitToast("بازیابی پشتیبان با موفقیت انجام شد (${PersianFormat.formatInt(summary.total)} رکورد).")
                         onDone(null)
                     } catch (t: Throwable) {

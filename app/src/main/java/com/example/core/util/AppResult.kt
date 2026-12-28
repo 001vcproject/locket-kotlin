@@ -47,6 +47,10 @@ sealed class AppError(val userMessageFa: String, val retryable: Boolean = false)
     data object WrongCurrentPassword :
         AppError("رمز عبور فعلی اشتباه است.", retryable = false)
 
+    /** H-08: biometric enrollment changed; the wrapped blob is gone and the user must re-enroll. */
+    data object BiometricInvalidated :
+        AppError("اثر انگشت دستگاه تغییر کرده است؛ قفل اثر انگشت غیرفعال شد. با پین وارد شوید و دوباره آن را فعال کنید.", retryable = false)
+
     data object EncryptionFailed :
         AppError("خطا در رمزنگاری یا رمزگشایی داده‌ها رخ داد.", retryable = false)
 

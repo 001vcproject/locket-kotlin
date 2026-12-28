@@ -59,12 +59,16 @@ class VaultRepository(
     fun decryptItem(entity: VaultItemEntity, dek: ByteArray): AppResult<DecryptedVaultItem> {
         val secretRes = CryptoEngine.decryptString(CipherPayload(entity.secretEncrypted, entity.secretIv), dek)
         val secret = secretRes.getOrNull() ?: return AppResult.Err(AppError.EncryptionFailed)
+        // H-05: a present-but-undecryptable notes/meta payload is a failure,
+        // never an empty fallback an edit could then save over the original.
         val notes = if (entity.notesEncrypted.isNotBlank()) {
-            CryptoEngine.decryptString(CipherPayload(entity.notesEncrypted, entity.notesIv), dek).getOrNull().orEmpty()
+            CryptoEngine.decryptString(CipherPayload(entity.notesEncrypted, entity.notesIv), dek)
+                .getOrNull() ?: return AppResult.Err(AppError.EncryptionFailed)
         } else ""
         val totp = if (entity.itemKind == "TOTP") {
             val metaStr = if (entity.totpMetaEncrypted.isNotBlank()) {
-                CryptoEngine.decryptString(CipherPayload(entity.totpMetaEncrypted, entity.totpMetaIv), dek).getOrNull()
+                CryptoEngine.decryptString(CipherPayload(entity.totpMetaEncrypted, entity.totpMetaIv), dek)
+                    .getOrNull() ?: return AppResult.Err(AppError.EncryptionFailed)
             } else null
             val meta = metaStr?.let { runCatching { JSONObject(it) }.getOrNull() }
             TotpConfig(

@@ -31,9 +31,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.data.AppThemeMode
 import com.example.core.notifications.LocketNotifications
@@ -73,9 +70,18 @@ class MainActivity : FragmentActivity() {
             }
             LocketTheme(darkTheme = useDarkTheme) {
                 com.example.ui.components.ScreenCaptureProtectionEffect(enabled = settings.screenProtectionEnabled)
-                LocketRootApp(vm, onExitApp = { finish() })
+                // H-01: explicit exit locks and closes the DB before finishing.
+                LocketRootApp(vm, onExitApp = { vm.lockForExit(); finish() })
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // H-01/H-02: auto-lock is process-scoped (ProcessLifecycleOwner in
+        // the ViewModel); rotation (isChangingConfigurations) never locks.
+        // Only a real finish locks here as a belt-and-braces explicit exit.
+        if (isFinishing) vm.lockForExit()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -104,24 +110,13 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
     val gate by vm.gate.collectAsStateWithLifecycle()
     val currentTab by vm.currentTab.collectAsStateWithLifecycle()
     val alerts by vm.alerts.collectAsStateWithLifecycle()
-    val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
     var lastBackPressMs by remember { mutableLongStateOf(0L) }
     var showSearchDialog by remember { mutableStateOf(false) }
     var showAlertsDialog by remember { mutableStateOf(false) }
 
-    // Track foreground/background for auto-lock and immediate Vault secret hiding
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> vm.onAppBackgrounded()
-                Lifecycle.Event.ON_START -> vm.onAppForegrounded()
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    // H-01: foreground/background auto-lock is handled at process scope
+    // by the ViewModel (ProcessLifecycleOwner + delayed job), not here.
 
     // Collect toast/snackbar feedback
     LaunchedEffect(Unit) {

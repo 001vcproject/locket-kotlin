@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -57,6 +57,7 @@ import com.example.ui.components.LocketListDivider
 import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.LtrText
+import com.example.ui.components.SecretTextField
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.VazirmatnFamily
@@ -82,7 +83,7 @@ fun SettingsScreen(vm: LocketViewModel) {
 
     fun enrollBiometric() {
         val activity = context as? FragmentActivity ?: return
-        val cipher = vm.pinLock.prepareBiometricEnrollCipher() ?: run {
+        val cipher = vm.prepareBiometricEnrollCipher() ?: run {
             vm.emitToast("سخت‌افزار اثر انگشت در این دستگاه آماده نیست.")
             return
         }
@@ -101,7 +102,9 @@ fun SettingsScreen(vm: LocketViewModel) {
             .setNegativeButtonText("انصراف")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build()
-        vm.markExternalActivityLaunched()
+        // H-02: BiometricPrompt is NOT an external-activity exemption; the
+        // old token exempted the next real backgrounding and kept vault
+        // reveals visible.
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
     }
 
@@ -370,6 +373,16 @@ fun SettingsScreen(vm: LocketViewModel) {
             }
         }
 
+
+        // H-13: permissions can be (re)requested after setup, in context,
+        // with denied-state UI and a system-settings fallback.
+        item {
+            LocketSectionHeader("مجوزهای دستگاه", accentColor = LocketColors.LiquidCyan)
+        }
+        item {
+            PermissionsSection(vm)
+        }
+
         // Synced vs Device-local Preferences with crisp badge pills
         item {
             LocketSectionHeader("تنظیمات عمومی", accentColor = LocketColors.AuroraMint)
@@ -463,7 +476,14 @@ fun SettingsScreen(vm: LocketViewModel) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("هر کد دعوت یک‌بارمصرف، مختص ایمیل دعوت‌شده و دارای اعتبار ۳۰ روزه است.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(value = email, onValueChange = { email = it; err = null }, label = { Text("ایمیل فرد دعوت‌شده") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = email, onValueChange = { email = it; err = null },
+                        label = { Text("ایمیل فرد دعوت‌شده") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email, autoCorrectEnabled = false
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Button(onClick = { vm.createInvite(email) { code, e -> createdCode = code; err = e?.userMessageFa } }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("صدور کد دعوت")
                     }
@@ -555,8 +575,8 @@ fun SettingsScreen(vm: LocketViewModel) {
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(value = cur, onValueChange = { cur = it }, label = { Text("رمز عبور فعلی") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = next, onValueChange = { next = it }, label = { Text("رمز عبور جدید") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    SecretTextField(value = cur, onValueChange = { cur = it }, label = "رمز عبور فعلی", modifier = Modifier.fillMaxWidth())
+                    SecretTextField(value = next, onValueChange = { next = it }, label = "رمز عبور جدید", modifier = Modifier.fillMaxWidth())
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
@@ -650,6 +670,7 @@ fun SettingsScreen(vm: LocketViewModel) {
         val createFileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.CreateDocument("application/octet-stream")
         ) { uri ->
+            vm.clearExternalActivityExemption()
             val content = exportedText
             if (uri != null && content != null) {
                 scope.launch(Dispatchers.IO) {
@@ -670,6 +691,7 @@ fun SettingsScreen(vm: LocketViewModel) {
         val openFileLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.OpenDocument()
         ) { uri ->
+            vm.clearExternalActivityExemption()
             if (uri != null) {
                 scope.launch(Dispatchers.IO) {
                     val text = runCatching {
@@ -704,14 +726,14 @@ fun SettingsScreen(vm: LocketViewModel) {
                         onSelect = { mode = it; err = null; preview = null }
                     )
                     Text("فایل پشتیبان (نسخه ۲) با رمز جداگانه رمزنگاری می‌شود و شامل تمام حساب‌ها، تراکنش‌ها، یادداشت‌ها، یادآورها، بدهی‌ها، پرداخت‌ها و گاوصندوق است (بدون پین، کلید دستگاه یا پیامک خام).", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(value = pass, onValueChange = { pass = it; err = null }, label = { Text("رمز فایل پشتیبان (حداقل ۶ نویسه)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    SecretTextField(value = pass, onValueChange = { pass = it; err = null }, label = "رمز فایل پشتیبان (حداقل ۶ نویسه)", modifier = Modifier.fillMaxWidth())
                     if (mode == 0) {
                         if (exportedText != null) {
                             Text("پشتیبان رمزنگاری‌شده آماده است (${PersianFormat.formatInt(exportedText!!.length)} نویسه).", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
                             Button(
                                 onClick = {
                                     val today = JalaliCalendar.today()
-                                    vm.markExternalActivityLaunched()
+                                    vm.markExternalActivityLaunched(com.example.ui.ExternalActivityKind.FILE_PICKER)
                                     createFileLauncher.launch("locket-backup-${today.year}-${today.month}-${today.day}.locketbak")
                                 },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -725,7 +747,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     } else {
                         OutlinedButton(
                             onClick = {
-                                vm.markExternalActivityLaunched()
+                                vm.markExternalActivityLaunched(com.example.ui.ExternalActivityKind.FILE_PICKER)
                                 openFileLauncher.launch(arrayOf("*/*"))
                             },
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -819,7 +841,17 @@ fun SettingsScreen(vm: LocketViewModel) {
             title = { Text("تأیید پین", fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(value = pin, onValueChange = { pin = PersianFormat.toLatinDigits(it).filter(Char::isDigit) }, label = { Text("پین فعلی") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = pin,
+                        onValueChange = { pin = PersianFormat.toLatinDigits(it).filter(Char::isDigit) },
+                        label = { Text("پین فعلی") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
+                        ),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
@@ -928,3 +960,225 @@ private fun SettingSwitchRow(
     }
 }
 
+
+
+/**
+ * H-13: SMS / notification / exact-alarm permissions after setup.
+ * Requests go through ActivityResult launchers with the scoped auto-lock
+ * exemption (H-02), denied states are shown explicitly, and permanent
+ * denial falls back to the system app-settings page.
+ */
+@Composable
+private fun PermissionsSection(vm: LocketViewModel) {
+    val context = LocalContext.current
+    val activity = context as? android.app.Activity
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
+    fun smsGranted(): Boolean =
+        androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.RECEIVE_SMS
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_SMS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun notifGranted(): Boolean =
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU ||
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    fun exactAlarmGranted(): Boolean =
+        android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S ||
+            runCatching {
+                context.getSystemService(android.app.AlarmManager::class.java)
+                    ?.canScheduleExactAlarms() == true
+            }.getOrDefault(false)
+
+    var smsOk by remember { mutableStateOf(smsGranted()) }
+    var notifOk by remember { mutableStateOf(notifGranted()) }
+    var exactOk by remember { mutableStateOf(exactAlarmGranted()) }
+    var smsRequested by remember { mutableStateOf(false) }
+    var notifRequested by remember { mutableStateOf(false) }
+
+    // Returning from system settings refreshes state and ends any exemption.
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                smsOk = smsGranted()
+                notifOk = notifGranted()
+                exactOk = exactAlarmGranted()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val smsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        vm.clearExternalActivityExemption()
+        smsRequested = true
+        smsOk = results[android.Manifest.permission.RECEIVE_SMS] == true &&
+            results[android.Manifest.permission.READ_SMS] == true
+    }
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        vm.clearExternalActivityExemption()
+        notifRequested = true
+        notifOk = granted || notifGranted()
+    }
+
+    fun openAppSettings() {
+        runCatching {
+            context.startActivity(
+                android.content.Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:${context.packageName}")
+                )
+            )
+        }
+    }
+
+    val smsState = com.example.ui.permissionUiState(
+        granted = smsOk,
+        hasRequested = smsRequested,
+        shouldShowRationale = activity?.shouldShowRequestPermissionRationale(
+            android.Manifest.permission.READ_SMS
+        ) == true
+    )
+    val notifState = com.example.ui.permissionUiState(
+        granted = notifOk,
+        hasRequested = notifRequested,
+        shouldShowRationale = activity?.shouldShowRequestPermissionRationale(
+            android.Manifest.permission.POST_NOTIFICATIONS
+        ) == true
+    )
+
+    GlassCard {
+        PermissionSettingsRow(
+            title = "پیامک‌های بانکی",
+            state = smsState,
+            grantedText = "دریافت غیرفعال و بدون تأخیر پیامک فعال است",
+            deniedText = "مجوز پیامک رد شده است؛ تراکنش‌ها خودکار ثبت نمی‌شوند",
+            onRequest = {
+                vm.markExternalActivityLaunched(
+                    com.example.ui.ExternalActivityKind.PERMISSION_REQUEST
+                )
+                smsLauncher.launch(
+                    arrayOf(
+                        android.Manifest.permission.RECEIVE_SMS,
+                        android.Manifest.permission.READ_SMS
+                    )
+                )
+            },
+            onOpenSettings = { openAppSettings() },
+            testTag = "settings_sms_permission"
+        )
+        LocketListDivider(insetStart = 4.dp)
+        PermissionSettingsRow(
+            title = "اعلان‌ها و یادآورها",
+            state = notifState,
+            grantedText = "مجوز اعلان فعال است",
+            deniedText = "مجوز اعلان رد شده است؛ یادآورها نمایش داده نمی‌شوند",
+            onRequest = {
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                    vm.markExternalActivityLaunched(
+                        com.example.ui.ExternalActivityKind.PERMISSION_REQUEST
+                    )
+                    notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    notifOk = true
+                }
+            },
+            onOpenSettings = { openAppSettings() },
+            testTag = "settings_notif_permission"
+        )
+        LocketListDivider(insetStart = 4.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text("زنگ دقیق یادآور", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (exactOk) "مجوز هشدار دقیق فعال است" else "هشدار دقیق فعال نیست؛ یادآور ممکن است با تأخیر برسد",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (exactOk) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.error
+                )
+            }
+            if (exactOk) {
+                LocketBadgePill("فعال ✓", LocketColors.AuroraMint)
+            } else {
+                FilledTonalButton(
+                    onClick = {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM
+                                    ).apply {
+                                        data = android.net.Uri.parse("package:${context.packageName}")
+                                    }
+                                )
+                            }.onFailure { openAppSettings() }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("تنظیم در سیستم") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PermissionSettingsRow(
+    title: String,
+    state: com.example.ui.PermissionUiState,
+    grantedText: String,
+    deniedText: String,
+    onRequest: () -> Unit,
+    onOpenSettings: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                when (state) {
+                    com.example.ui.PermissionUiState.GRANTED -> grantedText
+                    com.example.ui.PermissionUiState.NOT_REQUESTED -> "هنوز درخواست نشده است"
+                    else -> deniedText
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state == com.example.ui.PermissionUiState.DENIED ||
+                    state == com.example.ui.PermissionUiState.PERMANENTLY_DENIED
+                ) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        when (state) {
+            com.example.ui.PermissionUiState.GRANTED ->
+                LocketBadgePill("فعال ✓", LocketColors.AuroraMint)
+            com.example.ui.PermissionUiState.PERMANENTLY_DENIED ->
+                FilledTonalButton(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag(testTag)
+                ) { Text("تنظیمات سیستم") }
+            else ->
+                FilledTonalButton(
+                    onClick = onRequest,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag(testTag)
+                ) { Text("درخواست مجوز") }
+        }
+    }
+}

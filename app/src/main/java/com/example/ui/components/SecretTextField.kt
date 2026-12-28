@@ -1,0 +1,78 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+
+/**
+ * H-07: the one way secret text is entered — password keyboard, autocorrect
+ * off, masked by default with an explicit reveal toggle. Callers must hold
+ * the value in `remember`, never `rememberSaveable`, so secrets are not
+ * written into saved-instance-state.
+ */
+@Composable
+fun SecretTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    colors: TextFieldColors? = null,
+    keyboardType: KeyboardType = KeyboardType.Password,
+    testTag: String? = null
+) {
+    var revealed by remember { mutableStateOf(false) }
+    val fieldModifier = if (testTag != null) modifier.testTag(testTag) else modifier
+    val trailing: @Composable () -> Unit = {
+        IconButton(
+            onClick = { revealed = !revealed },
+            modifier = Modifier.heightIn(min = 48.dp)
+        ) {
+            Icon(
+                if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                contentDescription = if (revealed) "مخفی کردن" else "نمایش"
+            )
+        }
+    }
+    if (colors != null) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            singleLine = true,
+            colors = colors,
+            visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false),
+            trailingIcon = trailing,
+            modifier = fieldModifier
+        )
+    } else {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            label = { Text(label) },
+            singleLine = true,
+            visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType, autoCorrectEnabled = false),
+            trailingIcon = trailing,
+            modifier = fieldModifier
+        )
+    }
+}

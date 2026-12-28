@@ -27,8 +27,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
@@ -872,7 +872,7 @@ fun JalaliDatePickerDialog(
                     displayMonth = prev.month
                 }) {
                     Icon(
-                        Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        Icons.Rounded.KeyboardArrowRight, // H-11: prev month in RTL points right (non-mirrored)
                         contentDescription = "ماه قبل"
                     )
                 }
@@ -888,7 +888,7 @@ fun JalaliDatePickerDialog(
                     displayMonth = next.month
                 }) {
                     Icon(
-                        Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        Icons.Rounded.KeyboardArrowLeft, // H-11: next month in RTL points left (non-mirrored)
                         contentDescription = "ماه بعد"
                     )
                 }

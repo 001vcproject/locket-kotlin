@@ -347,8 +347,13 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
             }
         }
 
-        // Animated Cubic Bézier Balance Trend Chart
-        val trendPoints = transactions.filter { it.resultingBalanceRial != null }.sortedBy { it.occurredAt }.takeLast(16)
+        // H-12: per-day total of latest balances across included accounts
+        // (never raw resulting balances mixed between accounts).
+        val trendPoints = remember(transactions, accounts) {
+            com.example.modules.accounting.BalanceSeries
+                .perDayTotalLatestBalances(transactions, accounts)
+                .takeLast(16)
+        }
         if (trendPoints.size >= 2 && !settings.hideAmounts) {
             item {
                 AnimatedEntrance(delayMs = 130) {
@@ -366,7 +371,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                             )
                         }
                         Spacer(Modifier.height(14.dp))
-                        val pointRials = trendPoints.mapNotNull { it.resultingBalanceRial }
+                        val pointRials = trendPoints.map { it.second }
                         BalanceSparklineChart(
                             points = pointRials.map { it.toFloat() },
                             lineColor = MaterialTheme.colorScheme.primary,

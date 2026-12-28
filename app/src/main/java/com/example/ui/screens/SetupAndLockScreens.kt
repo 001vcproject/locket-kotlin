@@ -53,6 +53,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -81,6 +83,7 @@ import com.example.ui.components.LocketMarkBadge
 import com.example.ui.components.LocketPrimaryButton
 import com.example.ui.components.LtrText
 import com.example.ui.components.ScreenCaptureProtectionEffect
+import com.example.ui.components.SecretTextField
 import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.VazirmatnFamily
 import com.example.ui.theme.LocalLocketGlass
@@ -493,6 +496,7 @@ private fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
     var inviteCode by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var showForgotPassword by remember { mutableStateOf(false) }
     val fieldColors = locketTextFieldColors()
 
     GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
@@ -541,15 +545,14 @@ private fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
             modifier = Modifier.fillMaxWidth().testTag("setup_email")
         )
         Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
+        // H-07: password keyboard, autocorrect off, masked with reveal toggle.
+        SecretTextField(
             value = password,
             onValueChange = { password = it; errorText = null },
-            label = { Text("رمز عبور (حداقل ۸ نویسه)") },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
+            label = "رمز عبور (حداقل ۸ نویسه)",
             colors = fieldColors,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth().testTag("setup_password")
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "setup_password"
         )
         AnimatedVisibility(visible = !isSignInMode && hasAnyAccount) {
             Column {
@@ -561,6 +564,7 @@ private fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     colors = fieldColors,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -591,7 +595,167 @@ private fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
             },
             modifier = Modifier.testTag("setup_account_submit")
         )
+        // H-10: forgot-password flow on the sign-in step (recovery key ->
+        // new password -> new PIN -> DB access).
+        if (isSignInMode) {
+            Spacer(Modifier.height(4.dp))
+            TextButton(
+                onClick = { showForgotPassword = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .testTag("setup_forgot_password")
+            ) {
+                Text("رمز عبور را فراموش کرده‌ام", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
+    if (showForgotPassword) {
+        ForgotPasswordDialog(
+            initialEmail = email,
+            onDismiss = { showForgotPassword = false },
+            onSubmit = { forgotEmail, recoveryKey, newPassword, newPin, onErr ->
+                vm.resetPasswordWithRecoveryKeyAndSetPin(
+                    forgotEmail, recoveryKey, newPassword, newPin
+                ) { err ->
+                    if (err == null) showForgotPassword = false else onErr(err.userMessageFa)
+                }
+            }
+        )
+    }
+}
+
+/**
+ * H-10: recovery-key password reset ending with a new PIN. Secrets are
+ * held in remember (never saveable) and entered via [SecretTextField].
+ */
+@Composable
+internal fun ForgotPasswordDialog(
+    initialEmail: String,
+    onDismiss: () -> Unit,
+    onSubmit: (String, String, String, String, (String) -> Unit) -> Unit
+) {
+    var email by remember { mutableStateOf(initialEmail) }
+    var recoveryKey by remember { mutableStateOf("") }
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var newPin by remember { mutableStateOf("") }
+    var confirmPin by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        shape = com.example.ui.components.LocketDialogShape,
+        title = { Text("بازیابی رمز عبور با کلید بازیابی", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "کلید بازیابی یک‌بارنمایش را وارد کنید، رمز عبور جدید بسازید و یک پین ۴ یا ۶ رقمی جدید انتخاب کنید. داده‌های رمزنگاری‌شده حفظ و پایگاه‌داده باز می‌شود.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it; errorText = null },
+                    label = { Text("ایمیل") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email, autoCorrectEnabled = false
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("forgot_email")
+                )
+                SecretTextField(
+                    value = recoveryKey,
+                    onValueChange = { recoveryKey = it; errorText = null },
+                    label = "کلید بازیابی",
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "forgot_recovery_key"
+                )
+                SecretTextField(
+                    value = newPassword,
+                    onValueChange = { newPassword = it; errorText = null },
+                    label = "رمز عبور جدید (حداقل ۸ نویسه)",
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "forgot_new_password"
+                )
+                SecretTextField(
+                    value = confirmPassword,
+                    onValueChange = { confirmPassword = it; errorText = null },
+                    label = "تکرار رمز عبور جدید",
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "forgot_confirm_password"
+                )
+                OutlinedTextField(
+                    value = newPin,
+                    onValueChange = {
+                        newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6)
+                        errorText = null
+                    },
+                    label = { Text("پین جدید (۴ یا ۶ رقم)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("forgot_new_pin")
+                )
+                OutlinedTextField(
+                    value = confirmPin,
+                    onValueChange = {
+                        confirmPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6)
+                        errorText = null
+                    },
+                    label = { Text("تکرار پین جدید") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
+                    ),
+                    modifier = Modifier.fillMaxWidth().testTag("forgot_confirm_pin")
+                )
+                errorText?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    when {
+                        email.isBlank() || recoveryKey.isBlank() ->
+                            errorText = "ایمیل و کلید بازیابی را وارد کنید."
+                        newPassword.length < 8 ->
+                            errorText = "رمز عبور جدید باید حداقل ۸ نویسه باشد."
+                        newPassword != confirmPassword ->
+                            errorText = "رمز عبور جدید و تکرار آن یکسان نیستند."
+                        newPin.length != 4 && newPin.length != 6 ->
+                            errorText = "پین جدید باید دقیقاً ۴ یا ۶ رقم باشد."
+                        newPin != confirmPin ->
+                            errorText = "پین جدید و تکرار آن یکسان نیستند."
+                        else -> {
+                            busy = true
+                            errorText = null
+                            onSubmit(email, recoveryKey, newPassword, newPin) { err ->
+                                busy = false
+                                errorText = err
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("forgot_submit")
+            ) { Text("ثبت رمز و پین جدید") }
+        },
+        dismissButton = {
+            TextButton(
+                enabled = !busy,
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("انصراف") }
+        }
+    )
 }
 
 @Composable
@@ -710,7 +874,7 @@ private fun SetupPinStep(vm: LocketViewModel) {
             vm.advanceSetupStep(4)
             return
         }
-        val cipher = vm.pinLock.prepareBiometricEnrollCipher() ?: run {
+        val cipher = vm.prepareBiometricEnrollCipher() ?: run {
             vm.emitToast("سخت‌افزار اثر انگشت آماده نیست؛ می‌توانید بعداً از تنظیمات فعال کنید.")
             vm.advanceSetupStep(4)
             return
@@ -1055,7 +1219,7 @@ fun LockScreen(vm: LocketViewModel) {
     fun launchBiometric() {
         val activity = context as? FragmentActivity ?: return
         val accId = settings.activeAccountId ?: return
-        val cipher = vm.pinLock.prepareBiometricUnlockCipher(accId) ?: run {
+        val cipher = vm.prepareBiometricUnlockCipher(accId) ?: run {
             errorMsg = "اثر انگشت آماده نیست؛ لطفاً با پین وارد شوید."
             return
         }
@@ -1169,57 +1333,18 @@ fun LockScreen(vm: LocketViewModel) {
                 }
             }
 
-            // True circular frosted-glass numeric keypad (74dp × 74dp)
-            Column(
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"))
-                rows.forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                        row.forEach { digit ->
-                            KeypadCircleButton(
-                                label = PersianFormat.toPersianDigits(digit),
-                                onClick = { submitDigit(digit) }
-                            )
-                        }
+            // H-11: keypad is always LTR (1-2-3), even in forced RTL.
+            PinKeypad(
+                canShowBiometric = canShowBiometric,
+                onDigit = { submitDigit(it) },
+                onBackspace = {
+                    if (entered.isNotEmpty()) {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        entered = entered.dropLast(1)
                     }
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(22.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
-                        if (canShowBiometric) {
-                            IconButton(onClick = { launchBiometric() }, modifier = Modifier.size(64.dp)) {
-                                Icon(
-                                    Icons.Rounded.Fingerprint,
-                                    "ورود با اثر انگشت",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(34.dp)
-                                )
-                            }
-                        }
-                    }
-                    KeypadCircleButton(
-                        label = "۰",
-                        onClick = { submitDigit("0") }
-                    )
-                    Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
-                        IconButton(
-                            onClick = {
-                                if (entered.isNotEmpty()) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    entered = entered.dropLast(1)
-                                }
-                            },
-                            modifier = Modifier.size(64.dp)
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.Backspace, "پاک کردن رقم آخر", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                }
-            }
+                },
+                onBiometric = { launchBiometric() }
+            )
 
             TextButton(
                 onClick = { showForgotDialog = true },
@@ -1264,12 +1389,12 @@ fun LockScreen(vm: LocketViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (hasRecovery) {
-                            OutlinedTextField(
+                            SecretTextField(
                                 value = recoveryInput,
                                 onValueChange = { recoveryInput = it; err = null },
-                                label = { Text("کلید بازیابی") },
-                                singleLine = true,
-                                modifier = Modifier.fillMaxWidth().testTag("lock_recovery_key_input")
+                                label = "کلید بازیابی",
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "lock_recovery_key_input"
                             )
                             OutlinedTextField(
                                 value = newPin,
@@ -1347,8 +1472,71 @@ fun LockScreen(vm: LocketViewModel) {
     }
 }
 
+/**
+ * H-11: numeric PIN keypad forced to LayoutDirection.Ltr so rows render
+ * 1-2-3 / 4-5-6 / 7-8-9 left-to-right inside the RTL lock screen.
+ */
 @Composable
-private fun KeypadCircleButton(label: String, onClick: () -> Unit) {
+internal fun PinKeypad(
+    canShowBiometric: Boolean,
+    onDigit: (String) -> Unit,
+    onBackspace: () -> Unit,
+    onBiometric: () -> Unit
+) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val rows = listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"))
+            rows.forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
+                    row.forEach { digit ->
+                        KeypadCircleButton(
+                            label = PersianFormat.toPersianDigits(digit),
+                            testTag = "pin_key_$digit",
+                            onClick = { onDigit(digit) }
+                        )
+                    }
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
+                    if (canShowBiometric) {
+                        IconButton(onClick = onBiometric, modifier = Modifier.size(64.dp)) {
+                            Icon(
+                                Icons.Rounded.Fingerprint,
+                                "ورود با اثر انگشت",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(34.dp)
+                            )
+                        }
+                    }
+                }
+                KeypadCircleButton(
+                    label = "۰",
+                    testTag = "pin_key_0",
+                    onClick = { onDigit("0") }
+                )
+                Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
+                    IconButton(onClick = onBackspace, modifier = Modifier.size(64.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.Backspace,
+                            "پاک کردن رقم آخر",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeypadCircleButton(label: String, testTag: String? = null, onClick: () -> Unit) {
     val glass = LocalLocketGlass.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -1360,6 +1548,7 @@ private fun KeypadCircleButton(label: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .size(74.dp)
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale

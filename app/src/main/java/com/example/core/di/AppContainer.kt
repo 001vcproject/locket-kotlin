@@ -88,6 +88,9 @@ class AppContainer(val appContext: Context) {
         activeDeviceIdProvider = deviceIdProvider
     }
 
+    /** H-06: backup restore enqueues every applied row through the same sync hook. */
+    suspend fun enqueueSyncRecord(record: PlainSyncRecord) = enqueueIfUnlocked(record)
+
     private suspend fun enqueueIfUnlocked(record: PlainSyncRecord) {
         val dek = activeDekProvider() ?: return
         syncEngine.enqueueEncrypted(record, dek, activeDeviceIdProvider())

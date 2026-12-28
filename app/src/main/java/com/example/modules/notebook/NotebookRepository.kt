@@ -27,7 +27,14 @@ data class ChecklistItem(
 data class DecryptedNote(
     val entity: NoteEntity,
     val bodyText: String,
-    val checklistItems: List<ChecklistItem>
+    val checklistItems: List<ChecklistItem>,
+    /**
+     * H-05: true when the stored body could not be decrypted/parsed.
+     * bodyText/checklistItems are then meaningless placeholders and the
+     * editor must disable saving so the good ciphertext is never
+     * overwritten with an empty fallback.
+     */
+    val decryptFailed: Boolean = false
 ) {
     val checklistDoneCount: Int get() = checklistItems.count { it.checked }
     val checklistTotalCount: Int get() = checklistItems.size
@@ -108,9 +115,13 @@ class NotebookRepository(
 
     fun decryptNote(entity: NoteEntity, dek: ByteArray): DecryptedNote {
         val plain = CryptoEngine.decryptString(CipherPayload(entity.bodyEncrypted, entity.bodyIv), dek)
-            .getOrNull().orEmpty()
+            .getOrNull()
+            ?: return DecryptedNote(entity, "", emptyList(), decryptFailed = true)
         return if (entity.noteType == "CHECKLIST") {
-            val items = parseChecklistJson(plain)
+            // A decrypted-but-unparseable checklist is also a failure:
+            // saving the empty fallback would destroy the stored items.
+            val items = parseChecklistJsonStrict(plain)
+                ?: return DecryptedNote(entity, "", emptyList(), decryptFailed = true)
             DecryptedNote(entity, "", items)
         } else {
             DecryptedNote(entity, plain, emptyList())
@@ -334,9 +345,10 @@ class NotebookRepository(
             if (totalAmountRial < existing.paidAmountRial) {
                 return AppResult.Err(AppError.Validation("مبلغ کل نمی‌تواند کمتر از مبلغ پرداخت‌شده فعلی باشد."))
             }
-            val keepSchedule = existing.paidAmountRial > 0L && existing.itemKind == itemKind
+            // H-04: editing amount/date/count rebuilds the schedule (paid
+            // state is re-derived from active payments), instead of keeping
+            // a stale schedule whose reminders no longer match the debt.
             val updatedScheduleJson = when {
-                keepSchedule -> existing.installmentScheduleJson
                 itemKind == "INSTALLMENT_PLAN" && installmentCount > 1 ->
                     serializeInstallments(generateExactInstallmentSchedule(totalAmountRial, installmentCount, dueDate))
                 else -> "[]"
@@ -365,6 +377,7 @@ class NotebookRepository(
             )
             notebookDao.upsertDebt(updatedDebt)
             onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updatedDebt))
+            syncLinkedReminders(updatedDebt)
             return AppResult.Ok(updatedDebt)
         }
 
@@ -530,6 +543,8 @@ class NotebookRepository(
                 onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedTx))
             }
         }
+        // H-04: completing (or partially paying) completes/rebuilds linked reminders.
+        syncLinkedReminders(updatedDebt)
         AppResult.Ok(payment)
     }
 
@@ -554,6 +569,8 @@ class NotebookRepository(
             )
             notebookDao.upsertDebt(updatedDebt)
             onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updatedDebt))
+            // H-04: undo reopens reminders that payment had completed.
+            syncLinkedReminders(updatedDebt)
         }
         payment.linkedTransactionId?.let { txId ->
             accountingDao.findTransactionById(txId)?.let { tx ->
@@ -599,6 +616,102 @@ class NotebookRepository(
         val updated = debt.copy(status = newStatus, updatedAt = System.currentTimeMillis(), version = debt.version + 1)
         notebookDao.upsertDebt(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updated))
+        syncLinkedReminders(updated)
+    }
+
+    /**
+     * H-04: rebuilds every reminder linked to [debt] from its current
+     * state — called after pay, undo and edit. Settled/cleared debts (or a
+     * fully paid installment) complete their reminders and cancel alarms;
+     * reopened debts get their reminders back with fresh title, amount,
+     * due date and alarm. Reminders left over from a previous shape of the
+     * debt (e.g. installment plan edited into a plain debt) are removed.
+     */
+    suspend fun syncLinkedReminders(debt: DebtEntity) {
+        val now = System.currentTimeMillis()
+        val existing = notebookDao.getRemindersOnce(debt.accountId).filter {
+            it.linkedDebtId == debt.id || it.id == debt.linkedReminderId
+        }
+        val existingById = existing.associateBy { it.id }
+        val settled = debt.deleted || debt.status in listOf("SETTLED", "CLEARED", "RETURNED") ||
+            debt.paidAmountRial >= debt.totalAmountRial
+        val schedule = parseInstallments(debt.installmentScheduleJson)
+        val desired = mutableListOf<ReminderEntity>()
+        if (debt.itemKind == "INSTALLMENT_PLAN" && schedule.size > 1) {
+            val withPaid = deriveInstallmentsWithPaidState(
+                schedule, notebookDao.getActivePaymentsForDebt(debt.id)
+            )
+            withPaid.forEachIndexed { idx, inst ->
+                val remId = if (idx == 0) {
+                    debt.linkedReminderId ?: "${debt.id}_inst_1"
+                } else {
+                    "${debt.id}_inst_${idx + 1}"
+                }
+                val prev = existingById[remId]
+                desired.add(
+                    ReminderEntity(
+                        id = remId,
+                        accountId = debt.accountId,
+                        title = "قسط ${PersianFormat.formatInt(idx + 1)} از ${PersianFormat.formatInt(schedule.size)}: ${debt.title} (${debt.personName})",
+                        reminderType = ReminderKind.BILL_RENT.id,
+                        amountRial = inst.remainingRial,
+                        targetJalaliYear = inst.year,
+                        targetJalaliMonth = inst.month,
+                        targetJalaliDay = inst.day,
+                        anchorDay = debt.dueJalaliDay,
+                        hourOfDay = 9,
+                        minuteOfHour = 0,
+                        nextTriggerAt = JalaliCalendar.toEpochMillis(inst.date, 9, 0, 0),
+                        snoozedUntil = if (settled || inst.isPaid) null else prev?.snoozedUntil,
+                        completed = settled || inst.isPaid,
+                        linkedDebtId = debt.id,
+                        createdAt = prev?.createdAt ?: now,
+                        updatedAt = now,
+                        version = (prev?.version ?: 0L) + 1L
+                    )
+                )
+            }
+        } else {
+            val remId = debt.linkedReminderId ?: existing.firstOrNull()?.id ?: "${debt.id}_due"
+            val prev = existingById[remId]
+            desired.add(
+                ReminderEntity(
+                    id = remId,
+                    accountId = debt.accountId,
+                    title = "سررسید: ${debt.title} (${debt.personName})",
+                    reminderType = ReminderKind.BILL_RENT.id,
+                    amountRial = (debt.totalAmountRial - debt.paidAmountRial).coerceAtLeast(0L),
+                    targetJalaliYear = debt.dueJalaliYear,
+                    targetJalaliMonth = debt.dueJalaliMonth,
+                    targetJalaliDay = debt.dueJalaliDay,
+                    anchorDay = debt.dueJalaliDay,
+                    hourOfDay = 9,
+                    minuteOfHour = 0,
+                    nextTriggerAt = JalaliCalendar.toEpochMillis(
+                        JalaliDate(debt.dueJalaliYear, debt.dueJalaliMonth, debt.dueJalaliDay), 9, 0, 0
+                    ),
+                    snoozedUntil = if (settled) null else prev?.snoozedUntil,
+                    completed = settled,
+                    linkedDebtId = debt.id,
+                    createdAt = prev?.createdAt ?: now,
+                    updatedAt = now,
+                    version = (prev?.version ?: 0L) + 1L
+                )
+            )
+        }
+        val desiredIds = desired.map { it.id }.toSet()
+        for (stale in existing.filter { it.id !in desiredIds }) {
+            notebookDao.deleteReminderPermanently(stale.id)
+            reminderScheduler.cancel(stale.id)
+            onRecordChanged?.invoke(
+                SyncRecordSerializer.fromReminder(stale, deletedOverride = true, updatedAtOverride = now)
+            )
+        }
+        for (rem in desired) {
+            notebookDao.upsertReminder(rem)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(rem))
+            if (rem.completed) reminderScheduler.cancel(rem.id) else reminderScheduler.schedule(rem)
+        }
     }
 
     suspend fun rejectLinkSuggestion(accountId: String, transactionId: String, debtId: String) {
@@ -717,6 +830,19 @@ class NotebookRepository(
                 JalaliInstallment(index = i, year = due.year, month = due.month, day = due.day, amountRial = amt, paidRial = 0L)
             }
         }
+
+        /** Null when [json] is not a valid checklist array (H-05 failure detection). */
+        fun parseChecklistJsonStrict(json: String): List<ChecklistItem>? = runCatching {
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                ChecklistItem(
+                    id = o.optString("id", UUID.randomUUID().toString()),
+                    text = o.optString("text"),
+                    checked = o.optBoolean("checked", false)
+                )
+            }
+        }.getOrNull()
 
         fun parseChecklistJson(json: String): List<ChecklistItem> = runCatching {
             val arr = JSONArray(json)

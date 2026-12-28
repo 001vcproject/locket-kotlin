@@ -22,8 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -631,28 +629,12 @@ private fun MonthlyReportTab(
         vm.computeMonthlyReport(viewYear, viewMonth, transactions, categories)
     }
 
-    // U04: Accurate daily total balance trend = sum of each included account's latest bank-stated balance up to each day
+    // H-12: shared per-day total-of-latest-balances series (same as Home).
     val balanceSeries = remember(viewYear, viewMonth, transactions, accounts) {
-        val includedIds = accounts.filter { !it.deleted && !it.hidden && it.includeInTotal }.map { it.id }.toSet()
         val (mStart, mEnd) = JalaliCalendar.monthBoundsMillis(viewYear, viewMonth)
-        val withBal = transactions.filter { !it.deleted && !it.pendingApproval && it.bankAccountId in includedIds && it.resultingBalanceRial != null }
-            .sortedBy { it.occurredAt }
-        val latestByAcc = mutableMapOf<String, Long>()
-        // Seed with balances before the month started
-        for (tx in withBal) {
-            if (tx.occurredAt < mStart) latestByAcc[tx.bankAccountId] = tx.resultingBalanceRial!!
-        }
-        val monthPoints = mutableListOf<Pair<Int, Long>>()
-        val inMonthByDay = withBal.filter { it.occurredAt in mStart..mEnd }
-            .groupBy { JalaliCalendar.fromEpochMillis(it.occurredAt).day }
-            .toSortedMap()
-        for ((day, dayTxs) in inMonthByDay) {
-            for (tx in dayTxs) {
-                latestByAcc[tx.bankAccountId] = tx.resultingBalanceRial!!
-            }
-            monthPoints.add(day to latestByAcc.values.sum())
-        }
-        monthPoints
+        com.example.modules.accounting.BalanceSeries
+            .perDayTotalLatestBalances(transactions, accounts, mStart, mEnd)
+            .map { (day, total) -> day.day to total }
     }
 
     LazyColumn(
@@ -670,7 +652,7 @@ private fun MonthlyReportTab(
                     IconButton(onClick = {
                         val p = JalaliCalendar.addMonths(JalaliDate(viewYear, viewMonth, 1), -1)
                         viewYear = p.year; viewMonth = p.month
-                    }) { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "ماه قبل") }
+                    }) { Icon(Icons.Rounded.KeyboardArrowRight, "ماه قبل") // H-11: non-mirrored, RTL prev points right }
                     AnimatedContent(
                         targetState = "${JalaliCalendar.monthName(viewMonth)} ${PersianFormat.toPersianDigits(viewYear.toString())}",
                         transitionSpec = { fadeIn(LocketMotion.smoothTween(180)) togetherWith fadeOut(LocketMotion.smoothTween(120)) },
@@ -681,7 +663,7 @@ private fun MonthlyReportTab(
                     IconButton(onClick = {
                         val n = JalaliCalendar.addMonths(JalaliDate(viewYear, viewMonth, 1), 1)
                         viewYear = n.year; viewMonth = n.month
-                    }) { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "ماه بعد") }
+                    }) { Icon(Icons.Rounded.KeyboardArrowLeft, "ماه بعد") // H-11: non-mirrored, RTL next points left }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -821,8 +803,31 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
     val progress by vm.importProgress.collectAsStateWithLifecycle()
     var sender by remember { mutableStateOf("") }
     var text by remember { mutableStateOf(prefillText) }
+    // H-13: request SMS permission in context, with system-settings fallback.
+    var smsGranted by remember {
+        mutableStateOf(
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_SMS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context, android.Manifest.permission.RECEIVE_SMS
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var smsRequested by remember { mutableStateOf(false) }
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        vm.clearExternalActivityExemption()
+        smsRequested = true
+        smsGranted = results[android.Manifest.permission.READ_SMS] == true &&
+            results[android.Manifest.permission.RECEIVE_SMS] == true
+    }
 
+    // H-02: the SMS text file picker is a real ActivityResult launch, so it
+    // gets the scoped exemption and clears it on result.
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        vm.clearExternalActivityExemption()
         if (uri != null) {
             runCatching {
                 context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
@@ -844,6 +849,46 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (!smsGranted) {
+                    Text(
+                        if (smsRequested) {
+                            "مجوز پیامک رد شده است؛ بدون آن فقط ورود دستی ممکن است. می‌توانید از تنظیمات سیستم مجوز را فعال کنید."
+                        } else {
+                            "برای دریافت خودکار پیامک‌های بانکی، مجوز پیامک لازم است."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (smsRequested) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            if (smsRequested) {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                            android.net.Uri.parse("package:${context.packageName}")
+                                        )
+                                    )
+                                }
+                            } else {
+                                vm.markExternalActivityLaunched(
+                                    com.example.ui.ExternalActivityKind.PERMISSION_REQUEST
+                                )
+                                smsPermissionLauncher.launch(
+                                    arrayOf(
+                                        android.Manifest.permission.RECEIVE_SMS,
+                                        android.Manifest.permission.READ_SMS
+                                    )
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .testTag("sms_permission_request")
+                    ) {
+                        Text(if (smsRequested) "باز کردن تنظیمات سیستم" else "درخواست مجوز پیامک")
+                    }
+                }
                 FilledTonalButton(
                     enabled = !progress.active,
                     onClick = { vm.importLastThreeMonthsSms() },
@@ -870,7 +915,12 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedButton(
-                    onClick = { filePicker.launch(arrayOf("text/*")) },
+                    onClick = {
+                        vm.markExternalActivityLaunched(
+                            com.example.ui.ExternalActivityKind.FILE_PICKER
+                        )
+                        filePicker.launch(arrayOf("text/*"))
+                    },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) {
                     Icon(Icons.Rounded.FileOpen, null, Modifier.size(18.dp))

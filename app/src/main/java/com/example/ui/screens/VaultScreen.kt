@@ -20,7 +20,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +46,7 @@ import com.example.ui.components.LocketHeaderBar
 import com.example.ui.components.LocketIconTile
 import com.example.ui.components.LtrText
 import com.example.ui.components.ScreenCaptureProtectionEffect
+import com.example.ui.components.SecretTextField
 import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.LocalLocketGlass
@@ -68,6 +68,8 @@ fun VaultScreen(vm: LocketViewModel) {
     var filterTab by remember { mutableStateOf("ALL") } // ALL, LOGIN, TOTP, TOKEN, TRASH
     var query by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
+    var detailItem by remember { mutableStateOf<VaultItemEntity?>(null) }
+    var editingItem by remember { mutableStateOf<VaultItemEntity?>(null) }
     var showGenerator by remember { mutableStateOf(false) }
     var tickSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
 
@@ -165,6 +167,7 @@ fun VaultScreen(vm: LocketViewModel) {
                         isDuplicate = item.id in duplicateIds,
                         tickSec = tickSec,
                         revealEpoch = revealEpoch,
+                        onOpenDetail = { detailItem = item },
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -183,6 +186,55 @@ fun VaultScreen(vm: LocketViewModel) {
         )
     }
 
+    // H-09: detail view (notes displayed, username copyable) + edit flow.
+    detailItem?.let { item ->
+        val decrypted by produceState<com.example.modules.vault.DecryptedVaultItem?>(
+            initialValue = null, item.id, item.updatedAt
+        ) {
+            value = withContext(Dispatchers.Default) { vm.decryptVaultItemSafe(item) }
+        }
+        VaultItemDetailDialog(
+            title = item.title,
+            username = item.usernameOrLabel,
+            website = item.websiteOrApp,
+            notes = decrypted?.notes.orEmpty(),
+            secret = decrypted?.secret.orEmpty(),
+            decryptFailed = decrypted == null,
+            onCopyUsername = { vm.copySecret("نام کاربری", item.usernameOrLabel) },
+            onCopySecret = {
+                decrypted?.secret?.let { vm.copySecret(item.title, it) }
+            },
+            onEdit = {
+                editingItem = item
+                detailItem = null
+            },
+            onDismiss = { detailItem = null }
+        )
+    }
+
+    editingItem?.let { item ->
+        val decrypted by produceState<com.example.modules.vault.DecryptedVaultItem?>(
+            initialValue = null, item.id, item.updatedAt
+        ) {
+            value = withContext(Dispatchers.Default) { vm.decryptVaultItemSafe(item) }
+        }
+        if (decrypted != null) {
+            AddVaultItemDialog(
+                existing = item,
+                initialDecrypted = decrypted,
+                onDismiss = { editingItem = null },
+                onSave = { kind, title, user, site, secret, notes, algo, digits, period, onErr ->
+                    vm.saveVaultItem(
+                        kind, title, user, site, secret, notes, algo, digits, period,
+                        existing = item
+                    ) { err ->
+                        if (err == null) editingItem = null else onErr(err.userMessageFa)
+                    }
+                }
+            )
+        }
+    }
+
     if (showGenerator) {
         PasswordGeneratorDialog(
             onDismiss = { showGenerator = false },
@@ -198,6 +250,7 @@ private fun VaultItemCard(
     isDuplicate: Boolean,
     tickSec: Long,
     revealEpoch: Long,
+    onOpenDetail: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -250,6 +303,7 @@ private fun VaultItemCard(
     GlassCard(
         elevated = item.favorite,
         accentTint = if (item.favorite) MaterialTheme.colorScheme.primary else null,
+        onClick = if (item.trashed) null else onOpenDetail,
         modifier = modifier
     ) {
         Row(
@@ -288,6 +342,18 @@ private fun VaultItemCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        // H-09: username is copyable.
+                        IconButton(
+                            onClick = { vm.copySecret("نام کاربری", item.usernameOrLabel) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.ContentCopy,
+                                "کپی نام کاربری",
+                                modifier = Modifier.size(16.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
                 if (item.websiteOrApp.isNotBlank()) {
@@ -463,29 +529,43 @@ private fun VaultItemCard(
 }
 
 @Composable
-private fun AddVaultItemDialog(
+internal fun AddVaultItemDialog(
+    existing: VaultItemEntity? = null,
+    initialDecrypted: com.example.modules.vault.DecryptedVaultItem? = null,
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, TotpAlgorithm, Int, Int, (String) -> Unit) -> Unit
 ) {
-    var kind by rememberSaveable { mutableStateOf("LOGIN") }
-    var title by rememberSaveable { mutableStateOf("") }
-    var user by rememberSaveable { mutableStateOf("") }
-    var site by rememberSaveable { mutableStateOf("") }
-    var secret by rememberSaveable { mutableStateOf("") }
-    var notes by rememberSaveable { mutableStateOf("") }
-    var otpAuthUri by rememberSaveable { mutableStateOf("") }
-    var algo by remember { mutableStateOf(TotpAlgorithm.SHA1) }
-    var digits by rememberSaveable { mutableIntStateOf(6) }
+    // H-07: secrets live in remember, never rememberSaveable (saved state).
+    var kind by remember(existing?.id) { mutableStateOf(existing?.itemKind ?: "LOGIN") }
+    var title by remember(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
+    var user by remember(existing?.id) { mutableStateOf(existing?.usernameOrLabel.orEmpty()) }
+    var site by remember(existing?.id) { mutableStateOf(existing?.websiteOrApp.orEmpty()) }
+    var secret by remember(existing?.id) { mutableStateOf(initialDecrypted?.secret.orEmpty()) }
+    var notes by remember(existing?.id) { mutableStateOf(initialDecrypted?.notes.orEmpty()) }
+    var otpAuthUri by remember(existing?.id) { mutableStateOf("") }
+    var algo by remember(existing?.id) {
+        mutableStateOf(initialDecrypted?.totpConfig?.algorithm ?: TotpAlgorithm.SHA1)
+    }
+    var digits by remember(existing?.id) {
+        mutableIntStateOf(initialDecrypted?.totpConfig?.digits ?: 6)
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
 
-    val dirty = title.isNotBlank() || user.isNotBlank() || site.isNotBlank() ||
-        secret.isNotBlank() || notes.isNotBlank() || otpAuthUri.isNotBlank()
+    val dirty = if (existing == null) {
+        title.isNotBlank() || user.isNotBlank() || site.isNotBlank() ||
+            secret.isNotBlank() || notes.isNotBlank() || otpAuthUri.isNotBlank()
+    } else {
+        title != existing.title || user != existing.usernameOrLabel ||
+            site != existing.websiteOrApp ||
+            secret != initialDecrypted?.secret.orEmpty() ||
+            notes != initialDecrypted?.notes.orEmpty() || otpAuthUri.isNotBlank()
+    }
 
     AlertDialog(
         onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
         shape = LocketDialogShape,
-        title = { Text("افزودن به گاوصندوق", fontWeight = FontWeight.Bold) },
+        title = { Text(if (existing != null) "ویرایش مورد گاوصندوق" else "افزودن به گاوصندوق", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -497,7 +577,7 @@ private fun AddVaultItemDialog(
                     }
                 }
                 if (kind == "TOTP") {
-                    OutlinedTextField(
+                    SecretTextField(
                         value = otpAuthUri,
                         onValueChange = {
                             otpAuthUri = it
@@ -511,8 +591,7 @@ private fun AddVaultItemDialog(
                                 errorText = null
                             }
                         },
-                        label = { Text("لینک otpauth:// (اختیاری)") },
-                        singleLine = true,
+                        label = "لینک otpauth:// (اختیاری)",
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
@@ -521,7 +600,14 @@ private fun AddVaultItemDialog(
                 if (kind == "LOGIN") {
                     OutlinedTextField(value = site, onValueChange = { site = it }, label = { Text("وب‌سایت یا اپ") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
-                OutlinedTextField(value = secret, onValueChange = { secret = it; errorText = null }, label = { Text(if (kind == "TOTP") "کلید Base32" else "رمز / توکن") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                // H-07: masked, password keyboard, reveal toggle.
+                SecretTextField(
+                    value = secret,
+                    onValueChange = { secret = it; errorText = null },
+                    label = if (kind == "TOTP") "کلید Base32" else "رمز / توکن",
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "vault_secret_input"
+                )
                 if (kind == "TOTP") {
                     Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(TotpAlgorithm.SHA1, TotpAlgorithm.SHA256, TotpAlgorithm.SHA512).forEach { a ->
@@ -539,7 +625,7 @@ private fun AddVaultItemDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(kind, title, user, site, secret, notes, algo, digits, 30) { errorText = it } }) {
+            Button(onClick = { onSave(kind, title, user, site, secret, notes, algo, digits, initialDecrypted?.totpConfig?.periodSeconds ?: 30) { errorText = it } }) {
                 Text("ذخیره امن")
             }
         },
@@ -639,5 +725,105 @@ private fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> U
         },
         confirmButton = { Button(onClick = { onCopy(generated); onDismiss() }) { Text("کپی رمز") } },
         dismissButton = { TextButton(onClick = { regen() }) { Text("ساخت مجدد") } }
+    )
+}
+
+
+/**
+ * H-09: vault item detail — notes are displayed here (they were stored but
+ * never shown), username and secret are copyable, and edit opens the same
+ * dialog used for adding, prefilled from the decrypted item.
+ */
+@Composable
+internal fun VaultItemDetailDialog(
+    title: String,
+    username: String,
+    website: String,
+    notes: String,
+    secret: String,
+    decryptFailed: Boolean = false,
+    onCopyUsername: () -> Unit,
+    onCopySecret: () -> Unit,
+    onEdit: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var revealed by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = LocketDialogShape,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (decryptFailed) {
+                    Text(
+                        "این مورد قابل رمزگشایی نیست؛ ویرایش غیرفعال است تا داده اصلی از بین نرود.",
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (username.isNotBlank()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("نام کاربری", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LtrText(username, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        IconButton(onClick = onCopyUsername) {
+                            Icon(Icons.Rounded.ContentCopy, "کپی نام کاربری")
+                        }
+                    }
+                }
+                if (website.isNotBlank()) {
+                    Column {
+                        Text("وب‌سایت یا اپ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LtrText(website, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (!decryptFailed) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("رمز / توکن", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LtrText(
+                                if (revealed) secret else "••••••••••••",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                        IconButton(onClick = { revealed = !revealed }) {
+                            Icon(
+                                if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                if (revealed) "مخفی کردن" else "نمایش"
+                            )
+                        }
+                        IconButton(onClick = onCopySecret) {
+                            Icon(Icons.Rounded.ContentCopy, "کپی رمز")
+                        }
+                    }
+                }
+                if (notes.isNotBlank()) {
+                    Column {
+                        Text("یادداشت", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(notes, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onEdit,
+                enabled = !decryptFailed,
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) { Text("ویرایش") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") }
+        }
     )
 }

@@ -4,7 +4,9 @@ import androidx.room.withTransaction
 import com.example.core.crypto.CipherPayload
 import com.example.core.crypto.CryptoEngine
 import com.example.core.data.*
+import com.example.core.sync.PlainSyncRecord
 import com.example.core.sync.SyncRecordSerializer
+import com.example.modules.accounting.DefaultCategories
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
 import org.json.JSONArray
@@ -23,7 +25,9 @@ data class BackupPreview(
     val senderCount: Int = 0,
     val bankAccountCount: Int = 0,
     val categoryCount: Int = 0,
-    val debtPaymentCount: Int = 0
+    val debtPaymentCount: Int = 0,
+    val suggestionRuleCount: Int = 0,
+    val rejectedLinkCount: Int = 0
 )
 
 data class BackupRestoreSummary(
@@ -35,13 +39,21 @@ data class BackupRestoreSummary(
     val restoredReminders: Int = 0,
     val restoredDebts: Int = 0,
     val restoredDebtPayments: Int = 0,
-    val restoredVaultItems: Int = 0
+    val restoredVaultItems: Int = 0,
+    val restoredSuggestionRules: Int = 0,
+    val restoredRejectedLinks: Int = 0,
+    /** Rows skipped because the local row is newer (H-06 merge). */
+    val skippedNewerLocal: Int = 0
 ) {
     val total: Int
         get() = restoredSenders + restoredBankAccounts + restoredCategories +
             restoredTransactions + restoredNotes + restoredReminders +
-            restoredDebts + restoredDebtPayments + restoredVaultItems
+            restoredDebts + restoredDebtPayments + restoredVaultItems +
+            restoredSuggestionRules + restoredRejectedLinks
 }
+
+/** H-05: a stored payload could not be decrypted; export must fail loudly. */
+class BackupDecryptException(message: String) : IllegalStateException(message)
 
 data class DecryptedBackup(
     val preview: BackupPreview,
@@ -86,6 +98,8 @@ object EncryptedBackupManager {
                 put("debts", sanitized.optJSONArray("debts")?.length() ?: 0)
                 put("debtPayments", sanitized.optJSONArray("debtPayments")?.length() ?: 0)
                 put("vault", sanitized.optJSONArray("vault")?.length() ?: 0)
+                put("suggestionRules", sanitized.optJSONArray("suggestionRules")?.length() ?: 0)
+                put("rejectedLinks", sanitized.optJSONArray("rejectedLinks")?.length() ?: 0)
             })
             put("data", sanitized)
         }
@@ -138,7 +152,9 @@ object EncryptedBackupManager {
                 senderCount = counts.optInt("senders", 0),
                 bankAccountCount = counts.optInt("bankAccounts", 0),
                 categoryCount = counts.optInt("categories", 0),
-                debtPaymentCount = counts.optInt("debtPayments", 0)
+                debtPaymentCount = counts.optInt("debtPayments", 0),
+                suggestionRuleCount = counts.optInt("suggestionRules", 0),
+                rejectedLinkCount = counts.optInt("rejectedLinks", 0)
             )
             val data = stripForbiddenKeys(envelope.optJSONObject("data") ?: JSONObject())
             AppResult.Ok(DecryptedBackup(preview, data))
@@ -164,9 +180,11 @@ object EncryptedBackupManager {
         val notes = db.notebookDao().getNotesOnce(accountId)
         val reminders = db.notebookDao().getRemindersOnce(accountId)
         val debts = db.notebookDao().getDebtsOnce(accountId)
-        val payments = debts.flatMap { d -> db.notebookDao().getActivePaymentsForDebt(d.id) }
-            .distinctBy { it.id }
+        // H-06: include undone payments, suggestion rules and rejected links.
+        val payments = db.notebookDao().getPaymentsOnce(accountId)
         val vaultItems = db.vaultDao().getVaultItemsOnce(accountId)
+        val suggestionRules = db.accountingDao().getSuggestionRules(accountId)
+        val rejectedLinks = db.notebookDao().getRejectedLinks(accountId)
 
         return JSONObject().apply {
             put("senders", JSONArray().apply {
@@ -185,10 +203,14 @@ object EncryptedBackupManager {
                 notes.forEach { n ->
                     val obj = JSONObject(SyncRecordSerializer.fromNote(n).jsonPayload)
                     // Decrypt body/checklist JSON into backup envelope so cross-account restore works cleanly
+                    // H-05: never export an empty fallback for a note that
+                    // failed to decrypt — restore would overwrite good data.
                     val bodyPlain = CryptoEngine.decryptString(
                         CipherPayload(n.bodyEncrypted, n.bodyIv),
                         dek
-                    ).getOrNull().orEmpty()
+                    ).getOrNull() ?: throw BackupDecryptException(
+                        "یادداشت «${n.title}» قابل رمزگشایی نیست و پشتیبان ساخته نشد تا داده سالم با مقدار خالی جایگزین نشود."
+                    )
                     obj.remove("bodyEncrypted")
                     obj.remove("bodyIv")
                     obj.put("bodyPlain", bodyPlain)
@@ -207,15 +229,22 @@ object EncryptedBackupManager {
             put("vault", JSONArray().apply {
                 vaultItems.forEach { v ->
                     val obj = JSONObject(SyncRecordSerializer.fromVaultItem(v).jsonPayload)
+                    // H-05: fail loudly instead of exporting empty secrets/notes.
                     val secretPlain = CryptoEngine.decryptString(CipherPayload(v.secretEncrypted, v.secretIv), dek)
-                        .getOrNull().orEmpty()
+                        .getOrNull() ?: throw BackupDecryptException(
+                        "مورد گاوصندوق «${v.title}» قابل رمزگشایی نیست و پشتیبان ساخته نشد."
+                    )
                     val totpMetaPlain = if (v.totpMetaEncrypted.isNotEmpty() && v.totpMetaIv.isNotEmpty()) {
                         CryptoEngine.decryptString(CipherPayload(v.totpMetaEncrypted, v.totpMetaIv), dek)
-                            .getOrNull().orEmpty()
+                            .getOrNull() ?: throw BackupDecryptException(
+                            "تنظیمات TOTP مورد «${v.title}» قابل رمزگشایی نیست و پشتیبان ساخته نشد."
+                        )
                     } else ""
                     val notesPlain = if (v.notesEncrypted.isNotEmpty() && v.notesIv.isNotEmpty()) {
                         CryptoEngine.decryptString(CipherPayload(v.notesEncrypted, v.notesIv), dek)
-                            .getOrNull().orEmpty()
+                            .getOrNull() ?: throw BackupDecryptException(
+                            "یادداشت مورد گاوصندوق «${v.title}» قابل رمزگشایی نیست و پشتیبان ساخته نشد."
+                        )
                     } else ""
                     obj.remove("secretEncrypted"); obj.remove("secretIv")
                     obj.remove("totpMetaEncrypted"); obj.remove("totpMetaIv")
@@ -226,18 +255,78 @@ object EncryptedBackupManager {
                     put(obj)
                 }
             })
+            put("suggestionRules", JSONArray().apply {
+                suggestionRules.forEach { r ->
+                    put(JSONObject()
+                        .put("id", r.id).put("matchKey", r.matchKey)
+                        .put("categoryId", r.categoryId).put("hitCount", r.hitCount)
+                        .put("updatedAt", r.updatedAt))
+                }
+            })
+            put("rejectedLinks", JSONArray().apply {
+                rejectedLinks.forEach { r ->
+                    put(JSONObject()
+                        .put("transactionId", r.transactionId).put("debtId", r.debtId)
+                        .put("rejectedAt", r.rejectedAt))
+                }
+            })
         }
     }
 
     /**
-     * Transactionally and idempotently restores ALL 9 record types into [db] for [accountId],
-     * preserving original IDs, trash state, metadata, checklists, TOTP settings, and debt payments.
+     * H-06 merge rule: an incoming row replaces the local one only when it
+     * is strictly newer — higher version, or equal version with a later
+     * updatedAt. Equal rows are skipped, making restore idempotent and
+     * never overwriting newer local edits with an older backup.
+     */
+    fun shouldApplyRestored(
+        existingVersion: Long?,
+        existingUpdatedAt: Long?,
+        incomingVersion: Long,
+        incomingUpdatedAt: Long
+    ): Boolean {
+        if (existingVersion == null) return true
+        if (incomingVersion != existingVersion) return incomingVersion > existingVersion
+        return incomingUpdatedAt > (existingUpdatedAt ?: Long.MIN_VALUE)
+    }
+
+    private val defaultCategorySuffixes: Set<String> by lazy {
+        DefaultCategories.createDefaults("", 0L).map { it.id.removePrefix("_") }.toSet()
+    }
+
+    /**
+     * H-06: default-category IDs embed the owning account
+     * (`<accountId>_exp_food`). Restoring into another account must remap
+     * the prefix, or the restored defaults duplicate the new account's own
+     * defaults under foreign IDs. Custom (UUID) IDs are kept as-is.
+     */
+    fun remapCategoryId(categoryId: String?, accountId: String): String? {
+        if (categoryId.isNullOrBlank()) return categoryId
+        val suffix = defaultCategorySuffixes.firstOrNull { suffix ->
+            categoryId == suffix || categoryId.endsWith("_$suffix")
+        } ?: return categoryId
+        return "${accountId}_$suffix"
+    }
+
+    /**
+     * Transactionally restores all record types into [db] for [accountId]
+     * (H-06):
+     * - merge by version/updatedAt — newer local rows are never overwritten;
+     * - default-category ID prefixes are remapped to [accountId] (also in
+     *   transaction and suggestion-rule references);
+     * - suggestion rules and rejected links are included;
+     * - every applied row is reported to [onRecordChanged] so the caller
+     *   enqueues it for sync, and [afterRestore] runs last so the caller
+     *   reschedules alarms from the restored reminders.
+     * Backups in format v2 without the newer arrays still restore.
      */
     suspend fun restoreFullDatabasePayload(
         db: LocketDatabase,
         accountId: String,
         dek: ByteArray,
-        data: JSONObject
+        data: JSONObject,
+        onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
+        afterRestore: (suspend () -> Unit)? = null
     ): BackupRestoreSummary {
         var rSenders = 0
         var rAccounts = 0
@@ -248,33 +337,42 @@ object EncryptedBackupManager {
         var rDebts = 0
         var rPayments = 0
         var rVault = 0
+        var rRules = 0
+        var rRejected = 0
+        var skipped = 0
         val now = System.currentTimeMillis()
+        val appliedRecords = mutableListOf<PlainSyncRecord>()
 
         db.withTransaction {
             data.optJSONArray("senders")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
-                    db.accountingDao().upsertSender(
-                        BankSenderEntity(
-                            id = id,
-                            accountId = accountId,
-                            senderAddress = o.getString("senderAddress"),
-                            bankId = o.getString("bankId"),
-                            status = o.optString("status", "PENDING"),
-                            autoApproved = o.optBoolean("autoApproved", false),
-                            lastBalanceRial = o.optLongOrNull("lastBalanceRial"),
-                            lastAmountRial = o.optLongOrNull("lastAmountRial"),
-                            lastDirection = o.optStringOrNull("lastDirection"),
-                            lastMessageAt = o.optLong("lastMessageAt", 0L),
-                            messageCount = o.optInt("messageCount", 0),
-                            maskedTail = o.optStringOrNull("maskedTail"),
-                            createdAt = o.optLong("createdAt", now),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val entity = BankSenderEntity(
+                        id = id,
+                        accountId = accountId,
+                        senderAddress = o.getString("senderAddress"),
+                        bankId = o.getString("bankId"),
+                        status = o.optString("status", "PENDING"),
+                        autoApproved = o.optBoolean("autoApproved", false),
+                        lastBalanceRial = o.optLongOrNull("lastBalanceRial"),
+                        lastAmountRial = o.optLongOrNull("lastAmountRial"),
+                        lastDirection = o.optStringOrNull("lastDirection"),
+                        lastMessageAt = o.optLong("lastMessageAt", 0L),
+                        messageCount = o.optInt("messageCount", 0),
+                        maskedTail = o.optStringOrNull("maskedTail"),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = o.optLong("updatedAt", now),
+                        version = o.optLong("version", 1L),
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    val existing = db.accountingDao().findSenderById(id)
+                        ?: db.accountingDao().findSender(accountId, entity.senderAddress)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
+                        skipped++; continue
+                    }
+                    db.accountingDao().upsertSender(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromSender(entity))
                     rSenders++
                 }
             }
@@ -283,23 +381,27 @@ object EncryptedBackupManager {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
-                    db.accountingDao().upsertBankAccount(
-                        BankAccountEntity(
-                            id = id,
-                            accountId = accountId,
-                            bankId = o.getString("bankId"),
-                            displayName = o.getString("displayName"),
-                            maskedTail = o.optString("maskedTail", "0000"),
-                            latestBalanceRial = o.optLong("latestBalanceRial", 0L),
-                            latestBalanceAt = o.optLong("latestBalanceAt", 0L),
-                            includeInTotal = o.optBoolean("includeInTotal", true),
-                            hidden = o.optBoolean("hidden", false),
-                            createdAt = o.optLong("createdAt", now),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val entity = BankAccountEntity(
+                        id = id,
+                        accountId = accountId,
+                        bankId = o.getString("bankId"),
+                        displayName = o.getString("displayName"),
+                        maskedTail = o.optString("maskedTail", "0000"),
+                        latestBalanceRial = o.optLong("latestBalanceRial", 0L),
+                        latestBalanceAt = o.optLong("latestBalanceAt", 0L),
+                        includeInTotal = o.optBoolean("includeInTotal", true),
+                        hidden = o.optBoolean("hidden", false),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = o.optLong("updatedAt", now),
+                        version = o.optLong("version", 1L),
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    val existing = db.accountingDao().findBankAccountById(id)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
+                        skipped++; continue
+                    }
+                    db.accountingDao().upsertBankAccount(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromBankAccount(entity))
                     rAccounts++
                 }
             }
@@ -307,21 +409,26 @@ object EncryptedBackupManager {
             data.optJSONArray("categories")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val id = o.optString("id").ifBlank { continue }
-                    db.accountingDao().upsertCategory(
-                        CategoryEntity(
-                            id = id,
-                            accountId = accountId,
-                            nameFa = o.getString("nameFa"),
-                            kind = o.optString("kind", "EXPENSE"),
-                            isDefault = o.optBoolean("isDefault", false),
-                            hidden = o.optBoolean("hidden", false),
-                            sortOrder = o.optInt("sortOrder", 0),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val rawId = o.optString("id").ifBlank { continue }
+                    val id = remapCategoryId(rawId, accountId) ?: rawId
+                    val entity = CategoryEntity(
+                        id = id,
+                        accountId = accountId,
+                        nameFa = o.getString("nameFa"),
+                        kind = o.optString("kind", "EXPENSE"),
+                        isDefault = o.optBoolean("isDefault", false),
+                        hidden = o.optBoolean("hidden", false),
+                        sortOrder = o.optInt("sortOrder", 0),
+                        updatedAt = o.optLong("updatedAt", now),
+                        version = o.optLong("version", 1L),
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    val existing = db.accountingDao().findCategoryById(id)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
+                        skipped++; continue
+                    }
+                    db.accountingDao().upsertCategory(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromCategory(entity))
                     rCategories++
                 }
             }
@@ -332,39 +439,46 @@ object EncryptedBackupManager {
                     val id = o.optString("id").ifBlank { continue }
                     val bankAccountId = o.optString("bankAccountId").ifBlank { "restored_default" }
                     val fp = o.optString("fingerprint").ifBlank { "RESTORED_$id" }
-                    db.accountingDao().upsertTransaction(
-                        BankTransactionEntity(
-                            id = id,
-                            accountId = accountId,
-                            bankAccountId = bankAccountId,
-                            bankId = o.optString("bankId", "unknown"),
-                            fingerprint = fp,
-                            direction = o.optString("direction", "OUT"),
-                            amountRial = o.optLong("amountRial", 0L),
-                            resultingBalanceRial = o.optLongOrNull("resultingBalanceRial"),
-                            feeRial = o.optLong("feeRial", 0L),
-                            maskedTail = o.optStringOrNull("maskedTail"),
-                            occurredAt = o.optLong("occurredAt", now),
-                            arrivalAt = o.optLong("arrivalAt", o.optLong("occurredAt", now)),
-                            txType = o.optString("txType", "OTHER"),
-                            channel = o.optString("channel", ""),
-                            merchantOrCounterparty = o.optString("merchantOrCounterparty", ""),
-                            categoryId = o.optStringOrNull("categoryId"),
-                            suggestedCategoryId = o.optStringOrNull("suggestedCategoryId"),
-                            reason = o.optString("reason", ""),
-                            isInternalTransfer = o.optBoolean("isInternalTransfer", false),
-                            internalTransferPairId = o.optStringOrNull("internalTransferPairId"),
-                            internalTransferExcluded = o.optBoolean("internalTransferExcluded", false),
-                            isAdjustment = o.optBoolean("isAdjustment", false),
-                            linkedDebtId = o.optStringOrNull("linkedDebtId"),
-                            pendingApproval = o.optBoolean("pendingApproval", false),
-                            senderAddress = o.optString("senderAddress", ""),
-                            createdAt = o.optLong("createdAt", now),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val entity = BankTransactionEntity(
+                        id = id,
+                        accountId = accountId,
+                        bankAccountId = bankAccountId,
+                        bankId = o.optString("bankId", "unknown"),
+                        fingerprint = fp,
+                        direction = o.optString("direction", "OUT"),
+                        amountRial = o.optLong("amountRial", 0L),
+                        resultingBalanceRial = o.optLongOrNull("resultingBalanceRial"),
+                        feeRial = o.optLong("feeRial", 0L),
+                        maskedTail = o.optStringOrNull("maskedTail"),
+                        occurredAt = o.optLong("occurredAt", now),
+                        arrivalAt = o.optLong("arrivalAt", o.optLong("occurredAt", now)),
+                        txType = o.optString("txType", "OTHER"),
+                        channel = o.optString("channel", ""),
+                        merchantOrCounterparty = o.optString("merchantOrCounterparty", ""),
+                        categoryId = remapCategoryId(o.optStringOrNull("categoryId"), accountId),
+                        suggestedCategoryId = remapCategoryId(o.optStringOrNull("suggestedCategoryId"), accountId),
+                        reason = o.optString("reason", ""),
+                        isInternalTransfer = o.optBoolean("isInternalTransfer", false),
+                        internalTransferPairId = o.optStringOrNull("internalTransferPairId"),
+                        internalTransferExcluded = o.optBoolean("internalTransferExcluded", false),
+                        isAdjustment = o.optBoolean("isAdjustment", false),
+                        linkedDebtId = o.optStringOrNull("linkedDebtId"),
+                        pendingApproval = o.optBoolean("pendingApproval", false),
+                        senderAddress = o.optString("senderAddress", ""),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = o.optLong("updatedAt", now),
+                        version = o.optLong("version", 1L),
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    val existing = db.accountingDao().findTransactionById(id)
+                    if (existing == null && db.accountingDao().hasFingerprint(accountId, fp)) {
+                        skipped++; continue
+                    }
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
+                        skipped++; continue
+                    }
+                    db.accountingDao().upsertTransaction(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromTransaction(entity))
                     rTxs++
                 }
             }
@@ -373,29 +487,35 @@ object EncryptedBackupManager {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
+                    val version = o.optLong("version", 1L)
+                    val updatedAt = o.optLong("updatedAt", now)
+                    val existing = db.notebookDao().findNoteById(id)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, version, updatedAt)) {
+                        skipped++; continue
+                    }
                     val bodyPlain = when {
                         o.has("bodyPlain") -> o.optString("bodyPlain")
                         else -> o.optString("body")
                     }
                     val enc = CryptoEngine.encryptString(bodyPlain, dek)
-                    db.notebookDao().upsertNote(
-                        NoteEntity(
-                            id = id,
-                            accountId = accountId,
-                            title = o.optString("title"),
-                            noteType = o.optString("noteType", o.optString("type", "NOTE")),
-                            bodyEncrypted = enc.ciphertextBase64,
-                            bodyIv = enc.ivBase64,
-                            pinned = o.optBoolean("pinned", false),
-                            archived = o.optBoolean("archived", false),
-                            trashed = o.optBoolean("trashed", false),
-                            trashedAt = o.optLongOrNull("trashedAt"),
-                            createdAt = o.optLong("createdAt", now),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val entity = NoteEntity(
+                        id = id,
+                        accountId = accountId,
+                        title = o.optString("title"),
+                        noteType = o.optString("noteType", o.optString("type", "NOTE")),
+                        bodyEncrypted = enc.ciphertextBase64,
+                        bodyIv = enc.ivBase64,
+                        pinned = o.optBoolean("pinned", false),
+                        archived = o.optBoolean("archived", false),
+                        trashed = o.optBoolean("trashed", false),
+                        trashedAt = o.optLongOrNull("trashedAt"),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = updatedAt,
+                        version = version,
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    db.notebookDao().upsertNote(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromNote(entity))
                     rNotes++
                 }
             }
@@ -404,34 +524,38 @@ object EncryptedBackupManager {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
-                    db.notebookDao().upsertReminder(
-                        ReminderEntity(
-                            id = id,
-                            accountId = accountId,
-                            title = o.optString("title"),
-                            reminderType = o.optString("reminderType", o.optString("type", "APPOINTMENT")),
-                            notes = o.optString("notes", ""),
-                            amountRial = o.optLongOrNull("amountRial"),
-                            birthYearJalali = if (o.has("birthYearJalali") && !o.isNull("birthYearJalali")) o.getInt("birthYearJalali") else null,
-                            targetJalaliYear = o.optInt("targetJalaliYear", o.optInt("y", 1404)),
-                            targetJalaliMonth = o.optInt("targetJalaliMonth", o.optInt("m", 1)),
-                            targetJalaliDay = o.optInt("targetJalaliDay", o.optInt("d", 1)),
-                            anchorDay = o.optInt("anchorDay", o.optInt("targetJalaliDay", o.optInt("d", 1))),
-                            hourOfDay = o.optInt("hourOfDay", 9),
-                            minuteOfHour = o.optInt("minuteOfHour", 0),
-                            recurrence = o.optString("recurrence", "ONCE"),
-                            customIntervalDays = o.optInt("customIntervalDays", 0),
-                            advanceNoticeMinutes = o.optInt("advanceNoticeMinutes", 0),
-                            nextTriggerAt = o.optLong("nextTriggerAt", now),
-                            snoozedUntil = o.optLongOrNull("snoozedUntil"),
-                            completed = o.optBoolean("completed", false),
-                            linkedDebtId = o.optStringOrNull("linkedDebtId"),
-                            createdAt = o.optLong("createdAt", now),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val entity = ReminderEntity(
+                        id = id,
+                        accountId = accountId,
+                        title = o.optString("title"),
+                        reminderType = o.optString("reminderType", o.optString("type", "APPOINTMENT")),
+                        notes = o.optString("notes", ""),
+                        amountRial = o.optLongOrNull("amountRial"),
+                        birthYearJalali = if (o.has("birthYearJalali") && !o.isNull("birthYearJalali")) o.getInt("birthYearJalali") else null,
+                        targetJalaliYear = o.optInt("targetJalaliYear", o.optInt("y", 1404)),
+                        targetJalaliMonth = o.optInt("targetJalaliMonth", o.optInt("m", 1)),
+                        targetJalaliDay = o.optInt("targetJalaliDay", o.optInt("d", 1)),
+                        anchorDay = o.optInt("anchorDay", o.optInt("targetJalaliDay", o.optInt("d", 1))),
+                        hourOfDay = o.optInt("hourOfDay", 9),
+                        minuteOfHour = o.optInt("minuteOfHour", 0),
+                        recurrence = o.optString("recurrence", "ONCE"),
+                        customIntervalDays = o.optInt("customIntervalDays", 0),
+                        advanceNoticeMinutes = o.optInt("advanceNoticeMinutes", 0),
+                        nextTriggerAt = o.optLong("nextTriggerAt", now),
+                        snoozedUntil = o.optLongOrNull("snoozedUntil"),
+                        completed = o.optBoolean("completed", false),
+                        linkedDebtId = o.optStringOrNull("linkedDebtId"),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = o.optLong("updatedAt", now),
+                        version = o.optLong("version", 1L),
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    val existing = db.notebookDao().findReminderById(id)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
+                        skipped++; continue
+                    }
+                    db.notebookDao().upsertReminder(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromReminder(entity))
                     rReminders++
                 }
             }
@@ -440,31 +564,35 @@ object EncryptedBackupManager {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
-                    db.notebookDao().upsertDebt(
-                        DebtEntity(
-                            id = id,
-                            accountId = accountId,
-                            itemKind = o.optString("itemKind", "DEBT"),
-                            direction = o.optString("direction", "I_OWE"),
-                            personName = o.optString("personName", o.optString("person")),
-                            title = o.optString("title"),
-                            totalAmountRial = o.optLong("totalAmountRial", o.optLong("totalRial", 0L)),
-                            paidAmountRial = o.optLong("paidAmountRial", o.optLong("paidRial", 0L)),
-                            dueJalaliYear = o.optInt("dueJalaliYear", 1404),
-                            dueJalaliMonth = o.optInt("dueJalaliMonth", 1),
-                            dueJalaliDay = o.optInt("dueJalaliDay", 1),
-                            bankId = o.optStringOrNull("bankId"),
-                            checkNumberTail = o.optStringOrNull("checkNumberTail"),
-                            note = o.optString("note", ""),
-                            status = o.optString("status", "OPEN"),
-                            installmentScheduleJson = o.optString("installmentScheduleJson", "[]"),
-                            linkedReminderId = o.optStringOrNull("linkedReminderId"),
-                            createdAt = o.optLong("createdAt", now),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val entity = DebtEntity(
+                        id = id,
+                        accountId = accountId,
+                        itemKind = o.optString("itemKind", "DEBT"),
+                        direction = o.optString("direction", "I_OWE"),
+                        personName = o.optString("personName", o.optString("person")),
+                        title = o.optString("title"),
+                        totalAmountRial = o.optLong("totalAmountRial", o.optLong("totalRial", 0L)),
+                        paidAmountRial = o.optLong("paidAmountRial", o.optLong("paidRial", 0L)),
+                        dueJalaliYear = o.optInt("dueJalaliYear", 1404),
+                        dueJalaliMonth = o.optInt("dueJalaliMonth", 1),
+                        dueJalaliDay = o.optInt("dueJalaliDay", 1),
+                        bankId = o.optStringOrNull("bankId"),
+                        checkNumberTail = o.optStringOrNull("checkNumberTail"),
+                        note = o.optString("note", ""),
+                        status = o.optString("status", "OPEN"),
+                        installmentScheduleJson = o.optString("installmentScheduleJson", "[]"),
+                        linkedReminderId = o.optStringOrNull("linkedReminderId"),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = o.optLong("updatedAt", now),
+                        version = o.optLong("version", 1L),
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    val existing = db.notebookDao().findDebtById(id)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
+                        skipped++; continue
+                    }
+                    db.notebookDao().upsertDebt(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromDebt(entity))
                     rDebts++
                 }
             }
@@ -473,21 +601,26 @@ object EncryptedBackupManager {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
-                    db.notebookDao().upsertPayment(
-                        DebtPaymentEntity(
-                            id = id,
-                            accountId = accountId,
-                            debtId = o.getString("debtId"),
-                            amountRial = o.optLong("amountRial", 0L),
-                            sourceKind = o.optString("sourceKind", "CASH"),
-                            linkedTransactionId = o.optStringOrNull("linkedTransactionId"),
-                            installmentIndex = if (o.has("installmentIndex") && !o.isNull("installmentIndex")) o.getInt("installmentIndex") else null,
-                            paidAt = o.optLong("paidAt", now),
-                            note = o.optString("note", ""),
-                            undone = o.optBoolean("undone", false),
-                            createdAt = o.optLong("createdAt", now)
-                        )
+                    val entity = DebtPaymentEntity(
+                        id = id,
+                        accountId = accountId,
+                        debtId = o.getString("debtId"),
+                        amountRial = o.optLong("amountRial", 0L),
+                        sourceKind = o.optString("sourceKind", "CASH"),
+                        linkedTransactionId = o.optStringOrNull("linkedTransactionId"),
+                        installmentIndex = if (o.has("installmentIndex") && !o.isNull("installmentIndex")) o.getInt("installmentIndex") else null,
+                        paidAt = o.optLong("paidAt", now),
+                        note = o.optString("note", ""),
+                        undone = o.optBoolean("undone", false),
+                        createdAt = o.optLong("createdAt", now)
                     )
+                    val existing = db.notebookDao().findPaymentById(id)
+                    // Payments have no version: only an undone flag can be newer.
+                    if (existing != null && !(entity.undone && !existing.undone)) {
+                        skipped++; continue
+                    }
+                    db.notebookDao().upsertPayment(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromDebtPayment(entity))
                     rPayments++
                 }
             }
@@ -496,39 +629,98 @@ object EncryptedBackupManager {
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
+                    val version = o.optLong("version", 1L)
+                    val updatedAt = o.optLong("updatedAt", now)
+                    val existing = db.vaultDao().findById(id)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, version, updatedAt)) {
+                        skipped++; continue
+                    }
                     val secretPlain = o.optString("secret")
                     val totpMetaPlain = o.optString("totpMetaPlain")
                     val notesPlain = o.optString("notesPlain")
                     val secEnc = CryptoEngine.encryptString(secretPlain, dek)
                     val metaEnc = if (totpMetaPlain.isNotEmpty()) CryptoEngine.encryptString(totpMetaPlain, dek) else null
                     val noteEnc = if (notesPlain.isNotEmpty()) CryptoEngine.encryptString(notesPlain, dek) else null
-                    db.vaultDao().upsertItem(
-                        VaultItemEntity(
-                            id = id,
-                            accountId = accountId,
-                            itemKind = o.optString("itemKind", o.optString("kind", "LOGIN")),
-                            title = o.optString("title"),
-                            usernameOrLabel = o.optString("usernameOrLabel", o.optString("username")),
-                            websiteOrApp = o.optString("websiteOrApp", o.optString("website")),
-                            secretEncrypted = secEnc.ciphertextBase64,
-                            secretIv = secEnc.ivBase64,
-                            totpMetaEncrypted = metaEnc?.ciphertextBase64.orEmpty(),
-                            totpMetaIv = metaEnc?.ivBase64.orEmpty(),
-                            notesEncrypted = noteEnc?.ciphertextBase64.orEmpty(),
-                            notesIv = noteEnc?.ivBase64.orEmpty(),
-                            favorite = o.optBoolean("favorite", false),
-                            trashed = o.optBoolean("trashed", false),
-                            trashedAt = o.optLongOrNull("trashedAt"),
-                            createdAt = o.optLong("createdAt", now),
-                            updatedAt = o.optLong("updatedAt", now),
-                            version = o.optLong("version", 1L),
-                            deleted = o.optBoolean("deleted", false)
-                        )
+                    val entity = VaultItemEntity(
+                        id = id,
+                        accountId = accountId,
+                        itemKind = o.optString("itemKind", o.optString("kind", "LOGIN")),
+                        title = o.optString("title"),
+                        usernameOrLabel = o.optString("usernameOrLabel", o.optString("username")),
+                        websiteOrApp = o.optString("websiteOrApp", o.optString("website")),
+                        secretEncrypted = secEnc.ciphertextBase64,
+                        secretIv = secEnc.ivBase64,
+                        totpMetaEncrypted = metaEnc?.ciphertextBase64.orEmpty(),
+                        totpMetaIv = metaEnc?.ivBase64.orEmpty(),
+                        notesEncrypted = noteEnc?.ciphertextBase64.orEmpty(),
+                        notesIv = noteEnc?.ivBase64.orEmpty(),
+                        favorite = o.optBoolean("favorite", false),
+                        trashed = o.optBoolean("trashed", false),
+                        trashedAt = o.optLongOrNull("trashedAt"),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = updatedAt,
+                        version = version,
+                        deleted = o.optBoolean("deleted", false)
                     )
+                    db.vaultDao().upsertItem(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromVaultItem(entity))
                     rVault++
                 }
             }
+
+            data.optJSONArray("suggestionRules")?.let { arr ->
+                val existingByMatchKey = db.accountingDao().getSuggestionRules(accountId)
+                    .associateBy { it.matchKey }
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").ifBlank { continue }
+                    val matchKey = o.optString("matchKey").ifBlank { continue }
+                    val entity = SuggestionRuleEntity(
+                        id = id,
+                        accountId = accountId,
+                        matchKey = matchKey,
+                        categoryId = remapCategoryId(o.optString("categoryId"), accountId).orEmpty(),
+                        hitCount = o.optInt("hitCount", 1),
+                        updatedAt = o.optLong("updatedAt", now)
+                    )
+                    val existing = db.accountingDao().findSuggestionRuleById(id)
+                        ?: existingByMatchKey[matchKey]
+                    if (existing != null && entity.updatedAt <= existing.updatedAt) {
+                        skipped++; continue
+                    }
+                    // Keep the local row's ID when the matchKey already exists
+                    // under a different ID (unique accountId+matchKey index).
+                    db.accountingDao().upsertSuggestionRule(
+                        if (existing != null && existing.id != id) entity.copy(id = existing.id) else entity
+                    )
+                    rRules++
+                }
+            }
+
+            data.optJSONArray("rejectedLinks")?.let { arr ->
+                val existingKeys = db.notebookDao().getRejectedLinks(accountId)
+                    .map { "${it.transactionId}|${it.debtId}" }.toSet()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val txId = o.optString("transactionId").ifBlank { continue }
+                    val debtId = o.optString("debtId").ifBlank { continue }
+                    if ("$txId|$debtId" in existingKeys) {
+                        skipped++; continue
+                    }
+                    db.notebookDao().insertRejectedLink(
+                        RejectedLinkEntity(accountId, txId, debtId, o.optLong("rejectedAt", now))
+                    )
+                    rRejected++
+                }
+            }
         }
+
+        // H-06: enqueue applied rows for sync and let the caller reschedule
+        // alarms — both after the restore transaction has committed.
+        if (onRecordChanged != null) {
+            for (record in appliedRecords) onRecordChanged.invoke(record)
+        }
+        afterRestore?.invoke()
 
         return BackupRestoreSummary(
             restoredSenders = rSenders,
@@ -539,7 +731,10 @@ object EncryptedBackupManager {
             restoredReminders = rReminders,
             restoredDebts = rDebts,
             restoredDebtPayments = rPayments,
-            restoredVaultItems = rVault
+            restoredVaultItems = rVault,
+            restoredSuggestionRules = rRules,
+            restoredRejectedLinks = rRejected,
+            skippedNewerLocal = skipped
         )
     }
 
