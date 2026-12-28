@@ -129,11 +129,8 @@ object LocketNotifications {
         }
     }
 
-    /** Silent transaction notification grouped under persistent summary — NEVER shows amount on lock screen. */
-    fun showSilentTransactionNotification(context: Context, txId: String, bankNameFa: String, directionFa: String) {
-        ensureChannels(context)
-        if (!canPost(context)) return
-
+    /** Builds a strictly neutral silent transaction notification (no bank name, direction, or amount). */
+    fun buildSilentTransactionNotification(context: Context, txId: String): Notification {
         val openIntent = PendingIntent.getActivity(
             context,
             txId.hashCode(),
@@ -145,10 +142,10 @@ object LocketNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notif = NotificationCompat.Builder(context, CHANNEL_TRANSACTIONS)
+        return NotificationCompat.Builder(context, CHANNEL_TRANSACTIONS)
             .setSmallIcon(R.drawable.ic_locket_mark)
-            .setContentTitle("تراکنش جدید $bankNameFa")
-            .setContentText("یک $directionFa ثبت شد — برای ثبت علت ضربه بزنید")
+            .setContentTitle(context.getString(R.string.tx_notif_neutral_title))
+            .setContentText(context.getString(R.string.tx_notif_neutral_text))
             .setSilent(true)
             .setAutoCancel(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -156,9 +153,44 @@ object LocketNotifications {
             .setGroup(GROUP_BANK_SMS)
             .setContentIntent(openIntent)
             .build()
+    }
 
+    /** Silent neutral transaction notification grouped under persistent summary — NEVER leaks bank, direction, or amount. */
+    fun showSilentTransactionNotification(context: Context, txId: String) {
+        ensureChannels(context)
+        if (!canPost(context)) return
+
+        val notif = buildSilentTransactionNotification(context, txId)
         try {
             NotificationManagerCompat.from(context).notify(txId.hashCode(), notif)
+        } catch (_: SecurityException) {
+            // Permission may be revoked concurrently by user settings
+        }
+    }
+
+    /** Neutral reminder alert posted when the encrypted DB is locked so no plaintext metadata is accessed. */
+    fun showLockedReminderNotification(context: Context, reminderId: String) {
+        ensureChannels(context)
+        if (!canPost(context)) return
+        val openIntent = PendingIntent.getActivity(
+            context,
+            reminderId.hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                putExtra(EXTRA_NAV_TARGET, "notebook_reminders")
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+            .setSmallIcon(R.drawable.ic_locket_mark)
+            .setContentTitle(context.getString(R.string.reminder_notif_locked_title))
+            .setContentText(context.getString(R.string.reminder_notif_locked_text))
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setContentIntent(openIntent)
+            .build()
+        try {
+            NotificationManagerCompat.from(context).notify(reminderId.hashCode(), notif)
         } catch (_: SecurityException) {
             // Permission may be revoked concurrently by user settings
         }
@@ -263,7 +295,7 @@ object LocketNotifications {
     }
 }
 
-/** Restores the persistent notification and delivers overdue reminders (within 24h) on boot or app update. */
+/** Restores the persistent notification and delivers overdue reminders (when DB is unlocked) on boot or app update. */
 class LocketBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
@@ -273,10 +305,11 @@ class LocketBootReceiver : BroadcastReceiver() {
             context,
             settings.setupCompleted && settings.smsTrackingEnabled
         )
+        // Encrypted SQLCipher DB stays closed until user unlocks with PIN or biometric.
+        val db = LocketDatabase.getOpenInstanceOrNull() ?: return
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = LocketDatabase.getInstance(context)
                 val now = System.currentTimeMillis()
                 val twentyFourHoursAgo = now - 24 * 60 * 60 * 1000L
                 val reminders = db.notebookDao().getAllPendingRemindersAcrossAccounts()
@@ -299,11 +332,17 @@ class LocketBootReceiver : BroadcastReceiver() {
 class LocketReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(LocketNotifications.EXTRA_REMINDER_ID) ?: return
+        val db = LocketDatabase.getOpenInstanceOrNull()
+        if (db == null) {
+            // Post neutral alert without opening encrypted DB in locked state
+            LocketNotifications.showLockedReminderNotification(context, id)
+            return
+        }
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val settings = AppSettingsStore(context).settings.value
-                val reminder = LocketDatabase.getInstance(context).notebookDao().findReminderById(id)
+                val reminder = db.notebookDao().findReminderById(id)
                 if (reminder != null && !reminder.completed && !reminder.deleted) {
                     LocketNotifications.showReminderNotification(
                         context, reminder, settings.quietHoursEnabled, settings.quietHoursStartHour, settings.quietHoursEndHour
@@ -320,10 +359,11 @@ class LocketNotificationActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getStringExtra(LocketNotifications.EXTRA_REMINDER_ID) ?: return
         val snoozeMin = intent.getIntExtra(LocketNotifications.EXTRA_SNOOZE_MINUTES, 60)
+        val db = LocketDatabase.getOpenInstanceOrNull() ?: return
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val dao = LocketDatabase.getInstance(context).notebookDao()
+                val dao = db.notebookDao()
                 val reminder = dao.findReminderById(id) ?: return@launch
                 val until = System.currentTimeMillis() + snoozeMin * 60_000L
                 val updated = reminder.copy(snoozedUntil = until, nextTriggerAt = until, updatedAt = System.currentTimeMillis())

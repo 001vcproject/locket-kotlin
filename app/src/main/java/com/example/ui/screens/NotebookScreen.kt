@@ -393,7 +393,7 @@ private fun DebtsTab(
     onCashSettle: (DebtEntity) -> Unit
 ) {
     val glass = LocalLocketGlass.current
-    val positions = remember(debts) { vm.container.notebookRepository.computePerPersonPositions(debts) }
+    val positions = remember(debts) { vm.computePerPersonPositions(debts) }
     var debtToDelete by remember { mutableStateOf<DebtEntity?>(null) }
 
     LazyColumn(

@@ -1,6 +1,8 @@
 package com.example.modules.accounting
 
 import com.example.core.data.*
+import com.example.core.sync.PlainSyncRecord
+import com.example.core.sync.SyncRecordSerializer
 import com.example.core.util.AppResult
 import com.example.core.util.JalaliCalendar
 import com.example.core.util.Money
@@ -71,7 +73,8 @@ data class MonthlyReport(
 class AccountingRepository(
     private val accountingDao: AccountingDao,
     private val alertsDao: AlertsDao,
-    val smsSource: SmsSource = CompliantUserProvidedSmsSource()
+    val smsSource: SmsSource = CompliantUserProvidedSmsSource(),
+    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null
 ) {
     private val _importProgress = MutableStateFlow(ImportProgress())
     val importProgress: StateFlow<ImportProgress> = _importProgress.asStateFlow()
@@ -89,7 +92,9 @@ class AccountingRepository(
 
     suspend fun ensureDefaultCategories(accountId: String) {
         if (accountingDao.getCategoriesOnce(accountId).isEmpty()) {
-            accountingDao.upsertCategories(DefaultCategories.createDefaults(accountId, System.currentTimeMillis()))
+            val defaults = DefaultCategories.createDefaults(accountId, System.currentTimeMillis())
+            accountingDao.upsertCategories(defaults)
+            defaults.forEach { onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(it)) }
         }
     }
 
@@ -225,6 +230,7 @@ class AccountingRepository(
                             updatedAt = now
                         )
                         accountingDao.upsertSender(senderEntity)
+                        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(senderEntity))
 
                         if (status == "PENDING" && existingSender == null) {
                             val bankName = IranianBanks.byId(parsed.bankId).nameFa
@@ -291,6 +297,7 @@ class AccountingRepository(
                                 val inserted = accountingDao.insertTransactionIgnore(entity)
                                 if (inserted != -1L) {
                                     added++
+                                    onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(entity))
                                     onTxRecorded?.invoke(entity)
                                 } else {
                                     dupes++
@@ -335,14 +342,14 @@ class AccountingRepository(
         val bankAcc = accountingDao.getBankAccountsOnce(accountId).firstOrNull { it.id == bankAccountId }
         if (bankAcc != null && latestBalance != null) {
             val latestTs = txs.maxOfOrNull { it.occurredAt } ?: bankAcc.latestBalanceAt
-            accountingDao.upsertBankAccount(
-                bankAcc.copy(
-                    latestBalanceRial = latestBalance,
-                    latestBalanceAt = latestTs,
-                    updatedAt = System.currentTimeMillis(),
-                    version = bankAcc.version + 1
-                )
+            val updatedAcc = bankAcc.copy(
+                latestBalanceRial = latestBalance,
+                latestBalanceAt = latestTs,
+                updatedAt = System.currentTimeMillis(),
+                version = bankAcc.version + 1
             )
+            accountingDao.upsertBankAccount(updatedAcc)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(updatedAcc))
         }
         val now = System.currentTimeMillis()
         for (d in discrepancies) {
@@ -381,26 +388,26 @@ class AccountingRepository(
         for (m in matches) {
             val outTx = txMap[m.outgoingTxId] ?: continue
             val inTx = txMap[m.incomingTxId] ?: continue
-            accountingDao.upsertTransaction(
-                outTx.copy(
-                    isInternalTransfer = true,
-                    internalTransferPairId = inTx.id,
-                    direction = "NEUTRAL",
-                    categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
-                    updatedAt = now,
-                    version = outTx.version + 1
-                )
+            val outUpdated = outTx.copy(
+                isInternalTransfer = true,
+                internalTransferPairId = inTx.id,
+                direction = "NEUTRAL",
+                categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
+                updatedAt = now,
+                version = outTx.version + 1
             )
-            accountingDao.upsertTransaction(
-                inTx.copy(
-                    isInternalTransfer = true,
-                    internalTransferPairId = outTx.id,
-                    direction = "NEUTRAL",
-                    categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
-                    updatedAt = now,
-                    version = inTx.version + 1
-                )
+            val inUpdated = inTx.copy(
+                isInternalTransfer = true,
+                internalTransferPairId = outTx.id,
+                direction = "NEUTRAL",
+                categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
+                updatedAt = now,
+                version = inTx.version + 1
             )
+            accountingDao.upsertTransaction(outUpdated)
+            accountingDao.upsertTransaction(inUpdated)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(outUpdated))
+            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(inUpdated))
         }
     }
 
@@ -409,29 +416,29 @@ class AccountingRepository(
         val tx = accountingDao.findTransactionById(txId) ?: return
         val now = System.currentTimeMillis()
         val pair = tx.internalTransferPairId?.let { accountingDao.findTransactionById(it) }
-        accountingDao.upsertTransaction(
-            tx.copy(
+        val updatedTx = tx.copy(
+            isInternalTransfer = false,
+            internalTransferPairId = null,
+            internalTransferExcluded = true,
+            direction = if (tx.txType == "TRANSFER" && pair != null && tx.amountRial >= pair.amountRial) "OUT" else "IN",
+            categoryId = null,
+            updatedAt = now,
+            version = tx.version + 1
+        )
+        accountingDao.upsertTransaction(updatedTx)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedTx))
+        if (pair != null) {
+            val updatedPair = pair.copy(
                 isInternalTransfer = false,
                 internalTransferPairId = null,
                 internalTransferExcluded = true,
-                direction = if (tx.txType == "TRANSFER" && pair != null && tx.amountRial >= pair.amountRial) "OUT" else "IN",
+                direction = if (tx.amountRial >= pair.amountRial) "IN" else "OUT",
                 categoryId = null,
                 updatedAt = now,
-                version = tx.version + 1
+                version = pair.version + 1
             )
-        )
-        if (pair != null) {
-            accountingDao.upsertTransaction(
-                pair.copy(
-                    isInternalTransfer = false,
-                    internalTransferPairId = null,
-                    internalTransferExcluded = true,
-                    direction = if (tx.amountRial >= pair.amountRial) "IN" else "OUT",
-                    categoryId = null,
-                    updatedAt = now,
-                    version = pair.version + 1
-                )
-            )
+            accountingDao.upsertTransaction(updatedPair)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedPair))
         }
     }
 
@@ -462,23 +469,32 @@ class AccountingRepository(
             updatedAt = now
         )
         accountingDao.upsertTransaction(adjTx)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(adjTx))
         accountingDao.upsertDiscrepancy(discrepancy.copy(resolved = true, adjustmentTxId = adjId))
     }
 
     suspend fun approveSender(sender: BankSenderEntity) {
-        accountingDao.upsertSender(sender.copy(status = "APPROVED", autoApproved = false, updatedAt = System.currentTimeMillis()))
+        val updated = sender.copy(status = "APPROVED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
+        accountingDao.upsertSender(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
     }
 
     suspend fun rejectSender(sender: BankSenderEntity) {
-        accountingDao.upsertSender(sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis()))
+        val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
+        accountingDao.upsertSender(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
     }
 
     suspend fun revokeSender(sender: BankSenderEntity) {
-        accountingDao.upsertSender(sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis()))
+        val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
+        accountingDao.upsertSender(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
     }
 
     suspend fun updateBankAccount(account: BankAccountEntity) {
-        accountingDao.upsertBankAccount(account.copy(updatedAt = System.currentTimeMillis(), version = account.version + 1))
+        val updated = account.copy(updatedAt = System.currentTimeMillis(), version = account.version + 1)
+        accountingDao.upsertBankAccount(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(updated))
     }
 
     suspend fun updateTransactionDetails(
@@ -488,14 +504,14 @@ class AccountingRepository(
         learnRule: Boolean = true
     ) {
         val now = System.currentTimeMillis()
-        accountingDao.upsertTransaction(
-            tx.copy(
-                categoryId = categoryId,
-                reason = reason.trim(),
-                updatedAt = now,
-                version = tx.version + 1
-            )
+        val updated = tx.copy(
+            categoryId = categoryId,
+            reason = reason.trim(),
+            updatedAt = now,
+            version = tx.version + 1
         )
+        accountingDao.upsertTransaction(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updated))
         if (learnRule && categoryId != null && tx.merchantOrCounterparty.isNotBlank()) {
             val key = PersianFormat.searchKey(tx.merchantOrCounterparty)
             val existing = accountingDao.getSuggestionRules(tx.accountId).firstOrNull { it.matchKey == key }
@@ -529,17 +545,22 @@ class AccountingRepository(
             updatedAt = System.currentTimeMillis()
         )
         accountingDao.upsertCategory(entity)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(entity))
         return AppResult.Ok(entity)
     }
 
     suspend fun renameCategory(cat: CategoryEntity, newName: String) {
         if (newName.trim().isNotEmpty()) {
-            accountingDao.upsertCategory(cat.copy(nameFa = newName.trim(), updatedAt = System.currentTimeMillis(), version = cat.version + 1))
+            val updated = cat.copy(nameFa = newName.trim(), updatedAt = System.currentTimeMillis(), version = cat.version + 1)
+            accountingDao.upsertCategory(updated)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(updated))
         }
     }
 
     suspend fun toggleCategoryHidden(cat: CategoryEntity) {
-        accountingDao.upsertCategory(cat.copy(hidden = !cat.hidden, updatedAt = System.currentTimeMillis(), version = cat.version + 1))
+        val updated = cat.copy(hidden = !cat.hidden, updatedAt = System.currentTimeMillis(), version = cat.version + 1)
+        accountingDao.upsertCategory(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(updated))
     }
 
     /** Computes an exact Jalali monthly report using exact Rial sums (converted to Toman ONLY at display). */
@@ -632,6 +653,7 @@ class AccountingRepository(
             updatedAt = now
         )
         accountingDao.upsertBankAccount(created)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(created))
         return created
     }
 

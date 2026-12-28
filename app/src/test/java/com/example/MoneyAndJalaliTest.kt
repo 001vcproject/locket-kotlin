@@ -77,4 +77,20 @@ class MoneyAndJalaliTest {
         assertFalse(PersianFormat.isPersonalMobileNumber("BANKMELLAT"))
         assertFalse(PersianFormat.isPersonalMobileNumber("98200033"))
     }
+
+    @Test
+    fun `jalali addMonths clamps day 31 into 30-day and esfand months`() {
+        assertEquals(JalaliDate(1404, 7, 30), JalaliCalendar.addMonths(JalaliDate(1404, 6, 31), 1))
+        assertEquals(JalaliDate(1404, 12, 29), JalaliCalendar.addMonths(JalaliDate(1404, 11, 30), 1))
+        assertEquals(JalaliDate(1403, 12, 30), JalaliCalendar.addMonths(JalaliDate(1403, 11, 30), 1))
+    }
+
+    @Test
+    fun `jalali month bounds enclose start and end timestamps cleanly`() {
+        val (start, end) = JalaliCalendar.monthBoundsMillis(1404, 1)
+        assertTrue(end > start)
+        assertEquals(JalaliDate(1404, 1, 1), JalaliCalendar.fromEpochMillis(start))
+        assertEquals(JalaliDate(1404, 1, 31), JalaliCalendar.fromEpochMillis(end))
+    }
 }
+

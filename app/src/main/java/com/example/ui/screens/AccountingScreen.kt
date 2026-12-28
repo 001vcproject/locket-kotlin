@@ -486,7 +486,7 @@ private fun MonthlyReportTab(
     var viewYear by remember { mutableIntStateOf(today.year) }
     var viewMonth by remember { mutableIntStateOf(today.month) }
     val report = remember(viewYear, viewMonth, transactions, categories) {
-        vm.container.accountingRepository.computeMonthlyReport(viewYear, viewMonth, transactions, categories)
+        vm.computeMonthlyReport(viewYear, viewMonth, transactions, categories)
     }
 
     LazyColumn(

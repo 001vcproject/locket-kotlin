@@ -191,8 +191,12 @@ object IranianBankSmsParser {
 
         // Stable unique fingerprint: sender + normalized text + rounded day/time + resulting balance
         val dayKey = JalaliCalendar.fromEpochMillis(occurredAt).dayKey()
+        val fingerprintBody = bodyNorm
+            .replace('\u066C', ',')
+            .replace('\u060C', ',')
+            .replace(Regex("\\s+"), " ")
         val fingerprint = CryptoEngine.sha256Hex(
-            "$senderNorm|${bodyNorm.replace(Regex("\\s+"), " ")}|$dayKey|${balanceRial ?: "NB"}"
+            "$senderNorm|$fingerprintBody|$dayKey|${balanceRial ?: "NB"}"
         )
 
         return SmsParseOutcome.Transaction(

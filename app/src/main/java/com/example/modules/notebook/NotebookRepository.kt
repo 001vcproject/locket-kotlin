@@ -3,6 +3,8 @@ package com.example.modules.notebook
 import com.example.core.crypto.CipherPayload
 import com.example.core.crypto.CryptoEngine
 import com.example.core.data.*
+import com.example.core.sync.PlainSyncRecord
+import com.example.core.sync.SyncRecordSerializer
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
 import com.example.core.util.JalaliCalendar
@@ -82,7 +84,8 @@ enum class ReminderKind(val id: String, val labelFa: String, val exemptFromQuiet
 class NotebookRepository(
     private val notebookDao: NotebookDao,
     private val accountingDao: AccountingDao,
-    private val alertsDao: AlertsDao
+    private val alertsDao: AlertsDao,
+    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null
 ) {
     private val paymentMutex = Mutex()
 
@@ -130,23 +133,38 @@ class NotebookRepository(
             version = (existing?.version ?: 0L) + 1L
         )
         notebookDao.upsertNote(entity)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(entity))
         return entity
     }
 
-    suspend fun togglePin(note: NoteEntity) =
-        notebookDao.upsertNote(note.copy(pinned = !note.pinned, updatedAt = System.currentTimeMillis(), version = note.version + 1))
+    suspend fun togglePin(note: NoteEntity) {
+        val updated = note.copy(pinned = !note.pinned, updatedAt = System.currentTimeMillis(), version = note.version + 1)
+        notebookDao.upsertNote(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
+    }
 
-    suspend fun toggleArchive(note: NoteEntity) =
-        notebookDao.upsertNote(note.copy(archived = !note.archived, trashed = false, updatedAt = System.currentTimeMillis(), version = note.version + 1))
+    suspend fun toggleArchive(note: NoteEntity) {
+        val updated = note.copy(archived = !note.archived, trashed = false, updatedAt = System.currentTimeMillis(), version = note.version + 1)
+        notebookDao.upsertNote(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
+    }
 
-    suspend fun moveToTrash(note: NoteEntity) =
-        notebookDao.upsertNote(note.copy(trashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis(), version = note.version + 1))
+    suspend fun moveToTrash(note: NoteEntity) {
+        val updated = note.copy(trashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis(), version = note.version + 1)
+        notebookDao.upsertNote(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
+    }
 
-    suspend fun restoreFromTrash(note: NoteEntity) =
-        notebookDao.upsertNote(note.copy(trashed = false, trashedAt = null, updatedAt = System.currentTimeMillis(), version = note.version + 1))
+    suspend fun restoreFromTrash(note: NoteEntity) {
+        val updated = note.copy(trashed = false, trashedAt = null, updatedAt = System.currentTimeMillis(), version = note.version + 1)
+        notebookDao.upsertNote(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
+    }
 
-    suspend fun deleteNoteForever(note: NoteEntity) =
+    suspend fun deleteNoteForever(note: NoteEntity) {
         notebookDao.deleteNotePermanently(note.id)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(note, deletedOverride = true, updatedAtOverride = System.currentTimeMillis()))
+    }
 
     suspend fun saveReminder(
         accountId: String,
@@ -193,13 +211,15 @@ class NotebookRepository(
             version = (existing?.version ?: 0L) + 1L
         )
         notebookDao.upsertReminder(entity)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(entity))
         return AppResult.Ok(entity)
     }
 
     suspend fun snoozeReminder(reminder: ReminderEntity, minutes: Int): ReminderEntity {
         val until = System.currentTimeMillis() + minutes * 60_000L
-        val updated = reminder.copy(snoozedUntil = until, nextTriggerAt = until, updatedAt = System.currentTimeMillis())
+        val updated = reminder.copy(snoozedUntil = until, nextTriggerAt = until, updatedAt = System.currentTimeMillis(), version = reminder.version + 1)
         notebookDao.upsertReminder(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
         return updated
     }
 
@@ -230,10 +250,17 @@ class NotebookRepository(
             reminder.copy(completed = true, snoozedUntil = null, updatedAt = System.currentTimeMillis(), version = reminder.version + 1)
         }
         notebookDao.upsertReminder(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
         return updated
     }
 
-    suspend fun deleteReminder(id: String) = notebookDao.deleteReminderPermanently(id)
+    suspend fun deleteReminder(id: String) {
+        val existing = notebookDao.findReminderById(id)
+        notebookDao.deleteReminderPermanently(id)
+        if (existing != null) {
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(existing, deletedOverride = true, updatedAtOverride = System.currentTimeMillis()))
+        }
+    }
 
     /**
      * Generates an exact Jalali installment schedule whose amounts SUM EXACTLY to [totalRial].
@@ -290,27 +317,28 @@ class NotebookRepository(
             updatedAt = now
         )
         notebookDao.upsertDebt(debt)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(debt))
 
         // Automatically create a linked reminder for the due date
         val dueMillis = JalaliCalendar.toEpochMillis(dueDate, 9, 0, 0)
-        notebookDao.upsertReminder(
-            ReminderEntity(
-                id = reminderId,
-                accountId = accountId,
-                title = "سررسید: ${debt.title} (${debt.personName})",
-                reminderType = ReminderKind.BILL_RENT.id,
-                amountRial = totalAmountRial,
-                targetJalaliYear = dueDate.year,
-                targetJalaliMonth = dueDate.month,
-                targetJalaliDay = dueDate.day,
-                hourOfDay = 9,
-                minuteOfHour = 0,
-                nextTriggerAt = dueMillis,
-                linkedDebtId = debtId,
-                createdAt = now,
-                updatedAt = now
-            )
+        val remEntity = ReminderEntity(
+            id = reminderId,
+            accountId = accountId,
+            title = "سررسید: ${debt.title} (${debt.personName})",
+            reminderType = ReminderKind.BILL_RENT.id,
+            amountRial = totalAmountRial,
+            targetJalaliYear = dueDate.year,
+            targetJalaliMonth = dueDate.month,
+            targetJalaliDay = dueDate.day,
+            hourOfDay = 9,
+            minuteOfHour = 0,
+            nextTriggerAt = dueMillis,
+            linkedDebtId = debtId,
+            createdAt = now,
+            updatedAt = now
         )
+        notebookDao.upsertReminder(remEntity)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(remEntity))
         return AppResult.Ok(debt)
     }
 
@@ -355,6 +383,7 @@ class NotebookRepository(
             createdAt = now
         )
         notebookDao.upsertPayment(payment)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromDebtPayment(payment))
 
         val newPaid = alreadyPaid + amountRial
         val updatedSchedule = applyPaymentToSchedule(parseInstallments(debt.installmentScheduleJson), amountRial, installmentIndex)
@@ -362,15 +391,15 @@ class NotebookRepository(
             if (debt.itemKind == "CHECK") "CLEARED" else "SETTLED"
         } else debt.status
 
-        notebookDao.upsertDebt(
-            debt.copy(
-                paidAmountRial = newPaid,
-                status = newStatus,
-                installmentScheduleJson = serializeInstallments(updatedSchedule),
-                updatedAt = now,
-                version = debt.version + 1
-            )
+        val updatedDebt = debt.copy(
+            paidAmountRial = newPaid,
+            status = newStatus,
+            installmentScheduleJson = serializeInstallments(updatedSchedule),
+            updatedAt = now,
+            version = debt.version + 1
         )
+        notebookDao.upsertDebt(updatedDebt)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updatedDebt))
 
         // If linked to an Accounting transaction, mark the transaction's link and category/reason
         if (sourceKind == "BANK_LINK" && linkedTransactionId != null) {
@@ -381,15 +410,15 @@ class NotebookRepository(
                     "CHECK" -> "exp_check"
                     else -> if (debt.direction == "I_OWE") "exp_debt" else "inc_person"
                 }
-                accountingDao.upsertTransaction(
-                    tx.copy(
-                        linkedDebtId = debtId,
-                        categoryId = "${accountId}_$catSuffix",
-                        reason = tx.reason.ifBlank { "مرتبط با ${debt.title} (${debt.personName})" },
-                        updatedAt = now,
-                        version = tx.version + 1
-                    )
+                val updatedTx = tx.copy(
+                    linkedDebtId = debtId,
+                    categoryId = "${accountId}_$catSuffix",
+                    reason = tx.reason.ifBlank { "مرتبط با ${debt.title} (${debt.personName})" },
+                    updatedAt = now,
+                    version = tx.version + 1
                 )
+                accountingDao.upsertTransaction(updatedTx)
+                onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedTx))
             }
         }
         AppResult.Ok(payment)
@@ -400,24 +429,28 @@ class NotebookRepository(
         val payment = notebookDao.findPaymentById(paymentId) ?: return@withLock AppResult.Ok(Unit)
         if (payment.undone) return@withLock AppResult.Ok(Unit)
         val now = System.currentTimeMillis()
-        notebookDao.upsertPayment(payment.copy(undone = true))
+        val undonePayment = payment.copy(undone = true)
+        notebookDao.upsertPayment(undonePayment)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromDebtPayment(undonePayment))
 
         val debt = notebookDao.findDebtById(payment.debtId)
         if (debt != null) {
             val activePaid = notebookDao.getActivePaymentsForDebt(debt.id).sumOf { it.amountRial }
             val revertedStatus = if (debt.itemKind == "CHECK") "PENDING" else "OPEN"
-            notebookDao.upsertDebt(
-                debt.copy(
-                    paidAmountRial = activePaid,
-                    status = if (activePaid >= debt.totalAmountRial) debt.status else revertedStatus,
-                    updatedAt = now,
-                    version = debt.version + 1
-                )
+            val updatedDebt = debt.copy(
+                paidAmountRial = activePaid,
+                status = if (activePaid >= debt.totalAmountRial) debt.status else revertedStatus,
+                updatedAt = now,
+                version = debt.version + 1
             )
+            notebookDao.upsertDebt(updatedDebt)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updatedDebt))
         }
         payment.linkedTransactionId?.let { txId ->
             accountingDao.findTransactionById(txId)?.let { tx ->
-                accountingDao.upsertTransaction(tx.copy(linkedDebtId = null, updatedAt = now, version = tx.version + 1))
+                val updatedTx = tx.copy(linkedDebtId = null, updatedAt = now, version = tx.version + 1)
+                accountingDao.upsertTransaction(updatedTx)
+                onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedTx))
             }
         }
         AppResult.Ok(Unit)
@@ -430,17 +463,31 @@ class NotebookRepository(
         for (p in payments) {
             p.linkedTransactionId?.let { txId ->
                 accountingDao.findTransactionById(txId)?.let { tx ->
-                    accountingDao.upsertTransaction(tx.copy(linkedDebtId = null, updatedAt = now, version = tx.version + 1))
+                    val updatedTx = tx.copy(linkedDebtId = null, updatedAt = now, version = tx.version + 1)
+                    accountingDao.upsertTransaction(updatedTx)
+                    onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedTx))
                 }
             }
-            notebookDao.upsertPayment(p.copy(undone = true))
+            val undonePayment = p.copy(undone = true)
+            notebookDao.upsertPayment(undonePayment)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromDebtPayment(undonePayment))
         }
-        notebookDao.upsertDebt(debt.copy(deleted = true, updatedAt = now, version = debt.version + 1))
-        debt.linkedReminderId?.let { notebookDao.deleteReminderPermanently(it) }
+        val deletedDebt = debt.copy(deleted = true, updatedAt = now, version = debt.version + 1)
+        notebookDao.upsertDebt(deletedDebt)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(deletedDebt))
+        debt.linkedReminderId?.let { remId ->
+            val existingRem = notebookDao.findReminderById(remId)
+            notebookDao.deleteReminderPermanently(remId)
+            if (existingRem != null) {
+                onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(existingRem, deletedOverride = true, updatedAtOverride = now))
+            }
+        }
     }
 
     suspend fun updateCheckStatus(debt: DebtEntity, newStatus: String) {
-        notebookDao.upsertDebt(debt.copy(status = newStatus, updatedAt = System.currentTimeMillis(), version = debt.version + 1))
+        val updated = debt.copy(status = newStatus, updatedAt = System.currentTimeMillis(), version = debt.version + 1)
+        notebookDao.upsertDebt(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updated))
     }
 
     suspend fun rejectLinkSuggestion(accountId: String, transactionId: String, debtId: String) {

@@ -10,6 +10,8 @@ import com.example.core.crypto.CipherPayload
 import com.example.core.crypto.CryptoEngine
 import com.example.core.data.VaultDao
 import com.example.core.data.VaultItemEntity
+import com.example.core.sync.PlainSyncRecord
+import com.example.core.sync.SyncRecordSerializer
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
 import com.example.core.util.PersianFormat
@@ -27,7 +29,8 @@ data class DecryptedVaultItem(
 
 class VaultRepository(
     private val vaultDao: VaultDao,
-    private val appScope: CoroutineScope
+    private val appScope: CoroutineScope,
+    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null
 ) {
     private var clipboardClearJob: Job? = null
 
@@ -134,20 +137,32 @@ class VaultRepository(
             version = (existing?.version ?: 0L) + 1L
         )
         vaultDao.upsertItem(entity)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(entity))
         return AppResult.Ok(entity)
     }
 
-    suspend fun toggleFavorite(item: VaultItemEntity) =
-        vaultDao.upsertItem(item.copy(favorite = !item.favorite, updatedAt = System.currentTimeMillis(), version = item.version + 1))
+    suspend fun toggleFavorite(item: VaultItemEntity) {
+        val updated = item.copy(favorite = !item.favorite, updatedAt = System.currentTimeMillis(), version = item.version + 1)
+        vaultDao.upsertItem(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
+    }
 
-    suspend fun moveToTrash(item: VaultItemEntity) =
-        vaultDao.upsertItem(item.copy(trashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis(), version = item.version + 1))
+    suspend fun moveToTrash(item: VaultItemEntity) {
+        val updated = item.copy(trashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis(), version = item.version + 1)
+        vaultDao.upsertItem(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
+    }
 
-    suspend fun restoreFromTrash(item: VaultItemEntity) =
-        vaultDao.upsertItem(item.copy(trashed = false, trashedAt = null, updatedAt = System.currentTimeMillis(), version = item.version + 1))
+    suspend fun restoreFromTrash(item: VaultItemEntity) {
+        val updated = item.copy(trashed = false, trashedAt = null, updatedAt = System.currentTimeMillis(), version = item.version + 1)
+        vaultDao.upsertItem(updated)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
+    }
 
-    suspend fun deletePermanently(item: VaultItemEntity) =
+    suspend fun deletePermanently(item: VaultItemEntity) {
         vaultDao.deletePermanently(item.id)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(item, deletedOverride = true, updatedAtOverride = System.currentTimeMillis()))
+    }
 
     /**
      * Copies a secret using Android sensitive-clipboard protection and clears it

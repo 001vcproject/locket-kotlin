@@ -67,7 +67,7 @@ fun VaultScreen(vm: LocketViewModel) {
         }
     }
 
-    val duplicateIds = remember(items) { vm.container.vaultRepository.findDuplicateIds(items) }
+    val duplicateIds = remember(items) { vm.findDuplicateVaultIds(items) }
     val filtered = remember(items, filterTab, query) {
         val byTab = items.filter { item ->
             when (filterTab) {
@@ -77,7 +77,7 @@ fun VaultScreen(vm: LocketViewModel) {
             }
         }
         // Strictly searches ONLY title/username/website — NEVER secrets!
-        vm.container.vaultRepository.searchSafe(byTab, query)
+        vm.searchVaultSafe(byTab, query)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {

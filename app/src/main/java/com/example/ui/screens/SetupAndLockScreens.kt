@@ -297,7 +297,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                         )
                     }
                     Text(
-                        text = "بدون دسترسی READ_SMS؛ پیامک بانکی را فقط با اشتراک‌گذاری یا چسباندن متن وارد کنید.",
+                        text = "در نسخه سازگار با برنامه سازندگان گوگل پلی، مجوزهای READ_SMS و RECEIVE_SMS فعال نیستند. پیامک‌های بانکی را با اشتراک‌گذاری، چسباندن متن یا صف رمزنگاری‌شده در حالت قفل وارد کنید.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
@@ -577,10 +577,14 @@ private fun SetupRecoveryStep(vm: LocketViewModel, recoveryKey: String?) {
                 modifier = Modifier.testTag("setup_recovery_confirm")
             )
         } else {
-            Text("رمزنگاری آماده است.", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "کلید بازیابی در نشست قبلی نمایش داده شده یا برنامه از همین مرحله بازیابی شده است. می‌توانید به تنظیم پین و رمزنگاری پایگاه‌داده ادامه دهید.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(14.dp))
             LocketPrimaryButton(
-                text = "ادامه",
+                text = "ادامه به تنظیم پین",
                 onClick = { vm.advanceSetupStep(3) }
             )
         }

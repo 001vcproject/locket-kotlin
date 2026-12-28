@@ -4,15 +4,24 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import net.zetetic.database.sqlcipher.SupportOpenHelperFactory
+import java.io.File
 
 /**
- * Versioned local Room database for Locket (single source of truth on device).
+ * Versioned SQLCipher-encrypted local Room database for Locket (single source of truth on device).
  *
- * Security notes:
+ * Security invariants:
+ * - Entire SQLite file is encrypted at rest via SQLCipher (AES-256-CBC + HMAC-SHA512).
+ * - The 32-byte random database master key is NEVER stored in plaintext: it is wrapped by
+ *   (a) a PBKDF2-HMAC-SHA256 key derived from the user's 4/6-digit PIN, and
+ *   (b) a Strong BiometricPrompt `CryptoObject` key inside Android Keystore.
+ * - Sensitive fields (note bodies, vault secrets, TOTP keys, vault notes) are additionally
+ *   encrypted with the per-account DEK using AES-256-GCM.
  * - Excluded from Android OS cloud backup and device transfer.
- * - Sensitive fields (note bodies, vault secrets, TOTP keys, vault notes) are stored strictly
- *   as AES-256-GCM ciphertext encrypted with the per-account DEK.
- * - Never stores OTP codes, raw bank SMS text, full account numbers, PINs, or master keys.
+ * - Versioned migrations only — zero destructive fallbacks.
  */
 @Database(
     entities = [
@@ -30,30 +39,163 @@ import androidx.room.RoomDatabase
         DebtPaymentEntity::class,
         RejectedLinkEntity::class,
         VaultItemEntity::class,
-        AppAlertEntity::class
+        AppAlertEntity::class,
+        SyncOutboxEntity::class,
+        SyncQuarantineEntity::class,
+        SyncMetaEntity::class
     ],
-    version = 1,
-    exportSchema = false
+    version = 2,
+    exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
     abstract fun accountingDao(): AccountingDao
     abstract fun notebookDao(): NotebookDao
     abstract fun vaultDao(): VaultDao
     abstract fun alertsDao(): AlertsDao
+    abstract fun syncDao(): SyncDao
 
     companion object {
+        const val DB_NAME = "locket_local.db"
+
+        /**
+         * Explicit versioned migration 1 -> 2:
+         * Adds persistent encrypted sync outbox, quarantine table, and per-account pull watermark.
+         * Preserves all existing Accounting, Notebook, Vault, and Alert records untouched.
+         */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_outbox` (
+                        `accountId` TEXT NOT NULL,
+                        `recordType` TEXT NOT NULL,
+                        `recordId` TEXT NOT NULL,
+                        `ciphertextBase64` TEXT NOT NULL,
+                        `ivBase64` TEXT NOT NULL,
+                        `version` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `deleted` INTEGER NOT NULL,
+                        `originDeviceId` TEXT NOT NULL,
+                        `enqueuedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`accountId`, `recordType`, `recordId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_sync_outbox_accountId_enqueuedAt` ON `sync_outbox` (`accountId`, `enqueuedAt`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_quarantine` (
+                        `accountId` TEXT NOT NULL,
+                        `recordType` TEXT NOT NULL,
+                        `recordId` TEXT NOT NULL,
+                        `reasonFa` TEXT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        PRIMARY KEY(`accountId`, `recordType`, `recordId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `sync_meta` (
+                        `accountId` TEXT NOT NULL,
+                        `lastPulledAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`accountId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
+
         @Volatile private var instance: LocketDatabase? = null
 
-        fun getInstance(context: Context): LocketDatabase =
-            instance ?: synchronized(this) {
-                instance ?: Room.databaseBuilder(
-                    context.applicationContext,
-                    LocketDatabase::class.java,
-                    "locket_local.db"
-                )
-                    .fallbackToDestructiveMigration(dropAllTables = false)
-                    .build()
-                    .also { instance = it }
+        @Volatile private var nativeSqlCipherLoaded = false
+
+        private fun ensureSqlCipherLoaded() {
+            if (!nativeSqlCipherLoaded) {
+                synchronized(this) {
+                    if (!nativeSqlCipherLoaded) {
+                        System.loadLibrary("sqlcipher")
+                        nativeSqlCipherLoaded = true
+                    }
+                }
             }
+        }
+
+        fun databaseFile(context: Context): File = context.getDatabasePath(DB_NAME)
+
+        /** Returns the currently open encrypted database handle, or null while locked. */
+        fun getOpenInstanceOrNull(): LocketDatabase? = instance
+
+        fun isCurrentlyOpen(): Boolean = instance != null
+
+        /**
+         * Opens (or returns) the SQLCipher-encrypted database using [passphraseBytes].
+         * Passphrase bytes are copied internally and cleared by SQLCipher; caller should
+         * zeroize its own array when locking. NEVER falls back to unencrypted SQLite.
+         */
+        fun openEncrypted(context: Context, passphraseBytes: ByteArray): LocketDatabase {
+            require(passphraseBytes.isNotEmpty()) { "Database key must not be empty" }
+            ensureSqlCipherLoaded()
+            return synchronized(this) {
+                instance ?: buildWithFactory(
+                    context = context.applicationContext,
+                    factory = SupportOpenHelperFactory(passphraseBytes.copyOf())
+                ).also { instance = it }
+            }
+        }
+
+        /** Test-only constructor allowing a custom [SupportSQLiteOpenHelper.Factory] in Robolectric JVM tests. */
+        internal fun buildForTests(
+            context: Context,
+            name: String = DB_NAME,
+            factory: SupportSQLiteOpenHelper.Factory? = null
+        ): LocketDatabase {
+            val builder = Room.databaseBuilder(
+                context.applicationContext,
+                LocketDatabase::class.java,
+                name
+            ).addMigrations(*ALL_MIGRATIONS)
+            if (factory != null) {
+                builder.openHelperFactory(factory)
+            }
+            return builder.build()
+        }
+
+        private fun buildWithFactory(
+            context: Context,
+            factory: SupportSQLiteOpenHelper.Factory
+        ): LocketDatabase =
+            Room.databaseBuilder(
+                context.applicationContext,
+                LocketDatabase::class.java,
+                DB_NAME
+            )
+                .openHelperFactory(factory)
+                .addMigrations(*ALL_MIGRATIONS)
+                .build()
+
+        /** Closes the active SQLCipher database handle and clears the in-memory reference on lock/sign-out. */
+        fun closeAndRelease() {
+            synchronized(this) {
+                runCatching { instance?.close() }
+                instance = null
+            }
+        }
+
+        /** Reads the raw first 16 bytes of the SQLite file to verify encryption header state. */
+        fun hasPlaintextSqliteHeader(file: File): Boolean {
+            if (!file.exists() || file.length() < 16L) return false
+            val header = ByteArray(16)
+            file.inputStream().use { input ->
+                val read = input.read(header)
+                if (read < 16) return false
+            }
+            val magic = String(header, Charsets.US_ASCII)
+            return magic == "SQLite format 3\u0000"
+        }
     }
 }

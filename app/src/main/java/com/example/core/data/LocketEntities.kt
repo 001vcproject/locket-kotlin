@@ -324,3 +324,43 @@ data class AppAlertEntity(
     val read: Boolean = false,
     val createdAt: Long
 )
+
+/** Persistent encrypted sync outbox surviving full process restart (ciphertext only). */
+@Entity(
+    tableName = "sync_outbox",
+    primaryKeys = ["accountId", "recordType", "recordId"],
+    indices = [Index(value = ["accountId", "enqueuedAt"])]
+)
+data class SyncOutboxEntity(
+    val accountId: String,
+    val recordType: String,
+    val recordId: String,
+    val ciphertextBase64: String,
+    val ivBase64: String,
+    val version: Long,
+    val updatedAt: Long,
+    val deleted: Boolean,
+    val originDeviceId: String,
+    val enqueuedAt: Long
+)
+
+/** Persisted record of corrupt/unreadable sync items isolated so sync never stalls. */
+@Entity(
+    tableName = "sync_quarantine",
+    primaryKeys = ["accountId", "recordType", "recordId"]
+)
+data class SyncQuarantineEntity(
+    val accountId: String,
+    val recordType: String,
+    val recordId: String,
+    val reasonFa: String,
+    val timestamp: Long
+)
+
+/** Per-account pull watermark persisted inside the encrypted database. */
+@Entity(tableName = "sync_meta")
+data class SyncMetaEntity(
+    @PrimaryKey val accountId: String,
+    val lastPulledAt: Long
+)
+

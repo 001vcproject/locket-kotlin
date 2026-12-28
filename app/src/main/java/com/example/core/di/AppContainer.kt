@@ -12,20 +12,30 @@ import com.example.core.data.AppSettingsStore
 import com.example.core.data.LocketDatabase
 import com.example.core.modules.LocketModuleDescriptor
 import com.example.core.modules.ModuleRegistry
+import com.example.core.sync.PlainSyncRecord
+import com.example.core.sync.RoomSyncOutboxStore
 import com.example.core.sync.SyncEngine
 import com.example.modules.accounting.AccountingRepository
 import com.example.modules.accounting.CompliantUserProvidedSmsSource
+import com.example.modules.accounting.LockedSmsSpool
 import com.example.modules.notebook.NotebookRepository
 import com.example.modules.vault.VaultRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
  * Manual dependency-injection container (single source of truth).
  *
- * Switching from local mock mode to a real Supabase project later requires changing
- * ONLY the backend factory line below (after configuring `SupabaseConfig`).
+ * Security lifecycle:
+ * - The SQLCipher database is NOT opened at Application startup while locked.
+ * - Repositories are created only when [openEncryptedSession] opens the encrypted DB
+ *   using the PIN- or biometric-unwrapped 32-byte `databaseKey`.
+ * - Calling [closeAndLockDatabase] immediately closes the SQLCipher handle, releases
+ *   all repositories, and prevents any further reads/writes until unlocked again.
  */
 class AppContainer(val appContext: Context) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -33,7 +43,7 @@ class AppContainer(val appContext: Context) {
     val keystoreProvider = AndroidKeystoreProvider()
     val pinLockManager = PinLockManager(appContext, keystoreProvider)
     val settingsStore = AppSettingsStore(appContext)
-    val database = LocketDatabase.getInstance(appContext)
+    val lockedSmsSpool = LockedSmsSpool(appContext, keystoreProvider)
 
     // Backend seam: LocalMockBackend runs fully offline today.
     // Replace with SupabaseBackendSkeleton once SupabaseConfig is populated and TODOs are wired.
@@ -47,27 +57,73 @@ class AppContainer(val appContext: Context) {
     val realtimePort: RealtimePort = activeBackend as RealtimePort
     val deviceSessionPort: DeviceSessionPort = activeBackend as DeviceSessionPort
 
+    private val _database = MutableStateFlow<LocketDatabase?>(null)
+    val databaseFlow: StateFlow<LocketDatabase?> = _database.asStateFlow()
+
+    val database: LocketDatabase?
+        get() = _database.value
+
     val syncEngine = SyncEngine(
         remoteStore = remoteStorePort,
-        isCloudConfigured = SupabaseConfig.isConfigured
+        isCloudConfigured = SupabaseConfig.isConfigured,
+        outboxStore = RoomSyncOutboxStore { _database.value?.syncDao() }
     )
 
-    val accountingRepository = AccountingRepository(
-        accountingDao = database.accountingDao(),
-        alertsDao = database.alertsDao(),
-        smsSource = CompliantUserProvidedSmsSource()
-    )
+    @Volatile private var activeDekProvider: () -> ByteArray? = { null }
+    @Volatile private var activeDeviceIdProvider: () -> String = { "local" }
 
-    val notebookRepository = NotebookRepository(
-        notebookDao = database.notebookDao(),
-        accountingDao = database.accountingDao(),
-        alertsDao = database.alertsDao()
-    )
+    var accountingRepository: AccountingRepository? = null
+        private set
+    var notebookRepository: NotebookRepository? = null
+        private set
+    var vaultRepository: VaultRepository? = null
+        private set
 
-    val vaultRepository = VaultRepository(
-        vaultDao = database.vaultDao(),
-        appScope = appScope
-    )
+    fun bindKeyProviders(dekProvider: () -> ByteArray?, deviceIdProvider: () -> String) {
+        activeDekProvider = dekProvider
+        activeDeviceIdProvider = deviceIdProvider
+    }
+
+    private suspend fun enqueueIfUnlocked(record: PlainSyncRecord) {
+        val dek = activeDekProvider() ?: return
+        syncEngine.enqueueEncrypted(record, dek, activeDeviceIdProvider())
+    }
+
+    /** Opens the SQLCipher database with [databaseKey] and constructs module repositories. */
+    fun openEncryptedDatabase(databaseKey: ByteArray): LocketDatabase {
+        val db = LocketDatabase.openEncrypted(appContext, databaseKey)
+        if (_database.value !== db) {
+            _database.value = db
+            val syncHook: suspend (PlainSyncRecord) -> Unit = { record -> enqueueIfUnlocked(record) }
+            accountingRepository = AccountingRepository(
+                accountingDao = db.accountingDao(),
+                alertsDao = db.alertsDao(),
+                smsSource = CompliantUserProvidedSmsSource(),
+                onRecordChanged = syncHook
+            )
+            notebookRepository = NotebookRepository(
+                notebookDao = db.notebookDao(),
+                accountingDao = db.accountingDao(),
+                alertsDao = db.alertsDao(),
+                onRecordChanged = syncHook
+            )
+            vaultRepository = VaultRepository(
+                vaultDao = db.vaultDao(),
+                appScope = appScope,
+                onRecordChanged = syncHook
+            )
+        }
+        return db
+    }
+
+    /** Closes the encrypted database handle and drops repository references on lock/sign-out. */
+    fun closeAndLockDatabase() {
+        accountingRepository = null
+        notebookRepository = null
+        vaultRepository = null
+        _database.value = null
+        LocketDatabase.closeAndRelease()
+    }
 
     /** Pluggable module registry — new modules can be added here without rewriting existing ones. */
     val moduleRegistry = ModuleRegistry(

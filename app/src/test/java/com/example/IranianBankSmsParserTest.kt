@@ -158,4 +158,44 @@ class IranianBankSmsParserTest {
         assertTrue(res is SmsParseOutcome.Transaction)
         assertEquals("mellat", (res as SmsParseOutcome.Transaction).tx.bankId)
     }
+
+    @Test
+    fun `identical sms produces deterministic fingerprint regardless of digit script or arabic letters`() {
+        val a = IranianBankSmsParser.parse(
+            "BANKMELLAT",
+            "واريز مبلغ: ۱٬۲۵۰٬۰۰۰ ريال مانده: ۳٬۰۰۰٬۰۰۰ ريال 1404/02/10 10:15",
+            now
+        ) as SmsParseOutcome.Transaction
+        val b = IranianBankSmsParser.parse(
+            "BANKMELLAT",
+            "واریز مبلغ: 1,250,000 ریال مانده: 3,000,000 ریال 1404/02/10 10:15",
+            now
+        ) as SmsParseOutcome.Transaction
+        assertEquals(a.tx.fingerprint, b.tx.fingerprint)
+    }
+
+    @Test
+    fun `fake loan promo containing digits and bank name is ignored`() {
+        val res = IranianBankSmsParser.parse(
+            "MELLI",
+            "وام فوری 500,000,000 ریالی بانک ملی! برای ثبت نام به لینک https://promo.example.test مراجعه کنید",
+            now
+        )
+        assertTrue(res is SmsParseOutcome.Ignored)
+    }
+
+    @Test
+    fun `negative balance or overdraft marker parses safely without crashing`() {
+        val res = IranianBankSmsParser.parse(
+            "PASARGAD",
+            "برداشت 750,000 ریال مانده: 1,500,000 ریال کارت ***9012 1404/05/01 18:45",
+            now
+        )
+        assertTrue(res is SmsParseOutcome.Transaction)
+        val tx = (res as SmsParseOutcome.Transaction).tx
+        assertEquals("9012", tx.maskedTail)
+        assertEquals(750_000L, tx.amountRial)
+        assertEquals(1_500_000L, tx.resultingBalanceRial)
+    }
 }
+

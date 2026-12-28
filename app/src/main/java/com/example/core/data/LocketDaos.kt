@@ -194,3 +194,37 @@ interface AlertsDao {
     @Query("UPDATE app_alerts SET read = 1 WHERE id = :id")
     suspend fun markRead(id: String)
 }
+
+@Dao
+interface SyncDao {
+    @Query("SELECT * FROM sync_outbox WHERE accountId = :accountId ORDER BY enqueuedAt ASC LIMIT :limit")
+    suspend fun getOutboxBatch(accountId: String, limit: Int): List<SyncOutboxEntity>
+
+    @Query("SELECT COUNT(*) FROM sync_outbox WHERE accountId = :accountId")
+    suspend fun countOutbox(accountId: String): Int
+
+    @Query("SELECT COUNT(*) FROM sync_outbox")
+    suspend fun countAllOutbox(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOutboxItem(item: SyncOutboxEntity)
+
+    @Query("DELETE FROM sync_outbox WHERE accountId = :accountId AND recordType = :recordType AND recordId = :recordId")
+    suspend fun deleteOutboxItem(accountId: String, recordType: String, recordId: String)
+
+    @Query("SELECT * FROM sync_quarantine WHERE accountId = :accountId ORDER BY timestamp DESC")
+    suspend fun getQuarantined(accountId: String): List<SyncQuarantineEntity>
+
+    @Query("SELECT COUNT(*) FROM sync_quarantine WHERE accountId = :accountId")
+    suspend fun countQuarantined(accountId: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertQuarantine(item: SyncQuarantineEntity)
+
+    @Query("SELECT lastPulledAt FROM sync_meta WHERE accountId = :accountId LIMIT 1")
+    suspend fun getLastPulledAt(accountId: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMeta(meta: SyncMetaEntity)
+}
+

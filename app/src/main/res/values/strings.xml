@@ -9,4 +9,8 @@
     <string name="notif_channel_medication">یادآور دارو</string>
     <string name="notif_channel_alerts">هشدارها و بررسی‌ها</string>
     <string name="shared_sms_import_label">ثبت پیامک در لاکت</string>
+    <string name="tx_notif_neutral_title">تراکنش بانکی جدید</string>
+    <string name="tx_notif_neutral_text">برای بررسی و ثبت علت ضربه بزنید</string>
+    <string name="reminder_notif_locked_title">یادآور در لاکت</string>
+    <string name="reminder_notif_locked_text">برای مشاهده جزئیات، قفل لاکت را باز کنید</string>
 </resources>

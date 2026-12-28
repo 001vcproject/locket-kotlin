@@ -80,4 +80,28 @@ class SenderApprovalAndReconciliationTest {
         )
         assertTrue(ReconciliationEngine.detectInternalTransfers(ambiguous).isEmpty())
     }
+
+    @Test
+    fun `reconciliation tolerance boundary is exact at 50000 rial`() {
+        val exact50k = listOf(
+            tx("1", "ba1", "IN", 1_000_000L, 1_000_000L, 1_000L),
+            tx("2", "ba1", "OUT", 200_000L, 750_000L, 2_000L) // exact 50,000 Rial gap -> within tolerance
+        )
+        assertTrue(ReconciliationEngine.reconcileAccount("ba1", exact50k, fullHistory = true).second.isEmpty())
+
+        val over50k = listOf(
+            tx("1", "ba1", "IN", 1_000_000L, 1_000_000L, 1_000L),
+            tx("2", "ba1", "OUT", 200_000L, 749_999L, 2_000L) // 50,001 Rial gap -> flagged
+        )
+        val disc = ReconciliationEngine.reconcileAccount("ba1", over50k, fullHistory = true).second
+        assertEquals(1, disc.size)
+        assertEquals(-50_001L, disc.first().differenceRial)
+    }
+
+    @Test
+    fun `revoked sender stays rejected on subsequent message`() {
+        val revoked = listOf(sender("982000123", "saman", "REJECTED"))
+        assertEquals(SenderDecision.KEEP_REJECTED, SenderApprovalEngine.evaluateNewSender("982000123", "saman", revoked))
+    }
 }
+
