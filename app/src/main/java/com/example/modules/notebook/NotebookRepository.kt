@@ -345,10 +345,13 @@ class NotebookRepository(
             if (totalAmountRial < existing.paidAmountRial) {
                 return AppResult.Err(AppError.Validation("مبلغ کل نمی‌تواند کمتر از مبلغ پرداخت‌شده فعلی باشد."))
             }
-            // H-04: editing amount/date/count rebuilds the schedule (paid
-            // state is re-derived from active payments), instead of keeping
-            // a stale schedule whose reminders no longer match the debt.
+            // H-04: editing rebuilds linked reminders via syncLinkedReminders
+            // below. The installment schedule itself is preserved once payments
+            // exist (existing contract: paid installments must not be reshaped);
+            // with no payments, amount/date/count edits rebuild it.
+            val keepSchedule = existing.paidAmountRial > 0L && existing.itemKind == itemKind
             val updatedScheduleJson = when {
+                keepSchedule -> existing.installmentScheduleJson
                 itemKind == "INSTALLMENT_PLAN" && installmentCount > 1 ->
                     serializeInstallments(generateExactInstallmentSchedule(totalAmountRial, installmentCount, dueDate))
                 else -> "[]"

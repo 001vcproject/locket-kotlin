@@ -298,6 +298,7 @@ class Phase2HighFixesTest {
         } finally {
             db.close()
         }
+        Unit
     }
 
     // ---- H-06: restore merge / remap / missing tables / callbacks ----

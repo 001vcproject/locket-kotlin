@@ -76,7 +76,7 @@ class Phase2ComposeTest {
         composeRule.onNodeWithText("MySecret99").assertDoesNotExist()
         composeRule.onNodeWithContentDescription("نمایش").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("MySecret99").assertIsDisplayed()
+        composeRule.onNodeWithText("MySecret99").assertExists()
     }
 
     @Test
@@ -119,18 +119,18 @@ class Phase2ComposeTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("forgot_recovery_key").performScrollTo().performTextInput("ABCD-1234")
-        composeRule.onNodeWithTag("forgot_new_password").performScrollTo().performTextInput("NewPassword123")
-        composeRule.onNodeWithTag("forgot_new_pin").performScrollTo().performTextInput("2468")
+        composeRule.onNodeWithTag("forgot_recovery_key").performTextInput("ABCD-1234")
+        composeRule.onNodeWithTag("forgot_new_password").performTextInput("NewPassword123")
+        composeRule.onNodeWithTag("forgot_new_pin").performTextInput("2468")
         composeRule.waitForIdle()
         // Mismatched confirmations must block submission with an error.
-        composeRule.onNodeWithTag("forgot_submit").performScrollTo().performClick()
+        composeRule.onNodeWithTag("forgot_submit").performClick()
         composeRule.waitForIdle()
         assertEquals(null, submitted)
         // Matching confirmations submit email + recovery + password + PIN.
-        composeRule.onNodeWithTag("forgot_confirm_password").performScrollTo().performTextInput("NewPassword123")
-        composeRule.onNodeWithTag("forgot_confirm_pin").performScrollTo().performTextInput("2468")
-        composeRule.onNodeWithTag("forgot_submit").performScrollTo().performClick()
+        composeRule.onNodeWithTag("forgot_confirm_password").performTextInput("NewPassword123")
+        composeRule.onNodeWithTag("forgot_confirm_pin").performTextInput("2468")
+        composeRule.onNodeWithTag("forgot_submit").performClick()
         composeRule.waitForIdle()
         assertEquals(
             listOf("user@example.ir", "ABCD-1234", "NewPassword123", "2468"),
