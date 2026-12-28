@@ -14,6 +14,7 @@ import com.example.core.notifications.LocketNotifications
 import com.example.core.util.SafeLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
@@ -83,11 +84,11 @@ class DirectAndroidSmsSource(private val context: Context) : SmsSource {
 }
 
 /**
- * Passive bank-SMS BroadcastReceiver.
+ * Purely passive bank-SMS BroadcastReceiver registered at lowest priority (-999).
  *
  * Guarantees:
- * - NEVER calls abortBroadcast() — never blocks or delays SMS delivery to the user's messaging app.
- * - Uses goAsync() on Dispatchers.IO so the main thread returns immediately.
+ * - NEVER calls abortBroadcast() and NEVER holds the broadcast with goAsync() — returns immediately
+ *   so SMS delivery to the messaging app is never blocked or delayed.
  * - Combines multipart PDU segments per sender so long Iranian bank SMS messages parse intact.
  * - Respects settings.smsTrackingEnabled and never persists OTPs or personal SMS messages.
  * - If the encrypted SQLCipher database is locked/closed, seals each candidate inside
@@ -122,20 +123,19 @@ class BankSmsBroadcastReceiver : BroadcastReceiver() {
         }.filter { it.body.isNotBlank() }
         if (inputs.isEmpty()) return
 
-        val pendingResult = goAsync()
+        // Purely passive: dispatch immediately to background IO scope without calling goAsync()
         val appContext = context.applicationContext
-        CoroutineScope(Dispatchers.IO).launch {
+        receiverScope.launch {
             try {
                 handleIncomingSms(appContext, inputs)
             } catch (t: Throwable) {
                 SafeLogger.e("BankSmsReceiver", "Passive SMS handling error", t::class.simpleName)
-            } finally {
-                pendingResult.finish()
             }
         }
     }
 
     companion object {
+        private val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         /**
          * Processes passive incoming SMS batch cleanly without blocking delivery.
          * Extracted for deterministic unit/Robolectric testing of both locked and unlocked paths.

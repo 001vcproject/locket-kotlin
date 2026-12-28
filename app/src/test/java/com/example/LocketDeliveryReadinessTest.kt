@@ -58,10 +58,9 @@ class LocketDeliveryReadinessTest {
         assertEquals("android.permission.BROADCAST_SMS", receiver.permission)
 
         val resolved = pm.queryBroadcastReceivers(Intent(Telephony.Sms.Intents.SMS_RECEIVED_ACTION), 0)
-        assertTrue(
-            "Receiver must match SMS_RECEIVED_ACTION",
-            resolved.any { it.activityInfo.name == BankSmsBroadcastReceiver::class.java.name }
-        )
+        val match = resolved.firstOrNull { it.activityInfo.name == BankSmsBroadcastReceiver::class.java.name }
+        assertNotNull("Receiver must match SMS_RECEIVED_ACTION", match)
+        assertTrue("Passive receiver must NOT use high priority; found ${match!!.priority}", match.priority <= 0)
     }
 
     @Test

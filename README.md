@@ -19,7 +19,7 @@ Offline-first, Persian (`fa-IR`, strict RTL) personal Accounting, Notebook, and 
   - When the encrypted database is locked, `LocketReminderReceiver` posts a neutral alert without opening the database.
 - **Direct bank-SMS intake & encrypted locked-state spool**:
   - `DirectAndroidSmsSource` reads bank SMS messages from the 90-day inbox window when `READ_SMS` is granted (with progress & cancel controls); Share / Paste import stays available as an extra.
-  - `BankSmsBroadcastReceiver` is a passive `SMS_RECEIVED` receiver (`BROADCAST_SMS`, `goAsync()` on `Dispatchers.IO`, never calls `abortBroadcast()`).
+  - `BankSmsBroadcastReceiver` is a purely passive `SMS_RECEIVED` receiver (`BROADCAST_SMS`, lowest priority `-999`, never calls `abortBroadcast()` or `goAsync()`), dispatching work immediately onto a background `SupervisorJob + Dispatchers.IO` scope.
   - `LockedSmsSpool` seals incoming SMS candidates with AES-256-GCM (random IV per entry) via Android Keystore while the database is locked, drains them through `AccountingRepository.importMessages()` on unlock, and shreds the spool file immediately after parsing.
 - **Pluggable module registry & backup restore**:
   - `ModuleRegistry` dynamically wires navigation tabs, screens, badges, global search, attention items, backup section keys, and sync record types with no hard-coded section count.
@@ -37,7 +37,7 @@ Offline-first, Persian (`fa-IR`, strict RTL) personal Accounting, Notebook, and 
 
 ### Prerequisites
 - JDK 21 (or JDK 17+)
-- Android SDK with the platform version matching `app/build.gradle.kts` (`compileSdk = 37`)
+- Android SDK Platform 36 (`compileSdk = 36`, `targetSdk = 36`) and Build-Tools `36.0.0`
 
 ### Commands
 ```bash
@@ -55,19 +55,18 @@ export KEY_PASSWORD=...
 ```
 
 ### Signing Configuration
-- **Debug**: uses `debug.keystore` at project root (`android` / `androiddebugkey` / `android`).
+- **Debug**: uses `debug.keystore` at project root (`android` / `androiddebugkey` / `android`). In CI, if absent, `.github/workflows/android-ci.yml` restores it from `debug.keystore.base64` or generates a temporary keystore via `keytool`.
 - **Release**: reads `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` from environment variables (alias `upload`). Never commit production keystores or passwords.
 
 ### CI Workflow
-GitHub Actions workflow at `.github/workflows/android-ci.yml` restores `debug.keystore` (from `debug.keystore.base64` or a temporary `keytool` keystore if absent), runs `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug`, and uploads test reports and the debug APK as artifacts.
+GitHub Actions workflow at `.github/workflows/android-ci.yml` uses `android-actions/setup-android@v4` with explicit `platform-tools`, `platforms;android-36`, and `build-tools;36.0.0` packages, accepts SDK licenses, ensures a debug keystore exists, runs `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug`, and uploads test reports and the debug APK as artifacts.
 
 ## Honest Limitations & Current Status
 
-1. **Direct SMS Permissions (`RECEIVE_SMS` / `READ_SMS`)**: Declared in `AndroidManifest.xml` for direct installation (APK sideloading), backed by the passive `BankSmsBroadcastReceiver`, `DirectAndroidSmsSource` (90-day import with progress/cancel), and `LockedSmsSpool`. Because of `RECEIVE_SMS` / `READ_SMS`, **this build is not eligible for the Google Play Creator Program** without removing direct SMS permissions and reverting to Share/Paste intake.
+1. **Direct SMS Permissions (`RECEIVE_SMS` / `READ_SMS`)**: Declared in `AndroidManifest.xml` for direct installation (APK sideloading), backed by the purely passive `BankSmsBroadcastReceiver` (priority `-999`, no `goAsync()` / `abortBroadcast()`), `DirectAndroidSmsSource` (90-day import with progress/cancel), and `LockedSmsSpool`. Because of `RECEIVE_SMS` / `READ_SMS`, **this build is not eligible for the Google Play Creator Program** without removing direct SMS permissions and reverting to Share/Paste intake.
 2. **Cloud Sync / Backend**: Live Supabase backend is **not connected yet**. `SupabaseConfig` contains placeholders and the app honestly runs in local offline mode against `LocalMockBackend` (with `SyncRecordApplier` applying decrypted pulled records deterministically back to Room).
 3. **Standalone Export Notes**:
-   - `applicationId` is set to `ir.locket.locket`. `namespace` remains `com.example` to keep existing Kotlin packages and `R` imports intact without churn.
-   - `metadata.json` and `.env.example` are retained solely for AI Studio platform compatibility and can be removed when maintaining a standalone GitHub fork.
-   - `compileSdk`/`targetSdk` (37) and AI Studio `signingConfigs` in `app/build.gradle.kts` were preserved for compatibility with the current build container.
+   - `applicationId` is set to `ir.locket.locket`. `namespace` remains `com.example` (kept to satisfy AI Studio environment conventions and avoid churning every package/import across the codebase).
+   - `metadata.json` is kept solely because the AI Studio platform requires it; it can be removed in a standalone GitHub repo.
+   - `compileSdk` and `targetSdk` are now pinned to stable API `36`.
    - SQLCipher native `.so` libraries target Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64` Android); local Linux JVM Robolectric tests exercise Room migrations, schema export, key-wrapping, lockout, outbox persistence, and `SyncRecordApplier` via a test `SupportSQLiteOpenHelper.Factory` seam and should be verified on a real Android device/emulator for full SQLCipher native binary execution.
-   - The GitHub Actions workflow file has been updated locally, not executed remotely on GitHub.
