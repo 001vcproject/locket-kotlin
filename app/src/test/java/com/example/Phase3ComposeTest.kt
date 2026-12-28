@@ -70,10 +70,13 @@ class Phase3ComposeTest {
         // lines (not ellipsized to one line) at fontScale 1.5.
         val node = composeRule.onNodeWithText(explanation).assertExists()
             .fetchSemanticsNode()
+        val titleNode = composeRule.onNodeWithText("خواندن پیامک")
+            .fetchSemanticsNode()
         org.junit.Assert.assertTrue(
-            "explanation should wrap to multiple lines, height=" +
-                node.boundsInRoot.height,
-            node.boundsInRoot.height > 60f
+            "explanation should wrap to multiple lines: subtitleHeight=" +
+                node.boundsInRoot.height +
+                " titleHeight=" + titleNode.boundsInRoot.height,
+            node.boundsInRoot.height > titleNode.boundsInRoot.height * 1.5f
         )
     }
 
