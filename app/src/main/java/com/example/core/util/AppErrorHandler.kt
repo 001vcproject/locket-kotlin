@@ -25,8 +25,8 @@ object AppErrorHandler {
      */
     inline fun <T> handle(
         result: AppResult<T>,
-        emit: (String) -> Unit,
-        onError: (AppError) -> Unit = {},
+        noinline emit: (String) -> Unit,
+        noinline onError: (AppError) -> Unit = {},
         onOk: (T) -> Unit
     ): Boolean = when (result) {
         is AppResult.Ok -> {

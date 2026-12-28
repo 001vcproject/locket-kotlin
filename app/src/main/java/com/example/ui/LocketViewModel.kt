@@ -988,7 +988,8 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         noteType: String,
         bodyText: String = "",
         checklistItems: List<ChecklistItem> = emptyList(),
-        onSaved: (NoteEntity) -> Unit = =
+        onSaved: (NoteEntity) -> Unit = {}
+    ) =
         notebookActions.saveNote(existing, title, noteType, bodyText, checklistItems, onSaved)
 
     fun toggleNotePin(note: NoteEntity) =
@@ -1019,7 +1020,8 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         birthYear: Int? = null,
         notes: String = "",
         existing: ReminderEntity? = null,
-        onDone: (AppError?) -> Unit = =
+        onDone: (AppError?) -> Unit = {}
+    ) =
         notebookActions.saveReminder(title, kind, date, hour, minute, recurrence, customDays, advanceMin, amountToman, birthYear, notes, existing, onDone)
 
     fun snoozeReminder(r: ReminderEntity, minutes: Int) =
