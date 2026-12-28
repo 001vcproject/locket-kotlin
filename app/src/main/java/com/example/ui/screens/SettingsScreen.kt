@@ -257,7 +257,14 @@ fun SettingsScreen(vm: LocketViewModel) {
                                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Rounded.CloudOff, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                val syncIcon = when (syncStatus.kind) {
+                                    com.example.core.account.SyncStateKind.MOCK_UP_TO_DATE -> Icons.Rounded.CloudDone
+                                    com.example.core.account.SyncStateKind.SYNCING,
+                                    com.example.core.account.SyncStateKind.QUEUED_WAITING,
+                                    com.example.core.account.SyncStateKind.WAITING_WIFI -> Icons.Rounded.CloudQueue
+                                    else -> Icons.Rounded.CloudOff
+                                }
+                                Icon(syncIcon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                             }
                             Text("وضعیت همگام‌سازی", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
@@ -290,7 +297,10 @@ fun SettingsScreen(vm: LocketViewModel) {
                     }
                     Spacer(Modifier.height(6.dp))
                     FilledTonalButton(onClick = { vm.runMockSyncCycle() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text("آزمایش تخلیه صف رمزنگاری‌شده محلی (آزمایشی)")
+                        Text(
+                            if (SupabaseConfig.isConfigured) "همگام‌سازی فوری با سرور"
+                            else "آزمایش تخلیه صف رمزنگاری‌شده محلی (آزمایشی)"
+                        )
                     }
                 }
             }
@@ -362,7 +372,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                         if (wantOn) enrollBiometric() else vm.disableFingerprint()
                     }
                 }
-                SettingSwitchRow("مسدودسازی اسکرین‌شات و ضبط صفحه", settings.screenProtectionEnabled, badge = "دستگاه", badgeTint = LocketColors.WarningAmberLight) { wantOn ->
+                SettingSwitchRow("مسدودسازی اسکرین‌شات و ضبط صفحه", settings.screenProtectionEnabled, badge = "دستگاه", badgeTint = LocalLocketGlass.current.amberText) { wantOn ->
                     vm.settingsStore.update { it.copy(screenProtectionEnabled = wantOn) }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -453,7 +463,13 @@ fun SettingsScreen(vm: LocketViewModel) {
         item {
             GlassCard {
                 Text(
-                    "ایمیل تأیید و بازیابی ایمیلی هنوز فعال نیست چون سرور متصل نشده است؛ در صورت فراموشی رمز حساب، از «کلید بازیابی» استفاده کنید.",
+                    if (SupabaseConfig.isConfigured && !SupabaseConfig.EMAIL_VERIFICATION_ENABLED) {
+                        "تأیید و بازیابی ایمیلی هنوز فعال نیست؛ در صورت فراموشی رمز حساب، از «کلید بازیابی» استفاده کنید."
+                    } else if (!SupabaseConfig.isConfigured) {
+                        "ایمیل تأیید و بازیابی ایمیلی هنوز فعال نیست چون سرور متصل نشده است؛ در صورت فراموشی رمز حساب، از «کلید بازیابی» استفاده کنید."
+                    } else {
+                        "در صورت فراموشی رمز حساب، می‌توانید از «کلید بازیابی» نیز استفاده کنید."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -495,7 +511,16 @@ fun SettingsScreen(vm: LocketViewModel) {
             onDismissRequest = { showEditName = false },
             shape = LocketDialogShape,
             title = { Text("ویرایش نام نمایشی", fontWeight = FontWeight.Bold) },
-            text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+            text = {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = { newName = it },
+                    singleLine = true,
+                    shape = com.example.ui.components.LocketFieldShape,
+                    colors = com.example.ui.components.locketTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
             confirmButton = { Button(onClick = { vm.updateProfileName(newName); showEditName = false }) { Text("ذخیره") } },
             dismissButton = { TextButton(onClick = { showEditName = false }) { Text("انصراف") } }
         )
@@ -515,14 +540,26 @@ fun SettingsScreen(vm: LocketViewModel) {
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("هر کد دعوت یک‌بارمصرف، مختص ایمیل دعوت‌شده و دارای اعتبار ۳۰ روزه است.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(
-                        value = email, onValueChange = { email = it; err = null },
-                        label = { Text("ایمیل فرد دعوت‌شده") }, singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Email, autoCorrectEnabled = false
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                    ) {
+                        OutlinedTextField(
+                            value = email,
+                            onValueChange = { email = it; err = null },
+                            label = {
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl
+                                ) { Text("ایمیل فرد دعوت‌شده") }
+                            },
+                            singleLine = true,
+                            shape = com.example.ui.components.LocketFieldShape,
+                            colors = com.example.ui.components.locketTextFieldColors(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Email, autoCorrectEnabled = false
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Button(onClick = { vm.createInvite(email) { code, e -> createdCode = code; err = e?.userMessageFa } }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("صدور کد دعوت")
                     }
@@ -641,33 +678,57 @@ fun SettingsScreen(vm: LocketViewModel) {
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
-                        value = oldPin,
-                        onValueChange = { oldPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
-                        label = { Text("پین فعلی") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = newPin,
-                        onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
-                        label = { Text("پین جدید (۴ یا ۶ رقم)") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = confirmPin,
-                        onValueChange = { confirmPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
-                        label = { Text("تکرار پین جدید") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = oldPin,
+                                onValueChange = { oldPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                label = {
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl
+                                    ) { Text("پین فعلی") }
+                                },
+                                shape = com.example.ui.components.LocketFieldShape,
+                                colors = com.example.ui.components.locketTextFieldColors(),
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = newPin,
+                                onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                label = {
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl
+                                    ) { Text("پین جدید (۴ یا ۶ رقم)") }
+                                },
+                                shape = com.example.ui.components.LocketFieldShape,
+                                colors = com.example.ui.components.locketTextFieldColors(),
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = confirmPin,
+                                onValueChange = { confirmPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                label = {
+                                    androidx.compose.runtime.CompositionLocalProvider(
+                                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl
+                                    ) { Text("تکرار پین جدید") }
+                                },
+                                shape = com.example.ui.components.LocketFieldShape,
+                                colors = com.example.ui.components.locketTextFieldColors(),
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
@@ -810,6 +871,8 @@ fun SettingsScreen(vm: LocketViewModel) {
                             value = restoreInput,
                             onValueChange = { restoreInput = it; preview = null; err = null },
                             label = { Text("یا جای‌گذاری متن رمزنگاری‌شده") },
+                            shape = com.example.ui.components.LocketFieldShape,
+                            colors = com.example.ui.components.locketTextFieldColors(),
                             minLines = 2,
                             maxLines = 5,
                             modifier = Modifier.fillMaxWidth()
@@ -891,17 +954,27 @@ fun SettingsScreen(vm: LocketViewModel) {
             title = { Text("تأیید پین", fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                    OutlinedTextField(
-                        value = pin,
-                        onValueChange = { pin = PersianFormat.toLatinDigits(it).filter(Char::isDigit) },
-                        label = { Text("پین فعلی") },
-                        visualTransformation = PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
-                        ),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+                    ) {
+                        OutlinedTextField(
+                            value = pin,
+                            onValueChange = { pin = PersianFormat.toLatinDigits(it).filter(Char::isDigit) },
+                            label = {
+                                androidx.compose.runtime.CompositionLocalProvider(
+                                    androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Rtl
+                                ) { Text("پین فعلی") }
+                            },
+                            shape = com.example.ui.components.LocketFieldShape,
+                            colors = com.example.ui.components.locketTextFieldColors(),
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
+                            ),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },

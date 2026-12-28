@@ -107,8 +107,9 @@ fun LockScreen(vm: LocketViewModel) {
     val shakeOffset = remember { Animatable(0f) }
     var lockoutSecs by remember { mutableIntStateOf(((vm.pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()) }
 
-    LaunchedEffect(shakeTrigger) {
-        if (shakeTrigger > 0) {
+    val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
+    LaunchedEffect(shakeTrigger, animationsEnabled) {
+        if (shakeTrigger > 0 && animationsEnabled) {
             shakeOffset.snapTo(0f)
             shakeOffset.animateTo(
                 targetValue = 0f,
@@ -122,6 +123,8 @@ fun LockScreen(vm: LocketViewModel) {
                     0f at 340
                 }
             )
+        } else {
+            shakeOffset.snapTo(0f)
         }
     }
 
@@ -227,7 +230,7 @@ fun LockScreen(vm: LocketViewModel) {
                         val filled = i < entered.length
                         val scale by animateFloatAsState(
                             targetValue = if (filled) 1.24f else 1f,
-                            animationSpec = LocketMotion.bouncySpring(),
+                            animationSpec = LocketMotion.bouncySpring(animationsEnabled),
                             label = "pin_dot_$i"
                         )
                         val dotColor by animateColorAsState(
@@ -236,7 +239,7 @@ fun LockScreen(vm: LocketViewModel) {
                                 filled -> MaterialTheme.colorScheme.primary
                                 else -> Color.Transparent
                             },
-                            animationSpec = LocketMotion.snappySpring(),
+                            animationSpec = LocketMotion.snappySpring(animationsEnabled),
                             label = "pin_dot_color_$i"
                         )
                         val borderColor = if (errorMsg != null && entered.isEmpty())
@@ -331,24 +334,40 @@ fun LockScreen(vm: LocketViewModel) {
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "lock_recovery_key_input"
                             )
-                            OutlinedTextField(
-                                value = newPin,
-                                onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
-                                label = { Text("پین جدید (۴ یا ۶ رقم)") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            OutlinedTextField(
-                                value = confirmNewPin,
-                                onValueChange = { confirmNewPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
-                                label = { Text("تکرار پین جدید") },
-                                singleLine = true,
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedTextField(
+                                        value = newPin,
+                                        onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                        label = {
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                                Text("پین جدید (۴ یا ۶ رقم)")
+                                            }
+                                        },
+                                        shape = com.example.ui.components.LocketFieldShape,
+                                        colors = locketTextFieldColors(),
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    OutlinedTextField(
+                                        value = confirmNewPin,
+                                        onValueChange = { confirmNewPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                        label = {
+                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                                Text("تکرار پین جدید")
+                                            }
+                                        },
+                                        shape = com.example.ui.components.LocketFieldShape,
+                                        colors = locketTextFieldColors(),
+                                        singleLine = true,
+                                        visualTransformation = PasswordVisualTransformation(),
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
+                            }
                         }
                     } else {
                         Text(
@@ -473,13 +492,19 @@ internal fun PinKeypad(
 @Composable
 internal fun KeypadCircleButton(label: String, testTag: String? = null, onClick: () -> Unit) {
     val glass = LocalLocketGlass.current
+    val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.90f else 1f,
-        animationSpec = LocketMotion.bouncySpring(),
+        targetValue = if (pressed) 0.92f else 1f,
+        animationSpec = LocketMotion.bouncySpring(animationsEnabled),
         label = "keypad_circle_scale"
     )
+    val keyBg = if (pressed) {
+        MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.24f else 0.14f)
+    } else {
+        if (glass.isDark) Color(0xFF1A2232) else Color.White
+    }
     Box(
         modifier = Modifier
             .size(74.dp)
@@ -489,26 +514,15 @@ internal fun KeypadCircleButton(label: String, testTag: String? = null, onClick:
                 scaleY = scale
             }
             .clip(CircleShape)
-            .background(
-                Brush.verticalGradient(
-                    if (pressed) {
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.34f),
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
-                        )
-                    } else {
-                        listOf(glass.glassElevated, glass.glassSurface)
-                    }
-                )
-            )
+            .background(keyBg)
             .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(listOf(glass.specularHighlight, glass.glassBorderSubtle)),
+                width = 0.75.dp,
+                color = glass.glassBorderSubtle,
                 shape = CircleShape
             )
             .clickable(
                 interactionSource = interaction,
-                indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center

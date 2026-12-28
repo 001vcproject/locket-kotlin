@@ -197,6 +197,7 @@ internal fun SetupPinStep(vm: LocketViewModel) {
             }
         )
         Spacer(Modifier.height(22.dp))
+        val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
         Row(
             horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
             modifier = Modifier.fillMaxWidth()
@@ -205,12 +206,12 @@ internal fun SetupPinStep(vm: LocketViewModel) {
                 val filled = i < currentValue.length
                 val scale by animateFloatAsState(
                     targetValue = if (filled) 1.25f else 1f,
-                    animationSpec = LocketMotion.bouncySpring(),
+                    animationSpec = LocketMotion.bouncySpring(animationsEnabled),
                     label = "setup_pin_dot_$i"
                 )
                 val bg by animateColorAsState(
                     targetValue = if (filled) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    animationSpec = LocketMotion.snappySpring(),
+                    animationSpec = LocketMotion.snappySpring(animationsEnabled),
                     label = "setup_pin_dot_bg_$i"
                 )
                 Box(

@@ -139,16 +139,22 @@ internal fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
                 Spacer(Modifier.height(10.dp))
             }
         }
-        OutlinedTextField(
-            value = email,
-            onValueChange = { email = it; errorText = null },
-            label = { Text("ایمیل") },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = fieldColors,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
-            modifier = Modifier.fillMaxWidth().testTag("setup_email")
-        )
+        androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            OutlinedTextField(
+                value = email,
+                onValueChange = { email = it; errorText = null },
+                label = {
+                    androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                        Text("ایمیل")
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                colors = fieldColors,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email, autoCorrectEnabled = false),
+                modifier = Modifier.fillMaxWidth().testTag("setup_email")
+            )
+        }
         Spacer(Modifier.height(10.dp))
         // H-07: password keyboard, autocorrect off, masked with reveal toggle.
         SecretTextField(
@@ -162,16 +168,22 @@ internal fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
         AnimatedVisibility(visible = !isSignInMode && hasAnyAccount) {
             Column {
                 Spacer(Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = inviteCode,
-                    onValueChange = { inviteCode = it; errorText = null },
-                    label = { Text("کد دعوت مدیر اصلی") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
-                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = inviteCode,
+                        onValueChange = { inviteCode = it; errorText = null },
+                        label = {
+                            androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                Text("کد دعوت مدیر اصلی")
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = fieldColors,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
         if (errorText != null) {
@@ -261,16 +273,24 @@ internal fun ForgotPasswordDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                OutlinedTextField(
-                    value = email,
-                    onValueChange = { email = it; errorText = null },
-                    label = { Text("ایمیل") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email, autoCorrectEnabled = false
-                    ),
-                    modifier = Modifier.fillMaxWidth().testTag("forgot_email")
-                )
+                androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    OutlinedTextField(
+                        value = email,
+                        onValueChange = { email = it; errorText = null },
+                        label = {
+                            androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                Text("ایمیل")
+                            }
+                        },
+                        shape = com.example.ui.components.LocketFieldShape,
+                        colors = locketTextFieldColors(),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Email, autoCorrectEnabled = false
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("forgot_email")
+                    )
+                }
                 SecretTextField(
                     value = recoveryKey,
                     onValueChange = { recoveryKey = it; errorText = null },
@@ -292,34 +312,50 @@ internal fun ForgotPasswordDialog(
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "forgot_confirm_password"
                 )
-                OutlinedTextField(
-                    value = newPin,
-                    onValueChange = {
-                        newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6)
-                        errorText = null
-                    },
-                    label = { Text("پین جدید (۴ یا ۶ رقم)") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
-                    ),
-                    modifier = Modifier.fillMaxWidth().testTag("forgot_new_pin")
-                )
-                OutlinedTextField(
-                    value = confirmPin,
-                    onValueChange = {
-                        confirmPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6)
-                        errorText = null
-                    },
-                    label = { Text("تکرار پین جدید") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
-                    ),
-                    modifier = Modifier.fillMaxWidth().testTag("forgot_confirm_pin")
-                )
+                androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = newPin,
+                            onValueChange = {
+                                newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6)
+                                errorText = null
+                            },
+                            label = {
+                                androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                    Text("پین جدید (۴ یا ۶ رقم)")
+                                }
+                            },
+                            shape = com.example.ui.components.LocketFieldShape,
+                            colors = locketTextFieldColors(),
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
+                            ),
+                            modifier = Modifier.fillMaxWidth().testTag("forgot_new_pin")
+                        )
+                        OutlinedTextField(
+                            value = confirmPin,
+                            onValueChange = {
+                                confirmPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6)
+                                errorText = null
+                            },
+                            label = {
+                                androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                    Text("تکرار پین جدید")
+                                }
+                            },
+                            shape = com.example.ui.components.LocketFieldShape,
+                            colors = locketTextFieldColors(),
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.NumberPassword, autoCorrectEnabled = false
+                            ),
+                            modifier = Modifier.fillMaxWidth().testTag("forgot_confirm_pin")
+                        )
+                    }
+                }
                 errorText?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }

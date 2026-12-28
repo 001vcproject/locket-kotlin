@@ -89,34 +89,6 @@ fun LocketAmbientBackground(
     content: @Composable BoxScope.() -> Unit
 ) {
     val glass = LocalLocketGlass.current
-    val animationsEnabled = LocalAnimationsEnabled.current
-    val driftAState: State<Float>
-    val driftBState: State<Float>
-    if (animationsEnabled) {
-        val infinite = rememberInfiniteTransition(label = "ambient_aurora")
-        driftAState = infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 18_000, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "orb_drift_a"
-        )
-        driftBState = infinite.animateFloat(
-            initialValue = 1f,
-            targetValue = 0f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 22_000, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "orb_drift_b"
-        )
-    } else {
-        driftAState = remember { mutableFloatStateOf(0.25f) }
-        driftBState = remember { mutableFloatStateOf(0.75f) }
-    }
-
     val canvasBrush = remember(glass.canvasTop, glass.canvasMid, glass.canvasBottom) {
         Brush.verticalGradient(listOf(glass.canvasTop, glass.canvasMid, glass.canvasBottom))
     }
@@ -126,65 +98,23 @@ fun LocketAmbientBackground(
             .fillMaxSize()
             .background(canvasBrush)
     ) {
-        // Zero-allocation ambient orbs: brushes are built once in drawWithCache and moved via matrix transform.
-        Spacer(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawWithCache {
-                    val unitRadius = 100f
-                    val orb1 = Brush.radialGradient(
-                        colors = listOf(glass.orbPrimary, Color.Transparent),
-                        center = Offset.Zero,
-                        radius = unitRadius
-                    )
-                    val orb2 = Brush.radialGradient(
-                        colors = listOf(glass.orbSecondary, Color.Transparent),
-                        center = Offset.Zero,
-                        radius = unitRadius
-                    )
-                    val orb3 = Brush.radialGradient(
-                        colors = listOf(glass.orbTertiary, Color.Transparent),
-                        center = Offset.Zero,
-                        radius = unitRadius
-                    )
-                    onDrawBehind {
-                        val driftA = driftAState.value
-                        val driftB = driftBState.value
-                        val s1 = (size.maxDimension * (0.48f + 0.05f * driftA)) / unitRadius
-                        withTransform({
-                            translate(
-                                left = size.width * (0.76f + 0.14f * driftA),
-                                top = size.height * (0.08f + 0.08f * driftB)
-                            )
-                            scale(s1, s1, Offset.Zero)
-                        }) {
-                            drawCircle(brush = orb1, radius = unitRadius, center = Offset.Zero)
-                        }
-
-                        val s2 = (size.maxDimension * (0.44f + 0.04f * driftB)) / unitRadius
-                        withTransform({
-                            translate(
-                                left = size.width * (0.10f + 0.12f * driftB),
-                                top = size.height * (0.64f + 0.10f * driftA)
-                            )
-                            scale(s2, s2, Offset.Zero)
-                        }) {
-                            drawCircle(brush = orb2, radius = unitRadius, center = Offset.Zero)
-                        }
-
-                        val s3 = (size.maxDimension * 0.36f) / unitRadius
-                        withTransform({
-                            translate(
-                                left = size.width * (0.88f - 0.10f * driftA),
-                                top = size.height * (0.82f - 0.06f * driftB)
-                            )
-                            scale(s3, s3, Offset.Zero)
-                        }) {
-                            drawCircle(brush = orb3, radius = unitRadius, center = Offset.Zero)
+        // Static, single-pass subtle top tonal warmth — zero continuous animation loops for smooth 60fps & battery savings.
+        if (glass.orbPrimary.alpha > 0f) {
+            Spacer(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .drawWithCache {
+                        val topGlow = Brush.radialGradient(
+                            colors = listOf(glass.orbPrimary, Color.Transparent),
+                            center = Offset(size.width * 0.5f, 0f),
+                            radius = size.maxDimension * 0.62f
+                        )
+                        onDrawBehind {
+                            drawRect(brush = topGlow)
                         }
                     }
-                }
-        )
+            )
+        }
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
             content()
         }
@@ -205,29 +135,21 @@ fun GlassCard(
     val glass = LocalLocketGlass.current
     val animationsEnabled = LocalAnimationsEnabled.current
     val bgBrush = remember(glass.isDark, glass.glassSurface, glass.glassElevated, elevated, accentTint) {
-        val bgTop = when {
-            accentTint != null -> accentTint.copy(alpha = if (glass.isDark) 0.15f else 0.09f)
+        val base = when {
+            accentTint != null && glass.isDark -> androidx.compose.ui.graphics.lerp(glass.glassSurface, accentTint, 0.10f)
+            accentTint != null -> androidx.compose.ui.graphics.lerp(glass.glassElevated, accentTint, 0.045f)
             elevated -> glass.glassElevated
             else -> glass.glassSurface
         }
-        val bgBottom = when {
-            accentTint != null -> if (glass.isDark) Color(0x10FFFFFF) else glass.glassElevated
-            elevated -> glass.glassSurface
-            else -> glass.glassSurface.copy(alpha = glass.glassSurface.alpha * 0.74f)
-        }
-        Brush.verticalGradient(listOf(bgTop, bgBottom))
+        SolidColor(base)
     }
-    val borderBrush = remember(glass.isDark, glass.glassBorder, glass.glassBorderSubtle, glass.specularHighlight, elevated, accentTint) {
-        Brush.verticalGradient(
-            listOf(
-                when {
-                    accentTint != null -> accentTint.copy(alpha = if (glass.isDark) 0.38f else 0.26f)
-                    elevated -> glass.specularHighlight
-                    else -> glass.glassBorder
-                },
-                glass.glassBorder.copy(alpha = if (glass.isDark) 0.12f else 0.08f),
-                glass.glassBorderSubtle
-            )
+    val borderBrush = remember(glass.isDark, glass.glassBorder, glass.glassBorderSubtle, elevated, accentTint) {
+        SolidColor(
+            when {
+                accentTint != null -> accentTint.copy(alpha = if (glass.isDark) 0.28f else 0.18f)
+                elevated -> glass.glassBorder
+                else -> glass.glassBorderSubtle
+            }
         )
     }
 
@@ -247,10 +169,10 @@ fun GlassCard(
             }
             .clip(shape)
             .background(bgBrush)
-            .border(width = 1.dp, brush = borderBrush, shape = shape)
+            .border(width = 0.75.dp, brush = borderBrush, shape = shape)
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = (accentTint ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.18f)),
+                indication = ripple(color = (accentTint ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)),
                 onClick = onClick
             )
             .padding(padding)
@@ -258,7 +180,7 @@ fun GlassCard(
         modifier
             .clip(shape)
             .background(bgBrush)
-            .border(width = 1.dp, brush = borderBrush, shape = shape)
+            .border(width = 0.75.dp, brush = borderBrush, shape = shape)
             .padding(padding)
     }
 
@@ -310,71 +232,54 @@ fun LocketPrimaryButton(
     enabled: Boolean = true,
     busy: Boolean = false
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled && !busy) 0.968f else 1f,
-        animationSpec = LocketMotion.bouncySpring(),
+        targetValue = if (pressed && enabled && !busy) 0.974f else 1f,
+        animationSpec = LocketMotion.bouncySpring(animationsEnabled),
         label = "primary_cta_scale"
     )
-    val shape = RoundedCornerShape(18.dp)
-    val bgBrush = if (enabled) {
-        Brush.horizontalGradient(
-            listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))
-        )
+    val shape = RoundedCornerShape(16.dp)
+    val bgColor = if (enabled) {
+        MaterialTheme.colorScheme.primary
     } else {
-        Brush.horizontalGradient(
-            listOf(
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
-                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
-            )
-        )
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     }
-    val glowColor = if (enabled) Color(0xFF3B82F6).copy(alpha = 0.28f) else Color.Transparent
+    val contentColor = if (enabled) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 52.dp)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
             }
-            .drawBehind {
-                if (enabled) {
-                    drawRoundRect(
-                        color = glowColor,
-                        topLeft = Offset(6f, 10f),
-                        size = androidx.compose.ui.geometry.Size(size.width - 12f, size.height),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(20.dp.toPx(), 20.dp.toPx())
-                    )
-                }
-            }
             .clip(shape)
-            .background(bgBrush)
+            .background(bgColor)
             .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = if (enabled) 0.34f else 0.08f),
-                        Color.White.copy(alpha = if (enabled) 0.06f else 0.02f)
-                    )
-                ),
+                width = 0.75.dp,
+                color = if (enabled) Color.White.copy(alpha = 0.18f) else Color.Transparent,
                 shape = shape
             )
             .clickable(
                 enabled = enabled && !busy,
                 interactionSource = interaction,
-                indication = ripple(color = Color.White.copy(alpha = 0.28f)),
+                indication = ripple(color = contentColor.copy(alpha = 0.22f)),
                 onClick = onClick
             )
-            .padding(horizontal = 20.dp, vertical = 14.dp),
+            .padding(horizontal = 20.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center
     ) {
         if (busy) {
             CircularProgressIndicator(
                 modifier = Modifier.size(22.dp),
-                color = Color.White,
+                color = contentColor,
                 strokeWidth = 2.4.dp
             )
         } else {
@@ -382,7 +287,7 @@ fun LocketPrimaryButton(
                 text = text,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = if (enabled) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+                color = contentColor
             )
         }
     }
@@ -456,9 +361,9 @@ fun LocketFullScreenEditor(
 fun locketTextFieldColors(): TextFieldColors {
     val glass = LocalLocketGlass.current
     return OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = if (glass.isDark) Color(0x1CFFFFFF) else Color.White,
-        unfocusedContainerColor = if (glass.isDark) Color(0x10FFFFFF) else Color(0xCCFFFFFF),
-        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+        focusedContainerColor = if (glass.isDark) Color(0xFF1A2232) else Color.White,
+        unfocusedContainerColor = if (glass.isDark) Color(0xFF141A26) else Color(0xFFF9FAFC),
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
         unfocusedBorderColor = glass.glassBorder,
         cursorColor = MaterialTheme.colorScheme.primary,
         focusedLabelColor = MaterialTheme.colorScheme.primary,
@@ -552,32 +457,17 @@ fun LiquidSegmentedControl(
     val controlHeight = (48f * fontScale.coerceIn(1f, 1.6f)).dp
     val density = LocalDensity.current
 
-    val containerBg = if (glass.isDark) Color(0x18FFFFFF) else Color(0xE6E4ECF7)
-    val containerBorder = remember(glass.glassBorder, glass.glassBorderSubtle) {
-        Brush.verticalGradient(listOf(glass.glassBorder, glass.glassBorderSubtle))
-    }
-    val primary = MaterialTheme.colorScheme.primary
-    val thumbBg = remember(primary, glass.isDark) {
-        Brush.verticalGradient(
-            listOf(
-                primary.copy(alpha = 0.98f),
-                primary.copy(alpha = if (glass.isDark) 0.82f else 0.86f)
-            )
-        )
-    }
-    val thumbBorder = remember {
-        Brush.verticalGradient(
-            listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.08f))
-        )
-    }
+    val containerBg = if (glass.isDark) Color(0xFF171E2B) else Color(0xFFE5EAF1)
+    val thumbColor = if (glass.isDark) Color(0xFF273145) else Color.White
+    val thumbBorderColor = if (glass.isDark) Color(0x28FFFFFF) else Color(0x140F172A)
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .height(controlHeight)
-            .clip(RoundedCornerShape(24.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(containerBg)
-            .border(width = 1.dp, brush = containerBorder, shape = RoundedCornerShape(24.dp))
+            .border(width = 0.75.dp, color = glass.glassBorderSubtle, shape = RoundedCornerShape(22.dp))
             .padding(4.dp)
     ) {
         val segmentWidth = maxWidth / options.size
@@ -588,7 +478,7 @@ fun LiquidSegmentedControl(
             label = "segmented_thumb_index"
         )
 
-        // Sliding luminous glass thumb moved purely on RenderThread (zero layout pass per frame).
+        // Calm elevated capsule thumb moved purely on RenderThread (zero layout pass per frame).
         Box(
             modifier = Modifier
                 .graphicsLayer {
@@ -597,9 +487,9 @@ fun LiquidSegmentedControl(
                 }
                 .width(segmentWidth)
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(20.dp))
-                .background(thumbBg)
-                .border(width = 1.dp, brush = thumbBorder, shape = RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(18.dp))
+                .background(thumbColor)
+                .border(width = 0.75.dp, color = thumbBorderColor, shape = RoundedCornerShape(18.dp))
         )
 
         Row(modifier = Modifier.fillMaxSize()) {
@@ -608,12 +498,12 @@ fun LiquidSegmentedControl(
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
                 val textScaleState = animateFloatAsState(
-                    targetValue = if (pressed) 0.93f else 1f,
+                    targetValue = if (pressed) 0.94f else 1f,
                     animationSpec = LocketMotion.pressSpring(animationsEnabled),
                     label = "seg_label_scale"
                 )
                 val textColor by animateColorAsState(
-                    targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimary
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.onSurface
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = LocketMotion.snappySpring(animationsEnabled),
                     label = "segmented_text_color"

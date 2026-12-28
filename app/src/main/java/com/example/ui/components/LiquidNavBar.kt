@@ -104,25 +104,14 @@ fun LiquidPillNavBar(
         Brush.verticalGradient(
             listOf(
                 Color.Transparent,
-                glass.canvasBottom.copy(alpha = 0.72f),
-                glass.canvasBottom.copy(alpha = 0.94f)
+                glass.canvasBottom.copy(alpha = 0.65f),
+                glass.canvasBottom.copy(alpha = 0.92f)
             )
         )
     }
-    val dockBorderBrush = remember(glass.specularHighlight, glass.glassBorder, glass.glassBorderSubtle) {
-        Brush.verticalGradient(
-            listOf(glass.specularHighlight, glass.glassBorder, glass.glassBorderSubtle)
-        )
-    }
+    val dockBorderColor = if (glass.isDark) glass.glassBorder else glass.glassBorderSubtle
     val primaryColor = MaterialTheme.colorScheme.primary
-    val pillBrush = remember(primaryColor, glass.isDark) {
-        Brush.verticalGradient(
-            listOf(
-                primaryColor.copy(alpha = if (glass.isDark) 0.28f else 0.15f),
-                primaryColor.copy(alpha = if (glass.isDark) 0.12f else 0.06f)
-            )
-        )
-    }
+    val pillColor = primaryColor.copy(alpha = if (glass.isDark) 0.18f else 0.10f)
 
     Box(
         modifier = modifier
@@ -136,18 +125,16 @@ fun LiquidPillNavBar(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .height((72f * density.fontScale.coerceIn(1f, 1.4f)).dp)
-                .drawBehind {
-                    drawRoundRect(
-                        color = glass.shadowColor.copy(alpha = if (glass.isDark) 0.45f else 0.16f),
-                        topLeft = Offset(10f, 14f),
-                        size = androidx.compose.ui.geometry.Size(size.width - 20f, size.height),
-                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(36.dp.toPx(), 36.dp.toPx())
-                    )
-                }
-                .clip(RoundedCornerShape(36.dp))
+                .height((68f * density.fontScale.coerceIn(1f, 1.4f)).dp)
+                .shadow(
+                    elevation = if (glass.isDark) 8.dp else 6.dp,
+                    shape = RoundedCornerShape(34.dp),
+                    ambientColor = glass.shadowColor,
+                    spotColor = glass.shadowColor
+                )
+                .clip(RoundedCornerShape(34.dp))
                 .background(glass.glassDock)
-                .border(width = 1.dp, brush = dockBorderBrush, shape = RoundedCornerShape(36.dp))
+                .border(width = 0.75.dp, color = dockBorderColor, shape = RoundedCornerShape(34.dp))
                 .padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
             val slotWidth = maxWidth / items.size
@@ -158,7 +145,7 @@ fun LiquidPillNavBar(
                 label = "nav_liquid_slide"
             )
 
-            // Sliding liquid glass capsule moved purely on RenderThread (zero relayout per frame)
+            // Sliding calm capsule indicator moved purely on RenderThread (zero relayout per frame)
             Box(
                 modifier = Modifier
                     .graphicsLayer {
@@ -167,13 +154,8 @@ fun LiquidPillNavBar(
                     }
                     .width(slotWidth)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(30.dp))
-                    .background(pillBrush)
-                    .border(
-                        width = 1.dp,
-                        color = primaryColor.copy(alpha = 0.36f),
-                        shape = RoundedCornerShape(30.dp)
-                    )
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(pillColor)
             )
 
             Row(

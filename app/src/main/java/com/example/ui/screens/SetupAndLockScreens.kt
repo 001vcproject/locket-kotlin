@@ -143,6 +143,7 @@ fun SetupWizardScreen(vm: LocketViewModel) {
             )
             Spacer(Modifier.height(18.dp))
 
+            val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
             // Sleek centered pill step tracker
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -153,13 +154,13 @@ fun SetupWizardScreen(vm: LocketViewModel) {
                     val completed = i <= step
                     val weight by animateFloatAsState(
                         targetValue = if (active) 2.2f else 1f,
-                        animationSpec = LocketMotion.pillSlideSpring(),
+                        animationSpec = LocketMotion.pillSlideSpring(animationsEnabled),
                         label = "step_weight_$i"
                     )
                     val color by animateColorAsState(
                         targetValue = if (completed) MaterialTheme.colorScheme.primary
                         else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
-                        animationSpec = LocketMotion.snappySpring(),
+                        animationSpec = LocketMotion.snappySpring(animationsEnabled),
                         label = "step_color_$i"
                     )
                     Box(
@@ -177,15 +178,19 @@ fun SetupWizardScreen(vm: LocketViewModel) {
             AnimatedContent(
                 targetState = step,
                 transitionSpec = {
-                    val forward = targetState > initialState
-                    val slideIn = slideInHorizontally(LocketMotion.slideOffsetSpring()) {
-                        if (forward) -it / 5 else it / 5
+                    if (!animationsEnabled) {
+                        fadeIn(LocketMotion.smoothTween(enabled = false)) togetherWith fadeOut(LocketMotion.exitTween(enabled = false))
+                    } else {
+                        val forward = targetState > initialState
+                        val slideIn = slideInHorizontally(LocketMotion.slideOffsetSpring(true)) {
+                            if (forward) -it / 5 else it / 5
+                        }
+                        val slideOut = slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) {
+                            if (forward) it / 5 else -it / 5
+                        }
+                        (fadeIn(LocketMotion.smoothTween(220, true)) + slideIn + scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true)))
+                            .togetherWith(fadeOut(LocketMotion.smoothTween(150, true)) + slideOut + scaleOut(targetScale = 0.98f))
                     }
-                    val slideOut = slideOutHorizontally(LocketMotion.slideOffsetSpring()) {
-                        if (forward) it / 5 else -it / 5
-                    }
-                    (fadeIn(LocketMotion.smoothTween(220)) + slideIn + scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring()))
-                        .togetherWith(fadeOut(LocketMotion.smoothTween(150)) + slideOut + scaleOut(targetScale = 0.98f))
                 },
                 label = "setup_step",
                 modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth()
@@ -381,20 +386,13 @@ internal fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaom
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            Icons.Rounded.VerifiedUser,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    com.example.ui.components.LocketIconTile(
+                        icon = Icons.Rounded.VerifiedUser,
+                        tint = MaterialTheme.colorScheme.primary,
+                        size = 34.dp,
+                        iconSize = 18.dp,
+                        cornerRadius = 10.dp
+                    )
                     Text(
                         text = "نسخه نصب مستقیم: گیرنده پیامک کاملاً غیرفعال (بدون توقف یا تأخیر برای برنامه پیامک گوشی) عمل می‌کند. در حالت قفل، پیامک‌ها به‌صورت رمزنگاری‌شده صف می‌شوند و کدهای OTP هرگز ذخیره نمی‌گردند. اشتراک‌گذاری و چسباندن متن نیز همچنان در دسترس است.",
                         style = MaterialTheme.typography.bodySmall,

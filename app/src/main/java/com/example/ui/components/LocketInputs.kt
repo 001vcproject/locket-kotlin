@@ -494,8 +494,8 @@ fun LocketDateField(
                 scaleY = s
             }
             .clip(LocketFieldShape)
-            .background(if (glass.isDark) Color(0x14FFFFFF) else Color(0xE8FFFFFF))
-            .border(1.dp, glass.glassBorder, LocketFieldShape)
+            .background(if (glass.isDark) Color(0xFF141A26) else Color(0xFFF9FAFC))
+            .border(0.75.dp, glass.glassBorder, LocketFieldShape)
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
@@ -570,8 +570,8 @@ fun LocketTimeField(
                 scaleY = s
             }
             .clip(LocketFieldShape)
-            .background(if (glass.isDark) Color(0x14FFFFFF) else Color(0xE8FFFFFF))
-            .border(1.dp, glass.glassBorder, LocketFieldShape)
+            .background(if (glass.isDark) Color(0xFF141A26) else Color(0xFFF9FAFC))
+            .border(0.75.dp, glass.glassBorder, LocketFieldShape)
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),

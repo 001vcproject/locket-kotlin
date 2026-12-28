@@ -172,9 +172,10 @@ fun JalaliDatePickerDialog(
                                 } else {
                                     val isSelected = date == selected
                                     val isToday = date == today
+                                    val animsOn = com.example.ui.theme.LocalAnimationsEnabled.current
                                     val circleScale by animateFloatAsState(
                                         if (isSelected) 1f else 0.92f,
-                                        animationSpec = LocketMotion.bouncySpring(),
+                                        animationSpec = LocketMotion.bouncySpring(animsOn),
                                         label = "jalali_day_scale"
                                     )
                                     Box(

@@ -165,12 +165,12 @@ internal fun OtherAssetsSection(
                     .clip(heroShape)
                     .background(
                         Brush.linearGradient(
-                            listOf(Color(0xFF1F2A38), Color(0xFF2D3319))
+                            listOf(Color(0xFF1A2232), Color(0xFF141821))
                         )
                     )
                     .border(
-                        1.dp,
-                        Brush.verticalGradient(listOf(Color(0x66F5D47A), Color(0x1AFFFFFF))),
+                        0.75.dp,
+                        Brush.verticalGradient(listOf(Color(0x52E6C66E), Color(0x14FFFFFF))),
                         heroShape
                     )
                     .padding(20.dp)

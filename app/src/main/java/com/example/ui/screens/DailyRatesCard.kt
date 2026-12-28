@@ -131,19 +131,15 @@ internal fun DailyRatesCard(
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(
-                        Brush.linearGradient(
-                            listOf(Color(0xFFD4A017), Color(0xFF10B981))
-                        )
-                    ),
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(glass.amberText.copy(alpha = if (glass.isDark) 0.18f else 0.12f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AutoGraph,
                     contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(21.dp)
+                    tint = glass.amberText,
+                    modifier = Modifier.size(20.dp)
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -290,11 +286,11 @@ private fun DailyRateTile(
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLocketGlass.current
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(16.dp)
     val bgTint = if (glass.isDark) {
-        lerp(spec.accentColor, Color(0xFF0F172A), 0.84f)
+        Color(0xFF1A2232)
     } else {
-        lerp(spec.accentColor, Color.White, 0.90f)
+        Color(0xFFF6F8FB)
     }
     val deltaColor = when (rate?.changeDirection) {
         "UP" -> glass.depositColor
@@ -307,8 +303,8 @@ private fun DailyRateTile(
             .clip(shape)
             .background(bgTint)
             .border(
-                width = 0.8.dp,
-                color = spec.accentColor.copy(alpha = if (glass.isDark) 0.28f else 0.22f),
+                width = 0.75.dp,
+                color = glass.glassBorderSubtle,
                 shape = shape
             )
             .padding(horizontal = 11.dp, vertical = 10.dp)
@@ -340,7 +336,7 @@ private fun DailyRateTile(
                 ) {
                     Text(
                         text = spec.symbolBadge,
-                        color = if (glass.isDark) lerp(spec.accentColor, Color.White, 0.35f) else spec.accentColor,
+                        color = if (glass.isDark) lerp(spec.accentColor, Color.White, 0.35f) else lerp(spec.accentColor, Color.Black, 0.25f),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1

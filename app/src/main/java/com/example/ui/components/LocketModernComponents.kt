@@ -53,15 +53,7 @@ fun LocketIconTile(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        tint.copy(alpha = if (glass.isDark) 0.24f else 0.16f),
-                        tint.copy(alpha = if (glass.isDark) 0.12f else 0.08f)
-                    )
-                )
-            )
-            .border(1.dp, tint.copy(alpha = if (glass.isDark) 0.34f else 0.22f), shape),
+            .background(tint.copy(alpha = if (glass.isDark) 0.16f else 0.11f)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -73,7 +65,7 @@ fun LocketIconTile(
     }
 }
 
-/** Monogram badge (e.g. bank initial) with subtle tinted gradient and crisp hairline rim. */
+/** Monogram badge (e.g. bank initial) with calm flat tonal fill. */
 @Composable
 fun LocketMonogramTile(
     letter: String,
@@ -88,15 +80,7 @@ fun LocketMonogramTile(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        tint.copy(alpha = if (glass.isDark) 0.26f else 0.16f),
-                        tint.copy(alpha = if (glass.isDark) 0.13f else 0.08f)
-                    )
-                )
-            )
-            .border(1.dp, tint.copy(alpha = if (glass.isDark) 0.36f else 0.24f), shape),
+            .background(tint.copy(alpha = if (glass.isDark) 0.18f else 0.11f)),
         contentAlignment = Alignment.Center
     ) {
         Text(
@@ -261,33 +245,24 @@ fun GroupedListCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val glass = LocalLocketGlass.current
-    val bgTop = when {
-        accentTint != null -> accentTint.copy(alpha = if (glass.isDark) 0.14f else 0.08f)
+    val bg = when {
+        accentTint != null && glass.isDark -> androidx.compose.ui.graphics.lerp(glass.glassSurface, accentTint, 0.10f)
+        accentTint != null -> androidx.compose.ui.graphics.lerp(glass.glassElevated, accentTint, 0.04f)
         elevated -> glass.glassElevated
         else -> glass.glassSurface
     }
-    val bgBottom = when {
-        accentTint != null -> if (glass.isDark) Color(0x10FFFFFF) else glass.glassElevated
-        elevated -> glass.glassSurface
-        else -> glass.glassSurface.copy(alpha = glass.glassSurface.alpha * 0.78f)
+    val borderColor = when {
+        accentTint != null -> accentTint.copy(alpha = if (glass.isDark) 0.28f else 0.18f)
+        elevated -> glass.glassBorder
+        else -> glass.glassBorderSubtle
     }
-    val borderBrush = Brush.verticalGradient(
-        listOf(
-            when {
-                accentTint != null -> accentTint.copy(alpha = if (glass.isDark) 0.36f else 0.24f)
-                elevated -> glass.specularHighlight
-                else -> glass.glassBorder
-            },
-            glass.glassBorderSubtle
-        )
-    )
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
         Column(
             modifier = modifier
                 .fillMaxWidth()
                 .clip(shape)
-                .background(Brush.verticalGradient(listOf(bgTop, bgBottom)))
-                .border(1.dp, borderBrush, shape),
+                .background(bg)
+                .border(0.75.dp, borderColor, shape),
             content = content
         )
     }
@@ -335,13 +310,7 @@ fun GroupedListRowCard(
                 .fillMaxWidth()
                 .clip(shape)
                 .background(bgColor)
-                .then(
-                    if (position == GroupedRowPosition.SINGLE) {
-                        Modifier.border(1.dp, glass.glassBorder, shape)
-                    } else {
-                        Modifier
-                    }
-                )
+                .border(0.75.dp, glass.glassBorderSubtle, shape)
         ) {
             content()
             if (showDivider) LocketListDivider(insetStart = dividerInsetStart)
@@ -466,7 +435,7 @@ fun LocketRatioBar(
     secondaryColor: Color,
     modifier: Modifier = Modifier,
     height: Dp = 7.dp,
-    trackColor: Color = Color.White.copy(alpha = 0.14f)
+    trackColor: Color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f)
 ) {
     val animationsEnabled = LocalAnimationsEnabled.current
     val total = (primaryValue.coerceAtLeast(0L) + secondaryValue.coerceAtLeast(0L)).toFloat()

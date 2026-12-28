@@ -134,6 +134,8 @@ internal fun CategoryManagementSection(
             value = newName,
             onValueChange = { newName = it },
             label = { Text("نام دسته‌بندی") },
+            shape = com.example.ui.components.LocketFieldShape,
+            colors = com.example.ui.components.locketTextFieldColors(),
             singleLine = true,
             modifier = Modifier.fillMaxWidth().testTag("category_new_name")
         )
@@ -220,6 +222,8 @@ internal fun CategoryManagementSection(
                     value = renameText,
                     onValueChange = { renameText = it },
                     label = { Text("نام جدید") },
+                    shape = com.example.ui.components.LocketFieldShape,
+                    colors = com.example.ui.components.locketTextFieldColors(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )

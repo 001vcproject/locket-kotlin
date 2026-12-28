@@ -131,19 +131,14 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.tertiary)
-                                    )
-                                )
-                                .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                .background(MaterialTheme.colorScheme.primaryContainer),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = profile?.avatarInitial.orEmpty().ifBlank { "ل" },
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp
                             )
@@ -256,8 +251,15 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                             .background(Color.White.copy(alpha = 0.12f))
                             .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
+                        val syncIcon = when (syncStatus.kind) {
+                            com.example.core.account.SyncStateKind.MOCK_UP_TO_DATE -> Icons.Rounded.CloudDone
+                            com.example.core.account.SyncStateKind.SYNCING,
+                            com.example.core.account.SyncStateKind.QUEUED_WAITING,
+                            com.example.core.account.SyncStateKind.WAITING_WIFI -> Icons.Rounded.CloudQueue
+                            else -> Icons.Rounded.CloudOff
+                        }
                         Icon(
-                            Icons.Rounded.CloudOff,
+                            syncIcon,
                             contentDescription = null,
                             modifier = Modifier.size(13.dp),
                             tint = Color.White.copy(alpha = 0.85f)
@@ -565,24 +567,25 @@ private fun QuickActionTile(
     onClick: () -> Unit
 ) {
     val glass = LocalLocketGlass.current
+    val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = LocketMotion.bouncySpring(),
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = LocketMotion.bouncySpring(animationsEnabled),
         label = "quick_action_scale"
     )
     Column(
         modifier = modifier
             .scale(scale)
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(18.dp))
             .background(glass.glassSurface)
             .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(listOf(tint.copy(alpha = 0.30f), glass.glassBorderSubtle)),
-                shape = RoundedCornerShape(20.dp)
+                width = 0.75.dp,
+                color = glass.glassBorderSubtle,
+                shape = RoundedCornerShape(18.dp)
             )
-            .clickable(interactionSource = interaction, indication = ripple(color = tint.copy(alpha = 0.25f)), onClick = onClick)
+            .clickable(interactionSource = interaction, indication = ripple(color = tint.copy(alpha = 0.20f)), onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)
