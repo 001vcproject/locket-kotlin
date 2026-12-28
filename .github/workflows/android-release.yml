@@ -3,7 +3,7 @@ name: Android Release
 on:
   push:
     tags:
-      - "v*"
+      - "v*.*.*"
   workflow_dispatch:
 
 permissions:
@@ -13,25 +13,39 @@ jobs:
   release-apk:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
 
+      - name: Verify tag matches versionName
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          case "$TAG" in v*.*.*) ;; *) echo "::error::Release must run from a vX.Y.Z tag (got $TAG)"; exit 1;; esac
+          VERSION_NAME="$(grep -oE 'versionName = .*?: "[^"]+"' app/build.gradle.kts | grep -oE '"[^"]+"' | tr -d '"' | tail -n 1)"
+          echo "Tag: $TAG  versionName: $VERSION_NAME"
+          if [ "${TAG#v}" != "$VERSION_NAME" ]; then
+            echo "::error::Tag $TAG does not match versionName $VERSION_NAME in app/build.gradle.kts"
+            exit 1
+          fi
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "VERSION_CODE=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+
       - name: Verify required release signing secrets
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           missing=""
           [ -z "$KEYSTORE_BASE64" ] && missing="$missing KEYSTORE_BASE64"
-          [ -z "$STORE_PASSWORD" ] && missing="$missing STORE_PASSWORD"
+          [ -z "$KEYSTORE_PASSWORD" ] && missing="$missing KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && missing="$missing KEY_ALIAS"
           [ -z "$KEY_PASSWORD" ] && missing="$missing KEY_PASSWORD"
           if [ -n "$missing" ]; then
-            echo "::error::Missing required GitHub Secrets:$missing. Note: the keystore alias must be 'upload' (matching app/build.gradle.kts signingConfigs.release). Aborting honestly without generating a throwaway key."
+            echo "::error::Missing required GitHub Secrets:$missing"
             exit 1
           fi
 
@@ -49,9 +63,7 @@ jobs:
           SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMANAGER" --sdk_root="$SDK_ROOT" --licenses > /dev/null || true
           "$SDKMANAGER" --sdk_root="$SDK_ROOT" \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0"
+            "platform-tools" "platforms;android-36" "build-tools;36.0.0"
 
       - name: Set up Gradle cache
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
@@ -67,65 +79,45 @@ jobs:
           printf "%s" "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > "$KEYSTORE_PATH"
           echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
 
-      - name: Restore stable debug keystore from secret
-        env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+      - name: Restore debug keystore for tests
         run: |
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            printf "%s" "$DEBUG_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > debug.keystore
-            if keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey > /dev/null 2>&1; then
-              echo "Using stable debug keystore from DEBUG_KEYSTORE_BASE64 secret."
-            else
-              echo "::warning::DEBUG_KEYSTORE_BASE64 did not decode to a valid debug keystore; generating an ephemeral one for this run."
-              rm -f debug.keystore
-            fi
-          fi
           if [ ! -f debug.keystore ]; then
-            echo "::warning::DEBUG_KEYSTORE_BASE64 secret is not set; generating an ephemeral debug keystore (debug APK signing identity will differ between runs)."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA -keysize 2048 -validity 10000 \
-              -dname "CN=Android Debug,O=Android,C=US"
+            keytool -genkeypair -v -keystore debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run unit tests before releasing
-        run: ./gradlew :app:testDebugUnitTest --stacktrace --console=plain
+      - name: Run unit tests and lint
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug --stacktrace --console=plain
 
-      - name: Run Android Lint (Debug) before releasing
-        run: ./gradlew :app:lintDebug --stacktrace --console=plain
-
-      - name: Compute version info and build signed Release APK
+      - name: Build signed Release APK (arm64-v8a only)
         env:
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          VERSION_CODE="$(git rev-list --count HEAD)"
-          VERSION_NAME="${GITHUB_REF_NAME#v}"
-          echo "VERSION_CODE=$VERSION_CODE" >> "$GITHUB_ENV"
-          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
-          ./gradlew :app:assembleRelease --stacktrace --console=plain
+        run: ./gradlew :app:assembleRelease --stacktrace --console=plain
 
-      - name: Generate SHA-256 checksum
+      - name: Package release assets and verify ABI
         run: |
-          APK_FILE="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
-          if [ -z "$APK_FILE" ]; then
-            echo "::error::No release APK found!"
-            exit 1
+          mkdir -p dist
+          SRC="$(ls app/build/outputs/apk/release/*.apk | head -n 1)"
+          ASSET="Locket-${GITHUB_REF_NAME}-arm64-v8a.apk"
+          cp "$SRC" "dist/$ASSET"
+          unzip -l "dist/$ASSET" | grep -E 'lib/[^/]+/' || true
+          BAD="$(unzip -l "dist/$ASSET" | grep -oE 'lib/[^/]+/' | sort -u | grep -v '^lib/arm64-v8a/$' || true)"
+          if [ -n "$BAD" ]; then echo "::error::Non-arm64 native libraries in APK: $BAD"; exit 1; fi
+          (cd dist && sha256sum "$ASSET" > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - name: Create GitHub Release with auto-generated notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" dist/* \
+              --title "Locket $GITHUB_REF_NAME" --generate-notes
           fi
-          sha256sum "$APK_FILE" > "${APK_FILE}.sha256"
-          echo "APK_FILE=$APK_FILE" >> "$GITHUB_ENV"
-          cat "${APK_FILE}.sha256"
-
-      - name: Upload signed Release APK and checksum
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: locket-release-${{ env.VERSION_NAME }}
-          path: |
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/apk/release/*.sha256
 
       - name: Remove decoded keystore from runner
         if: always()

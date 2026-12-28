@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">لاکت</string>
+    <string name="app_name">Locket</string>
     <string name="exit_confirm_toast">برای خروج دوباره برگشت را بزنید</string>
     <string name="persistent_notif_title">لاکت فعال است</string>
     <string name="notif_channel_persistent">وضعیت لاکت</string>

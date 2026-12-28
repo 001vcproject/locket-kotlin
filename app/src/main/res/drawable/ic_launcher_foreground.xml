@@ -1,8 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-    <item
-        android:width="66dp"
-        android:height="66dp"
-        android:drawable="@drawable/locket_icon_fg"
-        android:gravity="center" />
-</layer-list>
+<!-- Owner logo (L.svg), scaled into the adaptive-icon safe zone with generous
+     padding so launcher masks never zoom/crop it. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <group android:scaleX="0.045" android:scaleY="0.045"
+        android:translateX="9" android:translateY="9">
+        <path android:pathData="M1219.35,1341v103.06H691.07c-153.32,0-279.63-115.71-296.33-264.59a302.94,302.94,0,0,1-1.87-33.6v-590H549.48a156.6,156.6,0,0,1,156.6,156.61v364.52a102.44,102.44,0,0,0,102.44,102.44h249.31A161.52,161.52,0,0,1,1219.35,1341Z" android:fillColor="#FF34363F" />
+        <path android:pathData="M1474.83,1179.49a132.3,132.3 0,1 1,0 264.6a132.3,132.3 0,1 1,0 -264.6"
+            android:fillColor="#FF34363F" />
+    </group>
+</vector>
