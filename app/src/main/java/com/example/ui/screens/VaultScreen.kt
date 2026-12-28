@@ -51,6 +51,7 @@ import com.example.ui.components.ScreenCaptureProtectionEffect
 import com.example.ui.components.SecretTextField
 import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
@@ -94,15 +95,6 @@ fun VaultScreen(vm: LocketViewModel) {
         }
     }
     var showGenerator by remember { mutableStateOf(false) }
-    var tickSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
-
-    // Single lightweight 1s tick ONLY while Vault is visible for live TOTP countdown
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000)
-            tickSec = System.currentTimeMillis() / 1000L
-        }
-    }
 
     val duplicateIds = remember(items) { vm.findDuplicateVaultIds(items) }
     val activeCount = remember(items) { items.count { !it.trashed } }
@@ -195,7 +187,6 @@ fun VaultScreen(vm: LocketViewModel) {
                         vm = vm,
                         item = item,
                         isDuplicate = item.id in duplicateIds,
-                        tickSec = tickSec,
                         revealEpoch = revealEpoch,
                         onOpenDetail = { detailItemId = item.id },
                         modifier = Modifier.animateItem()
@@ -278,7 +269,6 @@ internal fun VaultItemCard(
     vm: LocketViewModel,
     item: VaultItemEntity,
     isDuplicate: Boolean,
-    tickSec: Long,
     revealEpoch: Long,
     onOpenDetail: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -314,6 +304,7 @@ internal fun VaultItemCard(
     }
 
     val glass = LocalLocketGlass.current
+    val animationsEnabled = LocalAnimationsEnabled.current
     val kindIcon = when (item.itemKind) {
         "TOTP" -> Icons.Rounded.Timer
         "TOKEN" -> Icons.Rounded.VpnKey
@@ -372,10 +363,9 @@ internal fun VaultItemCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        // H-09: username is copyable.
+                        // H-09: username is copyable (keep full 48.dp touch target).
                         IconButton(
-                            onClick = { vm.copySecret("نام کاربری", item.usernameOrLabel) },
-                            modifier = Modifier.size(36.dp)
+                            onClick = { vm.copySecret("نام کاربری", item.usernameOrLabel) }
                         ) {
                             Icon(
                                 Icons.Rounded.ContentCopy,
@@ -421,67 +411,12 @@ internal fun VaultItemCard(
         if (!item.trashed) {
             Spacer(Modifier.height(10.dp))
             if (item.itemKind == "TOTP") {
-                val cfg = decrypted?.totpConfig
-                val codeRes = cfg?.let { TotpEngine.generateCode(it, tickSec) }
-                val rem = TotpEngine.secondsRemaining(cfg?.periodSeconds ?: 30, tickSec)
-                val progress = rem.toFloat() / (cfg?.periodSeconds ?: 30).toFloat()
-                val animatedProgress by animateFloatAsState(
-                    targetValue = progress.coerceIn(0f, 1f),
-                    animationSpec = tween(durationMillis = 850, easing = LinearEasing),
-                    label = "totp_arc_${item.id}"
+                TotpCodeBanner(
+                    itemId = item.id,
+                    cfg = decrypted?.totpConfig,
+                    kindTint = kindTint,
+                    onCopy = { liveCode -> vm.copySecret("TOTP", liveCode) }
                 )
-                val ringColor = if (rem <= 5) MaterialTheme.colorScheme.error else kindTint
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(ringColor.copy(alpha = if (glass.isDark) 0.14f else 0.08f))
-                        .border(1.dp, ringColor.copy(alpha = if (glass.isDark) 0.28f else 0.18f), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawArc(ringColor.copy(alpha = 0.22f), -90f, 360f, false, style = Stroke(5.5f))
-                                drawArc(ringColor, -90f, 360f * animatedProgress, false, style = Stroke(5.5f, cap = StrokeCap.Round))
-                            }
-                            Text(
-                                PersianFormat.formatInt(rem),
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = ringColor
-                            )
-                        }
-                        val codeText = codeRes?.getOrNull()?.let { PersianFormat.formatSecretCodeLatin(it) }
-                        if (codeText != null) {
-                            LtrText(
-                                codeText,
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontFamily = VazirmatnFamily,
-                                    fontFeatureSettings = "tnum",
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 2.sp
-                                ),
-                                color = ringColor
-                            )
-                        } else {
-                            Text("تنظیمات TOTP نامعتبر است", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                    codeRes?.getOrNull()?.let { liveCode ->
-                        FilledTonalButton(
-                            onClick = { vm.copySecret("TOTP", liveCode) },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("کپی کد")
-                        }
-                    }
-                }
             } else {
                 // Login / Service Token: sleek frosted reveal box (auto-hides in 30s)
                 Row(
@@ -497,7 +432,10 @@ internal fun VaultItemCard(
                     Column(modifier = Modifier.weight(1f)) {
                         AnimatedContent(
                             targetState = if (revealed) decrypted?.secret ?: "••••••••••••" else "••••••••••••",
-                            transitionSpec = { fadeIn(LocketMotion.smoothTween(180)) togetherWith fadeOut(LocketMotion.smoothTween(120)) },
+                            transitionSpec = {
+                                fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) togetherWith
+                                    fadeOut(LocketMotion.exitTween(120, animationsEnabled))
+                            },
                             label = "vault_secret_reveal"
                         ) { displayed ->
                             LtrText(
@@ -555,5 +493,91 @@ internal fun VaultItemCard(
             },
             dismissButton = { TextButton(onClick = { confirmDeleteForever = false }) { Text("انصراف") } }
         )
+    }
+}
+
+/**
+ * Isolated self-ticking TOTP banner so 1-second countdown ticks ONLY recompose
+ * visible TOTP cards — never the VaultScreen header, search bar, or LOGIN/TOKEN items.
+ */
+@Composable
+private fun TotpCodeBanner(
+    itemId: String,
+    cfg: com.example.modules.vault.TotpConfig?,
+    kindTint: androidx.compose.ui.graphics.Color,
+    onCopy: (String) -> Unit
+) {
+    val glass = LocalLocketGlass.current
+    val animationsEnabled = LocalAnimationsEnabled.current
+    var tickSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
+    LaunchedEffect(itemId) {
+        while (true) {
+            delay(1000)
+            tickSec = System.currentTimeMillis() / 1000L
+        }
+    }
+    val period = cfg?.periodSeconds ?: 30
+    val codeRes = remember(cfg, tickSec / period.coerceAtLeast(1)) {
+        cfg?.let { TotpEngine.generateCode(it, tickSec) }
+    }
+    val rem = TotpEngine.secondsRemaining(period, tickSec)
+    val progress = rem.toFloat() / period.coerceAtLeast(1).toFloat()
+    val animatedProgress by animateFloatAsState(
+        targetValue = progress.coerceIn(0f, 1f),
+        animationSpec = if (animationsEnabled) tween(durationMillis = 850, easing = LinearEasing)
+        else androidx.compose.animation.core.snap(),
+        label = "totp_arc_$itemId"
+    )
+    val ringColor = if (rem <= 5) MaterialTheme.colorScheme.error else kindTint
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(ringColor.copy(alpha = if (glass.isDark) 0.14f else 0.08f))
+            .border(1.dp, ringColor.copy(alpha = if (glass.isDark) 0.28f else 0.18f), RoundedCornerShape(16.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawArc(ringColor.copy(alpha = 0.22f), -90f, 360f, false, style = Stroke(5.5f))
+                    drawArc(ringColor, -90f, 360f * animatedProgress, false, style = Stroke(5.5f, cap = StrokeCap.Round))
+                }
+                Text(
+                    PersianFormat.formatInt(rem),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = ringColor
+                )
+            }
+            val codeText = codeRes?.getOrNull()?.let { PersianFormat.formatSecretCodeLatin(it) }
+            if (codeText != null) {
+                LtrText(
+                    codeText,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFamily = VazirmatnFamily,
+                        fontFeatureSettings = "tnum",
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp
+                    ),
+                    color = ringColor
+                )
+            } else {
+                Text("تنظیمات TOTP نامعتبر است", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+        codeRes?.getOrNull()?.let { liveCode ->
+            FilledTonalButton(
+                onClick = { onCopy(liveCode) },
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("کپی کد")
+            }
+        }
     }
 }

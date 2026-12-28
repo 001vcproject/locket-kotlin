@@ -73,6 +73,9 @@ import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
 
 
+import androidx.compose.ui.platform.LocalDensity
+import com.example.ui.theme.LocalAnimationsEnabled
+
 data class LiquidNavItem(
     val id: String,
     val label: String,
@@ -81,8 +84,8 @@ data class LiquidNavItem(
 )
 
 /**
- * Floating iOS 27-inspired liquid glass bottom dock with a smoothly sliding
- * luminous capsule indicator and bouncy active icon scaling.
+ * Floating iOS 27-inspired liquid glass bottom dock with a GPU-accelerated sliding
+ * luminous capsule indicator and physical press scaling (reduced-motion aware).
  */
 @Composable
 fun LiquidPillNavBar(
@@ -93,20 +96,38 @@ fun LiquidPillNavBar(
 ) {
     if (items.isEmpty()) return
     val glass = LocalLocketGlass.current
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val density = LocalDensity.current
     val selectedIndex = items.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    val dockFadeBrush = remember(glass.canvasBottom) {
+        Brush.verticalGradient(
+            listOf(
+                Color.Transparent,
+                glass.canvasBottom.copy(alpha = 0.72f),
+                glass.canvasBottom.copy(alpha = 0.94f)
+            )
+        )
+    }
+    val dockBorderBrush = remember(glass.specularHighlight, glass.glassBorder, glass.glassBorderSubtle) {
+        Brush.verticalGradient(
+            listOf(glass.specularHighlight, glass.glassBorder, glass.glassBorderSubtle)
+        )
+    }
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val pillBrush = remember(primaryColor, glass.isDark) {
+        Brush.verticalGradient(
+            listOf(
+                primaryColor.copy(alpha = if (glass.isDark) 0.28f else 0.15f),
+                primaryColor.copy(alpha = if (glass.isDark) 0.12f else 0.06f)
+            )
+        )
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    listOf(
-                        Color.Transparent,
-                        glass.canvasBottom.copy(alpha = 0.72f),
-                        glass.canvasBottom.copy(alpha = 0.94f)
-                    )
-                )
-            )
+            .background(dockFadeBrush)
             .windowInsetsPadding(WindowInsets.navigationBars)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
@@ -115,12 +136,7 @@ fun LiquidPillNavBar(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                // M-11: grows with font scale (definite height for the
-                // sliding capsule's fillMaxHeight).
-                .height(
-                    (72f * androidx.compose.ui.platform.LocalDensity.current
-                        .fontScale.coerceIn(1f, 1.4f)).dp
-                )
+                .height((72f * density.fontScale.coerceIn(1f, 1.4f)).dp)
                 .drawBehind {
                     drawRoundRect(
                         color = glass.shadowColor.copy(alpha = if (glass.isDark) 0.45f else 0.16f),
@@ -131,41 +147,31 @@ fun LiquidPillNavBar(
                 }
                 .clip(RoundedCornerShape(36.dp))
                 .background(glass.glassDock)
-                .border(
-                    width = 1.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(glass.specularHighlight, glass.glassBorder, glass.glassBorderSubtle)
-                    ),
-                    shape = RoundedCornerShape(36.dp)
-                )
+                .border(width = 1.dp, brush = dockBorderBrush, shape = RoundedCornerShape(36.dp))
                 .padding(horizontal = 6.dp, vertical = 6.dp)
         ) {
             val slotWidth = maxWidth / items.size
-            val pillOffset by animateDpAsState(
-                targetValue = slotWidth * selectedIndex,
-                animationSpec = LocketMotion.pillSlideSpring(),
+            val slotWidthPx = with(density) { slotWidth.toPx() }
+            val animIndexState = animateFloatAsState(
+                targetValue = selectedIndex.toFloat(),
+                animationSpec = LocketMotion.pillSlideSpring(animationsEnabled),
                 label = "nav_liquid_slide"
             )
-            val primaryColor = MaterialTheme.colorScheme.primary
 
-            // Sliding liquid glass capsule behind the active tab
+            // Sliding liquid glass capsule moved purely on RenderThread (zero relayout per frame)
             Box(
                 modifier = Modifier
-                    .offset(x = pillOffset)
+                    .graphicsLayer {
+                        val offsetPx = animIndexState.value * slotWidthPx
+                        translationX = if (isRtl) -offsetPx else offsetPx
+                    }
                     .width(slotWidth)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(30.dp))
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                primaryColor.copy(alpha = if (glass.isDark) 0.26f else 0.14f),
-                                primaryColor.copy(alpha = if (glass.isDark) 0.12f else 0.06f)
-                            )
-                        )
-                    )
+                    .background(pillBrush)
                     .border(
                         width = 1.dp,
-                        color = primaryColor.copy(alpha = 0.35f),
+                        color = primaryColor.copy(alpha = 0.36f),
                         shape = RoundedCornerShape(30.dp)
                     )
             )
@@ -176,14 +182,20 @@ fun LiquidPillNavBar(
             ) {
                 items.forEach { item ->
                     val selected = item.id == selectedId
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
                     val tint by animateColorAsState(
                         if (selected) glass.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
-                        animationSpec = LocketMotion.snappySpring(),
+                        animationSpec = LocketMotion.snappySpring(animationsEnabled),
                         label = "nav_tint"
                     )
-                    val iconScale by animateFloatAsState(
-                        if (selected) 1.14f else 0.96f,
-                        animationSpec = LocketMotion.bouncySpring(),
+                    val iconScaleState = animateFloatAsState(
+                        targetValue = when {
+                            pressed -> 0.88f
+                            selected -> 1.12f
+                            else -> 0.96f
+                        },
+                        animationSpec = LocketMotion.bouncySpring(animationsEnabled),
                         label = "nav_icon_scale"
                     )
                     val a11yDesc = if (item.badgeCount > 0) {
@@ -202,7 +214,7 @@ fun LiquidPillNavBar(
                             .selectable(
                                 selected = selected,
                                 role = Role.Tab,
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = interaction,
                                 indication = null,
                                 onClick = { onSelect(item.id) }
                             )
@@ -220,7 +232,11 @@ fun LiquidPillNavBar(
                                     tint = tint,
                                     modifier = Modifier
                                         .size(22.dp)
-                                        .scale(iconScale)
+                                        .graphicsLayer {
+                                            val s = iconScaleState.value
+                                            scaleX = s
+                                            scaleY = s
+                                        }
                                 )
                                 if (item.badgeCount > 0) {
                                     Box(

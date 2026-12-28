@@ -63,6 +63,7 @@ import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
@@ -170,17 +171,23 @@ fun NotebookScreen(vm: LocketViewModel) {
             )
             Spacer(Modifier.height(10.dp))
 
+            val animationsEnabled = LocalAnimationsEnabled.current
             AnimatedContent(
                 targetState = subTab,
                 transitionSpec = {
-                    val forward = targetState > initialState
-                    (fadeIn(LocketMotion.smoothTween(200)) +
-                        slideInHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) -it / 6 else it / 6 } +
-                        scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring()))
-                        .togetherWith(
-                            fadeOut(LocketMotion.smoothTween(140)) +
-                                slideOutHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) it / 6 else -it / 6 }
-                        )
+                    if (!animationsEnabled) {
+                        fadeIn(androidx.compose.animation.core.snap()) togetherWith
+                            fadeOut(androidx.compose.animation.core.snap())
+                    } else {
+                        val forward = targetState > initialState
+                        (fadeIn(LocketMotion.smoothTween(200, true)) +
+                            slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) -it / 6 else it / 6 } +
+                            scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true)))
+                            .togetherWith(
+                                fadeOut(LocketMotion.exitTween(140, true)) +
+                                    slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) it / 6 else -it / 6 }
+                            )
+                    }
                 },
                 label = "notebook_subtab",
                 modifier = Modifier.weight(1f)
@@ -458,9 +465,10 @@ internal fun NotesTab(
                     }
                     if (isChecklist) {
                         Spacer(Modifier.height(10.dp))
+                        val animationsEnabled = LocalAnimationsEnabled.current
                         val progress by animateFloatAsState(
                             targetValue = (dec?.checklistProgress ?: 0f).coerceIn(0f, 1f),
-                            animationSpec = LocketMotion.fluidSpring(),
+                            animationSpec = LocketMotion.fluidSpring(animationsEnabled),
                             label = "checklist_progress_${note.id}"
                         )
                         val percent = ((dec?.checklistProgress ?: 0f).coerceIn(0f, 1f) * 100f).toInt()

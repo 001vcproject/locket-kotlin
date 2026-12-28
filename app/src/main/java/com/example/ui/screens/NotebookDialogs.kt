@@ -62,6 +62,11 @@ import com.example.ui.components.LocketListDivider
 import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.SectionStatusView
+import com.example.ui.components.LocketAmountField
+import com.example.ui.components.LocketCodeField
+import com.example.ui.components.LocketDateField
+import com.example.ui.components.LocketTextField
+import com.example.ui.components.LocketTimeField
 import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
@@ -103,10 +108,23 @@ internal fun NoteEditorDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان") }, singleLine = true, enabled = !decryptFailed, modifier = Modifier.fillMaxWidth())
+                LocketTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = "عنوان",
+                    singleLine = true,
+                    enabled = !decryptFailed
+                )
                 if (noteType == "CHECKLIST") {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(value = newItemText, onValueChange = { newItemText = it }, placeholder = { Text("مورد جدید...") }, singleLine = true, modifier = Modifier.weight(1f))
+                        LocketTextField(
+                            value = newItemText,
+                            onValueChange = { newItemText = it },
+                            label = "مورد جدید",
+                            placeholder = "مثلاً خرید نان...",
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
                         IconButton(onClick = {
                             if (newItemText.isNotBlank()) {
                                 items = items + ChecklistItem(text = newItemText.trim())
@@ -126,7 +144,16 @@ internal fun NoteEditorDialog(
                         }
                     }
                 } else {
-                    OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("متن یادداشت") }, minLines = 5, maxLines = 10, enabled = !decryptFailed, modifier = Modifier.fillMaxWidth())
+                    LocketTextField(
+                        value = body,
+                        onValueChange = { body = it },
+                        label = "متن یادداشت",
+                        singleLine = false,
+                        minLines = 5,
+                        maxLines = 10,
+                        showClearButton = false,
+                        enabled = !decryptFailed
+                    )
                 }
             }
         },
@@ -199,22 +226,14 @@ internal fun AddReminderDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                LocketTextField(value = title, onValueChange = { title = it }, label = "عنوان", singleLine = true)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ReminderKind.entries.forEach { k ->
                         FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.labelFa) }, modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }
-                OutlinedButton(onClick = { showDatePicker = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(Icons.Rounded.CalendarMonth, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("تاریخ: ${date.formatLong()}")
-                }
-                OutlinedButton(onClick = { showTimePicker = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Icon(Icons.Rounded.Schedule, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("ساعت دقیق: ${PersianFormat.pad2(hour)}:${PersianFormat.pad2(minute)}")
-                }
+                LocketDateField(label = "تاریخ یادآور", date = date, onClick = { showDatePicker = true })
+                LocketTimeField(label = "ساعت دقیق", hour = hour, minute = minute, onClick = { showTimePicker = true })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "ONCE" to "یک‌بار",
@@ -228,22 +247,20 @@ internal fun AddReminderDialog(
                     }
                 }
                 if (recurrence == "CUSTOM_DAYS") {
-                    OutlinedTextField(
+                    LocketCodeField(
                         value = customDaysText,
-                        onValueChange = { customDaysText = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(4) },
-                        label = { Text("تکرار هر چند روز؟") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
+                        onValueChange = { customDaysText = it },
+                        label = "تکرار هر چند روز؟",
+                        digitsOnly = true,
+                        maxLength = 4
                     )
                 }
-                OutlinedTextField(
+                LocketCodeField(
                     value = advanceMinText,
-                    onValueChange = { advanceMinText = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(5) },
-                    label = { Text("اعلان زودتر (دقیقه قبل، اختیاری)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                    onValueChange = { advanceMinText = it },
+                    label = "اعلان زودتر (دقیقه قبل، اختیاری)",
+                    digitsOnly = true,
+                    maxLength = 5
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(0 to "به‌موقع", 15 to "۱۵د قبل", 60 to "۱س قبل", 1440 to "۱روز قبل").forEach { (m, lbl) ->
@@ -256,12 +273,30 @@ internal fun AddReminderDialog(
                     }
                 }
                 if (kind == ReminderKind.BIRTHDAY) {
-                    OutlinedTextField(value = birthYearText, onValueChange = { birthYearText = it }, label = { Text("سال تولد جلالی (مثلاً ۱۳۷۲)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    LocketCodeField(
+                        value = birthYearText,
+                        onValueChange = { birthYearText = it },
+                        label = "سال تولد جلالی (مثلاً ۱۳۷۲)",
+                        digitsOnly = true,
+                        maxLength = 4
+                    )
                 }
                 if (kind == ReminderKind.BILL_RENT) {
-                    OutlinedTextField(value = amountText, onValueChange = { amountText = it }, label = { Text("مبلغ (تومان)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    LocketAmountField(
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        label = "مبلغ"
+                    )
                 }
-                OutlinedTextField(value = notesText, onValueChange = { notesText = it }, label = { Text("توضیحات (اختیاری)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                LocketTextField(
+                    value = notesText,
+                    onValueChange = { notesText = it },
+                    label = "توضیحات (اختیاری)",
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    showClearButton = false
+                )
             }
         },
         confirmButton = {
@@ -385,27 +420,38 @@ internal fun AddDebtDialog(
                         FilterChip(selected = direction == "OWED_TO_ME", onClick = { direction = "OWED_TO_ME" }, label = { Text("طلب من است") }, modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }
-                OutlinedTextField(value = person, onValueChange = { person = it }, label = { Text("نام شخص یا طرف حساب") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = amountText, onValueChange = { amountText = it }, label = { Text("مبلغ کل (تومان)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                LocketTextField(value = person, onValueChange = { person = it }, label = "نام شخص یا طرف حساب", singleLine = true)
+                LocketTextField(value = title, onValueChange = { title = it }, label = "عنوان", singleLine = true)
+                LocketAmountField(value = amountText, onValueChange = { amountText = it }, label = "مبلغ کل")
                 if (kind == "INSTALLMENT_PLAN") {
-                    OutlinedTextField(
+                    LocketCodeField(
                         value = instCountText,
                         onValueChange = { instCountText = it },
                         enabled = !hasPayments,
-                        label = { Text(if (hasPayments) "تعداد اقساط (دارای پرداخت ثبت‌شده)" else "تعداد اقساط ماهانه جلالی") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.fillMaxWidth()
+                        label = if (hasPayments) "تعداد اقساط (دارای پرداخت ثبت‌شده)" else "تعداد اقساط ماهانه جلالی",
+                        digitsOnly = true,
+                        maxLength = 3
                     )
                 }
                 if (kind == "CHECK") {
-                    OutlinedTextField(value = checkTail, onValueChange = { checkTail = it }, label = { Text("۴ رقم آخر چک") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    LocketCodeField(
+                        value = checkTail,
+                        onValueChange = { checkTail = it },
+                        label = "۴ رقم آخر چک",
+                        digitsOnly = true,
+                        maxLength = 4
+                    )
                 }
-                OutlinedButton(onClick = { showDatePicker = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Text("سررسید: ${date.formatLong()}")
-                }
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("یادداشت (اختیاری)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                LocketDateField(label = "تاریخ سررسید", date = date, onClick = { showDatePicker = true })
+                LocketTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = "یادداشت (اختیاری)",
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    showClearButton = false
+                )
             }
         },
         confirmButton = {
@@ -457,17 +503,23 @@ internal fun CashSettlementDialog(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("مانده فعلی: ${Money.formatTomanFromRial(remaining, hideAmounts)}", style = MaterialTheme.typography.bodySmall)
                 Text("این پرداخت بدون دست زدن به موجودی حساب‌های بانکی ثبت می‌شود.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(
+                LocketAmountField(
                     value = rawAmount,
                     onValueChange = { rawAmount = it; errorText = null },
-                    label = { Text("مبلغ پرداخت (تومان)") },
-                    singleLine = true,
-                    isError = errorText != null,
-                    supportingText = errorText?.let { e -> { Text(e) } },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                    label = "مبلغ پرداخت",
+                    errorText = errorText,
+                    quickPresetsToman = if (remaining > 0L && !hideAmounts) {
+                        listOf("کل مانده" to Money.rialToToman(remaining))
+                    } else {
+                        emptyList()
+                    }
                 )
-                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("یادداشت (اختیاری)") }, modifier = Modifier.fillMaxWidth())
+                LocketTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    label = "یادداشت (اختیاری)",
+                    singleLine = true
+                )
             }
         },
         confirmButton = {

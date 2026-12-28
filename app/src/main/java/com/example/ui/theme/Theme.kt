@@ -1,10 +1,13 @@
 package com.example.ui.theme
 
 import android.app.Activity
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -23,6 +26,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+
+/** True when system animations are enabled (animator_duration_scale > 0). */
+val LocalAnimationsEnabled = staticCompositionLocalOf { true }
 
 /** Semantic tokens for Locket's frosted obsidian/pearl liquid glass surfaces. */
 data class LocketGlassTokens(
@@ -82,37 +88,42 @@ val LocalLocketGlass = staticCompositionLocalOf {
     )
 }
 
-/** Shared fluid spring and timing specs inspired by Apple fluid motion. */
+/** Shared physical fluid spring and timing specs inspired by iOS 27 spatial motion. */
 object LocketMotion {
-    fun <T> fluidSpring() = spring<T>(
-        dampingRatio = 0.80f,
-        stiffness = Spring.StiffnessMediumLow
-    )
+    /** Crisp, silk-smooth exponential deceleration curve (no mushy tail). */
+    val FluidEase = CubicBezierEasing(0.22f, 1.0f, 0.36f, 1.0f)
 
-    fun <T> pillSlideSpring() = spring<T>(
-        dampingRatio = 0.78f,
-        stiffness = 420f
-    )
+    /** Quick exit curve for outgoing content. */
+    val QuickExitEase = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
 
-    fun <T> bouncySpring() = spring<T>(
-        dampingRatio = 0.62f,
-        stiffness = Spring.StiffnessMedium
-    )
+    fun <T> fluidSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) spring(dampingRatio = 0.84f, stiffness = 340f) else snap()
 
-    fun <T> snappySpring() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 560f
-    )
+    fun <T> pillSlideSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) spring(dampingRatio = 0.82f, stiffness = 460f) else snap()
 
-    fun slideOffsetSpring() = spring<IntOffset>(
-        dampingRatio = 0.86f,
-        stiffness = 440f
-    )
+    fun <T> bouncySpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) spring(dampingRatio = 0.68f, stiffness = 420f) else snap()
 
-    fun <T> smoothTween(durationMs: Int = 220) = tween<T>(
-        durationMillis = durationMs,
-        easing = FastOutSlowInEasing
-    )
+    fun <T> snappySpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 620f) else snap()
+
+    /** Slightly weighted spring tuned for the interactive bank card deck. */
+    fun <T> deckSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) spring(dampingRatio = 0.82f, stiffness = 290f) else snap()
+
+    /** Subtle tactile press feedback spring. */
+    fun <T> pressSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) spring(dampingRatio = 0.72f, stiffness = 700f) else snap()
+
+    fun slideOffsetSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<IntOffset> =
+        if (enabled) spring(dampingRatio = 0.88f, stiffness = 460f) else snap()
+
+    fun <T> smoothTween(durationMs: Int = 210, enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) tween(durationMillis = durationMs, easing = FluidEase) else snap()
+
+    fun <T> exitTween(durationMs: Int = 130, enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+        if (enabled) tween(durationMillis = durationMs, easing = QuickExitEase) else snap()
 }
 
 internal val LocketDarkScheme = darkColorScheme(
@@ -229,6 +240,16 @@ fun LocketTheme(
 
     // Ensure system status & navigation bar icons stay crisp in both dark and light themes
     val view = LocalView.current
+    val animationsEnabled = androidx.compose.runtime.remember(view) {
+        if (view.isInEditMode) true
+        else runCatching {
+            android.provider.Settings.Global.getFloat(
+                view.context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) > 0f
+        }.getOrDefault(true)
+    }
     if (!view.isInEditMode) {
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
@@ -242,6 +263,7 @@ fun LocketTheme(
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Rtl,
         LocalLocketGlass provides glassTokens,
+        LocalAnimationsEnabled provides animationsEnabled,
         LocalContentColor provides scheme.onBackground,
         androidx.compose.material3.LocalTextStyle provides LocketTypography.bodyMedium
     ) {

@@ -168,11 +168,16 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
         }
     }
 
+    val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
     AnimatedContent(
         targetState = gate,
         transitionSpec = {
-            (fadeIn(tween(260)) + scaleIn(initialScale = 0.96f, animationSpec = LocketMotion.fluidSpring())) togetherWith
-                fadeOut(tween(180))
+            if (!animationsEnabled) {
+                fadeIn(androidx.compose.animation.core.snap()) togetherWith fadeOut(androidx.compose.animation.core.snap())
+            } else {
+                (fadeIn(LocketMotion.smoothTween(260, true)) + scaleIn(initialScale = 0.965f, animationSpec = LocketMotion.fluidSpring(true))) togetherWith
+                    fadeOut(LocketMotion.exitTween(160, true))
+            }
         },
         label = "app_gate_transition"
     ) { activeGate ->
@@ -223,15 +228,19 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                         AnimatedContent(
                             targetState = currentTab,
                             transitionSpec = {
-                                val fromIdx = moduleOrder[initialState] ?: 0
-                                val toIdx = moduleOrder[targetState] ?: 0
-                                // In RTL, moving to a later tab slides in from the left
-                                val dir = if (toIdx >= fromIdx) -1 else 1
-                                (fadeIn(tween(220)) +
-                                    slideInHorizontally(LocketMotion.slideOffsetSpring()) { dir * it / 5 } +
-                                    scaleIn(initialScale = 0.985f, animationSpec = LocketMotion.fluidSpring())) togetherWith
-                                    (fadeOut(tween(150)) +
-                                        slideOutHorizontally(LocketMotion.slideOffsetSpring()) { -dir * it / 8 })
+                                if (!animationsEnabled) {
+                                    fadeIn(androidx.compose.animation.core.snap()) togetherWith fadeOut(androidx.compose.animation.core.snap())
+                                } else {
+                                    val fromIdx = moduleOrder[initialState] ?: 0
+                                    val toIdx = moduleOrder[targetState] ?: 0
+                                    // In RTL, moving to a later tab slides in from the left
+                                    val dir = if (toIdx >= fromIdx) -1 else 1
+                                    (fadeIn(LocketMotion.smoothTween(220, true)) +
+                                        slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { dir * it / 6 } +
+                                        scaleIn(initialScale = 0.986f, animationSpec = LocketMotion.fluidSpring(true))) togetherWith
+                                        (fadeOut(LocketMotion.exitTween(130, true)) +
+                                            slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { -dir * it / 10 })
+                                }
                             },
                             label = "main_tab_transition"
                         ) { tab ->

@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,8 +70,11 @@ import com.example.ui.components.LtrText
 import com.example.ui.components.LocketMonogramTile
 import com.example.ui.components.LocketRatioBar
 import com.example.ui.components.LocketSectionHeader
+import com.example.ui.components.GroupedListRowCard
+import com.example.ui.components.GroupedRowPosition
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.components.SectionStatusView
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.VazirmatnFamily
@@ -162,24 +166,38 @@ fun AccountingScreen(vm: LocketViewModel) {
         )
         Spacer(Modifier.height(10.dp))
 
+        val animationsEnabled = LocalAnimationsEnabled.current
         AnimatedContent(
             targetState = subTab,
             transitionSpec = {
-                val forward = targetState > initialState
-                (fadeIn(LocketMotion.smoothTween(200)) +
-                    slideInHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) -it / 6 else it / 6 } +
-                    scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring()))
-                    .togetherWith(
-                        fadeOut(LocketMotion.smoothTween(140)) +
-                            slideOutHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) it / 6 else -it / 6 }
-                    )
+                if (!animationsEnabled) {
+                    fadeIn(androidx.compose.animation.core.snap()) togetherWith
+                        fadeOut(androidx.compose.animation.core.snap())
+                } else {
+                    val forward = targetState > initialState
+                    (fadeIn(LocketMotion.smoothTween(200, true)) +
+                        slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) -it / 6 else it / 6 } +
+                        scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true)))
+                        .togetherWith(
+                            fadeOut(LocketMotion.exitTween(140, true)) +
+                                slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) it / 6 else -it / 6 }
+                        )
+                }
             },
             label = "accounting_subtab",
             modifier = Modifier.weight(1f)
         ) { tab ->
             when (tab) {
                 0 -> TransactionsTab(vm, transactions, accounts, categories, settings.hideAmounts) { selectedTxId = it.id }
-                1 -> AccountsTab(accounts, settings.hideAmounts) { editingAccount = it }
+                1 -> AccountsTab(
+                    accounts = accounts,
+                    hideAmounts = settings.hideAmounts,
+                    viewMode = uiState.accountsViewMode,
+                    selectedAccountId = uiState.selectedAccountId,
+                    onViewModeChange = { mode -> vm.updateUiState { it.copy(accountsViewMode = mode) } },
+                    onSelectAccount = { id -> vm.updateUiState { it.copy(selectedAccountId = id) } },
+                    onEdit = { editingAccount = it }
+                )
                 2 -> SendersAndReviewTab(vm, senders, reviewQueue, discrepancies, settings.hideAmounts)
                 3 -> MonthlyReportTab(vm, transactions, accounts, categories, settings.hideAmounts)
             }
@@ -260,7 +278,7 @@ internal fun TransactionsTab(
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item {
             GlassSearchBar(
@@ -278,6 +296,7 @@ internal fun TransactionsTab(
         }
         if (filtered.isEmpty()) {
             item {
+                Spacer(Modifier.height(10.dp))
                 GlassCard {
                     SectionStatusView(
                         icon = Icons.AutoMirrored.Rounded.ReceiptLong,
@@ -294,7 +313,7 @@ internal fun TransactionsTab(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                            .padding(start = 4.dp, end = 4.dp, top = 16.dp, bottom = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -313,43 +332,43 @@ internal fun TransactionsTab(
                         )
                     }
                 }
-                item(key = "group_$dayKey") {
-                    GroupedListCard(modifier = Modifier.animateItem()) {
-                        dayTxs.forEachIndexed { idx, tx ->
-                            val bank = IranianBanks.byId(tx.bankId)
-                            val catName = catMap[tx.categoryId]?.nameFa
-                            val sub = buildString {
-                                append(catName ?: if (tx.isInternalTransfer) "انتقال داخلی" else "بدون دسته‌بندی")
-                                if (tx.reason.isNotBlank()) append(" • ${tx.reason}")
-                                if (tx.linkedDebtId != null) append(" • متصل به دفترچه")
-                            }
-                            LocketListRow(
-                                title = tx.merchantOrCounterparty.ifBlank { bank.nameFa },
-                                subtitle = "$sub • ${JalaliCalendar.formatTime(tx.occurredAt)}",
-                                badgeText = when {
-                                    tx.isInternalTransfer -> "داخلی"
-                                    tx.isAdjustment -> "تعدیل"
-                                    else -> null
-                                },
-                                badgeTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                leading = { LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color) },
-                                trailing = {
-                                    PrivacyAmountText(
-                                        rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
-                                        hideAmounts = hideAmounts,
-                                        showSign = true,
-                                        color = when {
-                                            tx.isInternalTransfer || tx.isAdjustment -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            tx.direction == "IN" -> glass.depositColor
-                                            else -> glass.withdrawColor
-                                        },
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                },
-                                onClick = { onSelect(tx) }
-                            )
-                            if (idx < dayTxs.lastIndex) LocketListDivider()
-                        }
+                itemsIndexed(dayTxs, key = { _, tx -> tx.id }) { idx, tx ->
+                    val bank = IranianBanks.byId(tx.bankId)
+                    val catName = catMap[tx.categoryId]?.nameFa
+                    val sub = buildString {
+                        append(catName ?: if (tx.isInternalTransfer) "انتقال داخلی" else "بدون دسته‌بندی")
+                        if (tx.reason.isNotBlank()) append(" • ${tx.reason}")
+                        if (tx.linkedDebtId != null) append(" • متصل به دفترچه")
+                    }
+                    GroupedListRowCard(
+                        position = GroupedRowPosition.forIndex(idx, dayTxs.size),
+                        modifier = Modifier.animateItem()
+                    ) {
+                        LocketListRow(
+                            title = tx.merchantOrCounterparty.ifBlank { bank.nameFa },
+                            subtitle = "$sub • ${JalaliCalendar.formatTime(tx.occurredAt)}",
+                            badgeText = when {
+                                tx.isInternalTransfer -> "داخلی"
+                                tx.isAdjustment -> "تعدیل"
+                                else -> null
+                            },
+                            badgeTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            leading = { LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color) },
+                            trailing = {
+                                PrivacyAmountText(
+                                    rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
+                                    hideAmounts = hideAmounts,
+                                    showSign = true,
+                                    color = when {
+                                        tx.isInternalTransfer || tx.isAdjustment -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        tx.direction == "IN" -> glass.depositColor
+                                        else -> glass.withdrawColor
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                            },
+                            onClick = { onSelect(tx) }
+                        )
                     }
                 }
             }

@@ -51,6 +51,10 @@ import com.example.ui.components.ScreenCaptureProtectionEffect
 import com.example.ui.components.SecretTextField
 import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
+import androidx.compose.ui.text.input.KeyboardType
+import com.example.ui.components.LocketCodeField
+import com.example.ui.components.LocketTextField
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
@@ -136,10 +140,26 @@ internal fun AddVaultItemDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان سرویس") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text(if (kind == "TOKEN") "برچسب توکن" else "نام کاربری") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                LocketTextField(
+                    value = title,
+                    onValueChange = { title = it },
+                    label = "عنوان سرویس",
+                    singleLine = true
+                )
+                LocketCodeField(
+                    value = user,
+                    onValueChange = { user = it },
+                    label = if (kind == "TOKEN") "برچسب توکن" else "نام کاربری",
+                    keyboardType = KeyboardType.Email
+                )
                 if (kind == "LOGIN") {
-                    OutlinedTextField(value = site, onValueChange = { site = it }, label = { Text("وب‌سایت یا اپ") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    LocketCodeField(
+                        value = site,
+                        onValueChange = { site = it },
+                        label = "وب‌سایت یا اپ",
+                        placeholder = "example.com",
+                        keyboardType = KeyboardType.Uri
+                    )
                 }
                 // H-07: masked, password keyboard, reveal toggle.
                 SecretTextField(
@@ -161,7 +181,15 @@ internal fun AddVaultItemDialog(
                         }
                     }
                 }
-                OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("یادداشت (اختیاری)") }, modifier = Modifier.fillMaxWidth())
+                LocketTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = "یادداشت (اختیاری)",
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    showClearButton = false
+                )
                 errorText?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
@@ -208,9 +236,10 @@ internal fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> 
         2 -> LocalLocketGlass.current.amberText
         else -> MaterialTheme.colorScheme.error
     }
+    val animationsEnabled = LocalAnimationsEnabled.current
     val animStrength by animateFloatAsState(
         targetValue = strengthScore,
-        animationSpec = LocketMotion.fluidSpring(),
+        animationSpec = LocketMotion.fluidSpring(animationsEnabled),
         label = "pwd_strength_bar"
     )
 

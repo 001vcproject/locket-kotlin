@@ -63,6 +63,7 @@ import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.SectionStatusView
 import com.example.ui.components.locketTextFieldColors
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
@@ -233,6 +234,7 @@ internal fun DebtsTab(
     onEditDebt: (DebtEntity) -> Unit
 ) {
     val glass = LocalLocketGlass.current
+    val animationsEnabled = LocalAnimationsEnabled.current
     val positions = remember(debts) { vm.computePerPersonPositions(debts) }
     var debtToDelete by remember { mutableStateOf<DebtEntity?>(null) }
 
@@ -343,7 +345,7 @@ internal fun DebtsTab(
 
                 val paidRatio by animateFloatAsState(
                     targetValue = if (d.totalAmountRial > 0L) (d.paidAmountRial.toFloat() / d.totalAmountRial.toFloat()).coerceIn(0f, 1f) else 0f,
-                    animationSpec = LocketMotion.fluidSpring(),
+                    animationSpec = LocketMotion.fluidSpring(animationsEnabled),
                     label = "debt_progress_${d.id}"
                 )
 

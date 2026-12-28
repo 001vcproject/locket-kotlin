@@ -23,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -59,6 +60,7 @@ import com.example.ui.components.LocketRatioBar
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.components.SectionStatusView
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
@@ -617,78 +619,77 @@ private fun MiniSummaryPill(
     }
 }
 
-/** Smooth cubic Bézier sparkline with luminous gradient area fill and animated draw-in sweep. */
+/** Smooth cubic Bézier sparkline with cached paths (drawWithCache) and animated draw-in sweep. */
 @Composable
-private fun BalanceSparklineChart(points: List<Float>, lineColor: Color, modifier: Modifier = Modifier) {
+internal fun BalanceSparklineChart(points: List<Float>, lineColor: Color, modifier: Modifier = Modifier) {
     val glass = LocalLocketGlass.current
-    var played by remember(points) { mutableStateOf(false) }
-    val sweep by animateFloatAsState(
+    val animationsEnabled = LocalAnimationsEnabled.current
+    var played by remember(points, animationsEnabled) { mutableStateOf(!animationsEnabled) }
+    val sweepState = animateFloatAsState(
         targetValue = if (played) 1f else 0f,
-        animationSpec = tween(durationMillis = 750, easing = FastOutSlowInEasing),
+        animationSpec = if (animationsEnabled) tween(durationMillis = 680, easing = LocketMotion.FluidEase) else androidx.compose.animation.core.snap(),
         label = "sparkline_sweep"
     )
-    LaunchedEffect(points) { played = true }
+    LaunchedEffect(points, animationsEnabled) { played = true }
 
-    Canvas(modifier = modifier) {
-        if (points.size < 2) return@Canvas
-        val minV = points.minOrNull() ?: 0f
-        val maxV = points.maxOrNull() ?: 1f
-        val range = (maxV - minV).coerceAtLeast(1f)
-        val padY = 14f
-
-        // Subtle horizontal guide lines
-        for (i in 0..2) {
-            val gy = padY + (size.height - padY * 2f) * (i / 2f)
-            drawLine(
-                color = glass.glassBorderSubtle,
-                start = Offset(0f, gy),
-                end = Offset(size.width, gy),
-                strokeWidth = 1f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 10f))
+    Spacer(
+        modifier = modifier.drawWithCache {
+            if (points.size < 2) {
+                return@drawWithCache onDrawBehind {}
+            }
+            val minV = points.minOrNull() ?: 0f
+            val maxV = points.maxOrNull() ?: 1f
+            val range = (maxV - minV).coerceAtLeast(1f)
+            val padY = 14f
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 10f))
+            val coords = points.mapIndexed { idx, v ->
+                val x = size.width * (idx.toFloat() / (points.size - 1))
+                val y = size.height - ((v - minV) / range) * (size.height - padY * 2f) - padY
+                Offset(x, y)
+            }
+            val strokePath = Path().apply {
+                moveTo(coords.first().x, coords.first().y)
+                for (i in 0 until coords.lastIndex) {
+                    val p0 = coords[i]
+                    val p1 = coords[i + 1]
+                    val cx = (p0.x + p1.x) / 2f
+                    cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+                }
+            }
+            val fillPath = Path().apply {
+                addPath(strokePath)
+                lineTo(coords.last().x, size.height)
+                lineTo(coords.first().x, size.height)
+                close()
+            }
+            val fillBrush = Brush.verticalGradient(
+                colors = listOf(lineColor.copy(alpha = 0.28f), Color.Transparent)
             )
-        }
+            val strokeStyle = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            val last = coords.last()
 
-        val coords = points.mapIndexed { idx, v ->
-            val x = size.width * (idx.toFloat() / (points.size - 1))
-            val y = size.height - ((v - minV) / range) * (size.height - padY * 2f) - padY
-            Offset(x, y)
-        }
-
-        val strokePath = Path().apply {
-            moveTo(coords.first().x, coords.first().y)
-            for (i in 0 until coords.lastIndex) {
-                val p0 = coords[i]
-                val p1 = coords[i + 1]
-                val cx = (p0.x + p1.x) / 2f
-                cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+            onDrawBehind {
+                val sweep = sweepState.value
+                for (i in 0..2) {
+                    val gy = padY + (size.height - padY * 2f) * (i / 2f)
+                    drawLine(
+                        color = glass.glassBorderSubtle,
+                        start = Offset(0f, gy),
+                        end = Offset(size.width, gy),
+                        strokeWidth = 1f,
+                        pathEffect = dashEffect
+                    )
+                }
+                clipRect(right = size.width * sweep) {
+                    drawPath(path = fillPath, brush = fillBrush)
+                    drawPath(path = strokePath, color = lineColor, style = strokeStyle)
+                }
+                if (sweep > 0.96f) {
+                    drawCircle(color = lineColor.copy(alpha = 0.26f), radius = 14f, center = last)
+                    drawCircle(color = Color.White, radius = 7f, center = last)
+                    drawCircle(color = lineColor, radius = 5f, center = last)
+                }
             }
         }
-        val fillPath = Path().apply {
-            addPath(strokePath)
-            lineTo(coords.last().x, size.height)
-            lineTo(coords.first().x, size.height)
-            close()
-        }
-
-        clipRect(right = size.width * sweep) {
-            drawPath(
-                path = fillPath,
-                brush = Brush.verticalGradient(
-                    colors = listOf(lineColor.copy(alpha = 0.28f), Color.Transparent)
-                )
-            )
-            drawPath(
-                path = strokePath,
-                color = lineColor,
-                style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            )
-        }
-
-        if (sweep > 0.96f) {
-            val last = coords.last()
-            drawCircle(color = lineColor.copy(alpha = 0.26f), radius = 14f, center = last)
-            drawCircle(color = Color.White, radius = 7f, center = last)
-            drawCircle(color = lineColor, radius = 5f, center = last)
-        }
-    }
+    )
 }

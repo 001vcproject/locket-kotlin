@@ -4,6 +4,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,18 +15,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.core.util.PersianFormat
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
 
@@ -288,6 +293,62 @@ fun GroupedListCard(
     }
 }
 
+/** Position of a row inside a virtualized grouped glass list (for seamless rounded ends in LazyColumn). */
+enum class GroupedRowPosition {
+    SINGLE, FIRST, MIDDLE, LAST;
+
+    companion object {
+        fun forIndex(index: Int, size: Int): GroupedRowPosition = when {
+            size <= 1 -> SINGLE
+            index == 0 -> FIRST
+            index == size - 1 -> LAST
+            else -> MIDDLE
+        }
+    }
+}
+
+/**
+ * Virtualized single row container styled to merge seamlessly with adjacent rows
+ * in a LazyColumn, so large days/lists never compose all rows at once.
+ */
+@Composable
+fun GroupedListRowCard(
+    position: GroupedRowPosition,
+    modifier: Modifier = Modifier,
+    showDivider: Boolean = position == GroupedRowPosition.FIRST || position == GroupedRowPosition.MIDDLE,
+    dividerInsetStart: Dp = 68.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val glass = LocalLocketGlass.current
+    val shape = remember(position) {
+        when (position) {
+            GroupedRowPosition.SINGLE -> RoundedCornerShape(22.dp)
+            GroupedRowPosition.FIRST -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+            GroupedRowPosition.MIDDLE -> RoundedCornerShape(0.dp)
+            GroupedRowPosition.LAST -> RoundedCornerShape(topStart = 0.dp, topEnd = 0.dp, bottomStart = 22.dp, bottomEnd = 22.dp)
+        }
+    }
+    val bgColor = glass.glassSurface
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(bgColor)
+                .then(
+                    if (position == GroupedRowPosition.SINGLE) {
+                        Modifier.border(1.dp, glass.glassBorder, shape)
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            content()
+            if (showDivider) LocketListDivider(insetStart = dividerInsetStart)
+        }
+    }
+}
+
 /** Crisp inset divider aligned inside [GroupedListCard]. */
 @Composable
 fun LocketListDivider(insetStart: Dp = 68.dp) {
@@ -300,8 +361,8 @@ fun LocketListDivider(insetStart: Dp = 68.dp) {
 }
 
 /**
- * Polished interactive row inside [GroupedListCard] with ripple feedback, >= 60.dp touch height,
- * leading icon/monogram slot, title + optional badge pill, subtitle, and trailing slot / chevron.
+ * Polished interactive row inside [GroupedListCard] with subtle physical press feedback,
+ * >= 60.dp touch height, leading icon/monogram slot, title + optional badge pill, subtitle, and trailing slot / chevron.
  */
 @Composable
 fun LocketListRow(
@@ -315,20 +376,34 @@ fun LocketListRow(
     showChevron: Boolean = false,
     onClick: (() -> Unit)? = null
 ) {
-    val clickMod = if (onClick != null) {
-        Modifier.clickable(
-            indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
-            interactionSource = null,
-            onClick = onClick
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val rowModifier = if (onClick != null) {
+        val interaction = remember { MutableInteractionSource() }
+        val pressed by interaction.collectIsPressedAsState()
+        val pressBgAlpha by animateFloatAsState(
+            targetValue = if (pressed) 0.06f else 0f,
+            animationSpec = LocketMotion.pressSpring(animationsEnabled),
+            label = "list_row_press_bg"
         )
-    } else Modifier
-
-    Row(
-        modifier = modifier
+        modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
-            .then(clickMod)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = pressBgAlpha))
+            .clickable(
+                indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                interactionSource = interaction,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    } else {
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    }
+
+    Row(
+        modifier = rowModifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -393,11 +468,12 @@ fun LocketRatioBar(
     height: Dp = 7.dp,
     trackColor: Color = Color.White.copy(alpha = 0.14f)
 ) {
+    val animationsEnabled = LocalAnimationsEnabled.current
     val total = (primaryValue.coerceAtLeast(0L) + secondaryValue.coerceAtLeast(0L)).toFloat()
     val targetRatio = if (total > 0f) (primaryValue.coerceAtLeast(0L).toFloat() / total).coerceIn(0f, 1f) else 0.5f
     val animRatio by animateFloatAsState(
         targetValue = targetRatio,
-        animationSpec = LocketMotion.fluidSpring(),
+        animationSpec = LocketMotion.fluidSpring(animationsEnabled),
         label = "ratio_bar_anim"
     )
     Row(

@@ -69,8 +69,11 @@ import com.example.ui.components.LtrText
 import com.example.ui.components.LocketMonogramTile
 import com.example.ui.components.LocketRatioBar
 import com.example.ui.components.LocketSectionHeader
+import com.example.ui.components.LocketCodeField
+import com.example.ui.components.LocketTextField
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.components.SectionStatusView
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.VazirmatnFamily
@@ -85,6 +88,7 @@ internal fun MonthlyReportTab(
     hideAmounts: Boolean
 ) {
     val glass = LocalLocketGlass.current
+    val animationsEnabled = LocalAnimationsEnabled.current
     val today = remember { JalaliCalendar.today() }
     var viewYear by remember { mutableIntStateOf(today.year) }
     var viewMonth by remember { mutableIntStateOf(today.month) }
@@ -118,7 +122,10 @@ internal fun MonthlyReportTab(
                     }) { Icon(Icons.Rounded.KeyboardArrowRight, "ماه قبل") } // H-11: non-mirrored, RTL prev points right
                     AnimatedContent(
                         targetState = "${JalaliCalendar.monthName(viewMonth)} ${PersianFormat.toPersianDigits(viewYear.toString())}",
-                        transitionSpec = { fadeIn(LocketMotion.smoothTween(180)) togetherWith fadeOut(LocketMotion.smoothTween(120)) },
+                        transitionSpec = {
+                            fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) togetherWith
+                                fadeOut(LocketMotion.exitTween(120, animationsEnabled))
+                        },
                         label = "report_month"
                     ) { label ->
                         Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -163,27 +170,12 @@ internal fun MonthlyReportTab(
                     )
                     Spacer(Modifier.height(10.dp))
                     val lineColor = MaterialTheme.colorScheme.primary
-                    val minV = balanceSeries.minOf { it.second }
-                    val maxV = balanceSeries.maxOf { it.second }
-                    val span = (maxV - minV).coerceAtLeast(1L).toFloat()
-                    Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
-                        val path = Path()
-                        balanceSeries.forEachIndexed { idx, (_, value) ->
-                            val x = if (balanceSeries.size == 1) size.width / 2f else (idx.toFloat() / (balanceSeries.size - 1)) * size.width
-                            val norm = (value - minV).toFloat() / span
-                            val y = size.height - 10.dp.toPx() - norm * (size.height - 20.dp.toPx())
-                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(
-                            path = path,
-                            color = lineColor,
-                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                        )
-                        val lastIdx = balanceSeries.lastIndex
-                        val lx = size.width
-                        val ly = size.height - 10.dp.toPx() - ((balanceSeries.last().second - minV).toFloat() / span) * (size.height - 20.dp.toPx())
-                        drawCircle(color = lineColor, radius = 4.5.dp.toPx(), center = Offset(lx, ly))
-                    }
+                    val seriesFloats = remember(balanceSeries) { balanceSeries.map { it.second.toFloat() } }
+                    BalanceSparklineChart(
+                        points = seriesFloats,
+                        lineColor = lineColor,
+                        modifier = Modifier.fillMaxWidth().height(118.dp)
+                    )
                     Spacer(Modifier.height(4.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("روز ${PersianFormat.formatInt(balanceSeries.first().first)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -211,7 +203,7 @@ internal fun MonthlyReportTab(
                     report.categoryBreakdown.forEach { (name, rial) ->
                         val ratio by animateFloatAsState(
                             targetValue = (rial.toFloat() / maxVal.toFloat()).coerceIn(0f, 1f),
-                            animationSpec = LocketMotion.fluidSpring(),
+                            animationSpec = LocketMotion.fluidSpring(animationsEnabled),
                             label = "cat_bar_$name"
                         )
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
@@ -387,20 +379,21 @@ internal fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss
                     Text("دریافت پیامک‌های ۳ ماه اخیر")
                 }
                 HorizontalDivider()
-                OutlinedTextField(
+                LocketCodeField(
                     value = sender,
                     onValueChange = { sender = it },
-                    label = { Text("سرشماره یا نام فرستنده (اختیاری)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "سرشماره یا نام فرستنده (اختیاری)",
+                    placeholder = "مثلاً 9830001234 یا Mellat",
+                    keyboardType = KeyboardType.Text
                 )
-                OutlinedTextField(
+                LocketTextField(
                     value = text,
                     onValueChange = { text = it },
-                    label = { Text("متن پیامک‌ها") },
+                    label = "متن پیامک‌ها",
+                    singleLine = false,
                     minLines = 4,
                     maxLines = 8,
-                    modifier = Modifier.fillMaxWidth()
+                    showClearButton = false
                 )
                 OutlinedButton(
                     onClick = {
@@ -493,11 +486,11 @@ internal fun TransactionDetailDialog(
                         Text("این یک انتقال داخلی نیست")
                     }
                 }
-                OutlinedTextField(
+                LocketTextField(
                     value = reason,
                     onValueChange = { reason = it },
-                    label = { Text("علت یا یادداشت تراکنش") },
-                    modifier = Modifier.fillMaxWidth()
+                    label = "علت یا یادداشت تراکنش",
+                    singleLine = true
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     DefaultCategories.PREDEFINED_REASONS.take(6).forEach { chip ->
@@ -538,12 +531,11 @@ internal fun EditBankAccountDialog(
         title = { Text("ویرایش حساب بانکی", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
+                LocketTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("نام حساب") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = "نام حساب",
+                    singleLine = true
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text("محاسبه در موجودی کل", modifier = Modifier.weight(1f).padding(end = 8.dp))

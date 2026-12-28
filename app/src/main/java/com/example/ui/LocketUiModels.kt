@@ -40,6 +40,8 @@ data class LocketUiState(
     val accountingSubTab: Int = 0,
     val accountingQuery: String = "",
     val accountingDirFilter: String = "ALL",
+    val accountsViewMode: String = "DECK",
+    val selectedAccountId: String? = null,
     val notebookSubTab: Int = 0,
     val notesFilter: String = "ACTIVE",
     val notesQuery: String = "",

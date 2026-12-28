@@ -71,100 +71,12 @@ import com.example.ui.components.LocketRatioBar
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.components.SectionStatusView
+import com.example.ui.components.LocketAmountField
+import com.example.ui.components.LocketTextField
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.VazirmatnFamily
 
-
-@Composable
-internal fun AccountsTab(
-    accounts: List<BankAccountEntity>,
-    hideAmounts: Boolean,
-    onEdit: (BankAccountEntity) -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        if (accounts.isEmpty()) {
-            item {
-                GlassCard {
-                    SectionStatusView(
-                        icon = Icons.Rounded.AccountBalance,
-                        title = "حساب بانکی ثبت نشده است",
-                        description = "پس از تأیید فرستنده بانکی، حساب‌ها به‌صورت خودکار با آخرین مانده اعلامی بانک ساخته می‌شوند."
-                    )
-                }
-            }
-        } else {
-            items(accounts, key = { it.id }) { acc ->
-                val bank = IranianBanks.byId(acc.bankId)
-                GlassCard(
-                    accentTint = bank.color,
-                    onClick = { onEdit(acc) },
-                    modifier = Modifier.animateItem()
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        LocketIconTile(
-                            icon = Icons.Rounded.AccountBalance,
-                            tint = bank.color,
-                            size = 46.dp,
-                            iconSize = 22.dp,
-                            cornerRadius = 15.dp
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    acc.displayName,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                LocketBadgePill(
-                                    text = if (acc.hidden) "مخفی" else if (acc.includeInTotal) "در کل" else "جدا",
-                                    tint = if (acc.hidden) MaterialTheme.colorScheme.onSurfaceVariant else bank.color
-                                )
-                            }
-                            Text(
-                                bank.nameFa,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Bottom
-                    ) {
-                        LtrText(
-                            PersianFormat.formatMaskedCardTail(acc.maskedTail),
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontFamily = VazirmatnFamily,
-                                fontFeatureSettings = "tnum",
-                                letterSpacing = 0.6.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        PrivacyAmountText(
-                            rial = acc.latestBalanceRial,
-                            hideAmounts = hideAmounts,
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 internal fun SendersAndReviewTab(
@@ -277,27 +189,23 @@ internal fun SendersAndReviewTab(
                                     selectedIndex = if (dir == "IN") 1 else 0,
                                     onSelect = { dir = if (it == 1) "IN" else "OUT" }
                                 )
-                                OutlinedTextField(
+                                LocketAmountField(
                                     value = amountTomanStr,
-                                    onValueChange = { amountTomanStr = PersianFormat.toLatinDigits(it).filter(Char::isDigit); err = null },
-                                    label = { Text("مبلغ (تومان)") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
+                                    onValueChange = { amountTomanStr = it; err = null },
+                                    label = "مبلغ",
+                                    errorText = err
                                 )
-                                OutlinedTextField(
+                                LocketTextField(
                                     value = merchant,
                                     onValueChange = { merchant = it },
-                                    label = { Text("پذیرنده / شرح (اختیاری)") },
-                                    singleLine = true,
-                                    modifier = Modifier.fillMaxWidth()
+                                    label = "پذیرنده / شرح (اختیاری)",
+                                    singleLine = true
                                 )
-                                err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                             }
                         },
                         confirmButton = {
                             Button(onClick = {
-                                val amt = amountTomanStr.toLongOrNull()
+                                val amt = Money.parseTomanInput(amountTomanStr)
                                 if (amt == null || amt <= 0L) {
                                     err = "لطفاً مبلغ معتبر (بیش از صفر) وارد کنید."
                                 } else {
