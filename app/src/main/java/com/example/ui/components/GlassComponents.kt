@@ -778,6 +778,8 @@ fun LiquidPillNavBar(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tint,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 2.dp),
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             )
                         }

@@ -9,6 +9,8 @@ import com.example.core.backup.BackupPreview
 import com.example.core.backup.EncryptedBackupManager
 import com.example.core.config.SupabaseConfig
 import com.example.core.data.*
+import com.example.core.modules.ModuleAttentionItem
+import com.example.core.modules.ModuleSearchHit
 import com.example.core.notifications.LocketNotifications
 import com.example.core.util.*
 import com.example.modules.accounting.*
@@ -170,6 +172,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             dekProvider = { _activeDek.value },
             deviceIdProvider = { settings.value.activeDeviceId ?: "local" }
         )
+        registerBuiltInModuleHooks()
         viewModelScope.launch {
             _hasAnyAccount.value = container.authPort.hasAnyAccount()
             refreshProfileAndAdminState()
@@ -443,6 +446,28 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** Verifies PIN without re-opening the database or draining spool (used by in-app PIN gates). */
+    fun verifyPinOnly(pin: String, onResult: (Boolean, String?) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            when (val res = pinLock.verifyPin(pin)) {
+                is AppResult.Ok -> {
+                    if (res.value) {
+                        onResult(true, null)
+                    } else {
+                        val waitSec = ((pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
+                        val msg = if (waitSec > 0) {
+                            "پین اشتباه است. لطفاً ${PersianFormat.formatInt(waitSec)} ثانیه صبر کنید."
+                        } else {
+                            "پین واردشده نادرست است."
+                        }
+                        onResult(false, msg)
+                    }
+                }
+                is AppResult.Err -> onResult(false, res.error.userMessageFa)
+            }
+        }
+    }
+
     fun unlockWithBiometricCipher(authenticatedCipher: Cipher, onResult: (Boolean, String?) -> Unit) {
         val accId = settings.value.activeAccountId ?: return onResult(false, "حساب فعالی یافت نشد.")
         viewModelScope.launch(Dispatchers.IO) {
@@ -532,6 +557,35 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 accountId = accId,
                 defaultSender = sender,
                 rawBlock = rawText,
+                onTxRecorded = { tx ->
+                    if (settings.value.silentTransactionNotifications) {
+                        LocketNotifications.showSilentTransactionNotification(getApplication(), tx.id)
+                    }
+                }
+            )
+            onDone(result)
+        }
+    }
+
+    fun importLastThreeMonthsSms(onDone: (ImportProgress) -> Unit = {}) {
+        val accId = settings.value.activeAccountId ?: return
+        val repo = container.accountingRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val since = System.currentTimeMillis() - DirectAndroidSmsSource.THREE_MONTHS_MS
+            val messages = repo.smsSource.readMessagesInWindow(since)
+            if (messages.isEmpty()) {
+                val empty = ImportProgress(active = false, processed = 0, total = 0, finished = true)
+                _importProgress.value = empty
+                emitToast("پیامکی در بازه ۳ ماه اخیر یافت نشد یا مجوز خواندن پیامک داده نشده است.")
+                onDone(empty)
+                return@launch
+            }
+            val result = repo.importMessages(
+                accountId = accId,
+                messages = messages,
+                windowSinceMillis = since,
+                detectInternalTransfers = settings.value.detectInternalTransfers,
+                autoSuggest = settings.value.autoCategorySuggestions,
                 onTxRecorded = { tx ->
                     if (settings.value.silentTransactionNotifications) {
                         LocketNotifications.showSilentTransactionNotification(getApplication(), tx.id)
@@ -955,10 +1009,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         val dek = _activeDek.value ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val res = container.syncEngine.syncOnce(accId, devId, dek, isOnWifi = true, wifiOnly = settings.value.wifiOnlySync, force = true)
+            val applied = if (res.pulledRecords.isNotEmpty()) {
+                container.syncRecordApplier?.applyPulledRecords(res.pulledRecords) ?: 0
+            } else 0
             val msg = if (SupabaseConfig.isConfigured) {
-                "همگام‌سازی انجام شد (${PersianFormat.formatInt(res.pushedCount)} ارسال)."
+                "همگام‌سازی انجام شد (${PersianFormat.formatInt(res.pushedCount)} ارسال • ${PersianFormat.formatInt(applied)} دریافت)."
             } else {
-                "صف محلی رمزنگاری‌شده پردازش شد (${PersianFormat.formatInt(res.pushedCount)} بسته). هیچ سروری متصل نیست."
+                "صف محلی رمزنگاری‌شده پردازش شد (${PersianFormat.formatInt(res.pushedCount)} بسته • ${PersianFormat.formatInt(applied)} اعمال). هیچ سروری متصل نیست."
             }
             emitToast(msg)
         }
@@ -1086,53 +1143,88 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) { db.alertsDao().markAllRead(accId) }
     }
 
-    fun buildAttentionItems(): List<AttentionItem> {
-        val items = mutableListOf<AttentionItem>()
-        val pendingSenders = senders.value.count { it.status == "PENDING" }
-        if (pendingSenders > 0) {
-            items.add(AttentionItem("att_senders", "فرستنده‌های بانکی منتظر تأیید", "${PersianFormat.formatInt(pendingSenders)} فرستنده نیاز به بررسی دارد", "accounting", true))
+    private fun registerBuiltInModuleHooks() {
+        val reg = container.moduleRegistry
+        reg.registerBadgeProvider("home") { alerts.value.count { !it.read } }
+        reg.registerBadgeProvider("accounting") {
+            senders.value.count { it.status == "PENDING" } + discrepancies.value.size + reviewQueue.value.size
         }
-        val discCount = discrepancies.value.size
-        if (discCount > 0) {
-            items.add(AttentionItem("att_disc", "اختلاف موجودی بانکی", "${PersianFormat.formatInt(discCount)} مورد اختلاف بیش از ۵٬۰۰۰ تومان", "accounting", true))
+        reg.registerBadgeProvider("notebook") {
+            val now = System.currentTimeMillis()
+            reminders.value.count { !it.completed && it.nextTriggerAt <= now + 86_400_000L } + _linkSuggestions.value.size
         }
-        val now = System.currentTimeMillis()
-        val dueReminders = reminders.value.count { !it.completed && it.nextTriggerAt <= now + 86_400_000L }
-        if (dueReminders > 0) {
-            items.add(AttentionItem("att_rem", "یادآورهای نزدیک یا سررسیدشده", "${PersianFormat.formatInt(dueReminders)} یادآور در ۲۴ ساعت آینده", "notebook", false))
+        reg.registerSearchProvider("accounting") { query ->
+            val q = PersianFormat.searchKey(query)
+            if (q.isEmpty()) emptyList() else transactions.value.filter {
+                PersianFormat.searchKey("${it.merchantOrCounterparty} ${it.reason} ${IranianBanks.byId(it.bankId).nameFa}").contains(q)
+            }.take(8).map { tx ->
+                ModuleSearchHit(
+                    tx.merchantOrCounterparty.ifBlank { IranianBanks.byId(tx.bankId).nameFa },
+                    Money.formatTomanFromRial(tx.amountRial, settings.value.hideAmounts),
+                    "حسابداری",
+                    "accounting"
+                )
+            }
         }
-        val dueDebts = debts.value.count { !it.deleted && it.status in listOf("OPEN", "PENDING", "OVERDUE") && (it.totalAmountRial - it.paidAmountRial) > 0 }
-        if (dueDebts > 0) {
-            items.add(AttentionItem("att_debts", "بدهی، قسط یا چک باز", "${PersianFormat.formatInt(dueDebts)} مورد فعال", "notebook", false))
+        reg.registerSearchProvider("notebook") { query ->
+            val q = PersianFormat.searchKey(query)
+            if (q.isEmpty()) emptyList() else {
+                val noteHits = notes.value.filter { !it.trashed && PersianFormat.searchKey(it.title).contains(q) }.take(8).map { n ->
+                    ModuleSearchHit(n.title, if (n.noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", "دفترچه", "notebook")
+                }
+                val remHits = reminders.value.filter { PersianFormat.searchKey("${it.title} ${it.notes}").contains(q) }.take(8).map { r ->
+                    ModuleSearchHit(r.title, ReminderKind.fromId(r.reminderType).labelFa, "یادآور", "notebook")
+                }
+                noteHits + remHits
+            }
         }
-        val linkSug = _linkSuggestions.value.size
-        if (linkSug > 0) {
-            items.add(AttentionItem("att_links", "پیشنهاد اتصال تراکنش به بدهی", "${PersianFormat.formatInt(linkSug)} اتصال پیشنهادی منتظر تأیید", "notebook", true))
+        reg.registerSearchProvider("vault") { query ->
+            val q = PersianFormat.searchKey(query)
+            if (q.isEmpty()) emptyList() else searchVaultSafe(vaultItems.value.filter { !it.trashed }, query).take(8).map { v ->
+                ModuleSearchHit(v.title, v.usernameOrLabel.ifBlank { v.websiteOrApp }, "گاوصندوق", "vault")
+            }
         }
-        return items
+        reg.registerAttentionProvider("accounting") {
+            val list = mutableListOf<ModuleAttentionItem>()
+            val pendingSenders = senders.value.count { it.status == "PENDING" }
+            if (pendingSenders > 0) {
+                list.add(ModuleAttentionItem("att_senders", "فرستنده‌های بانکی منتظر تأیید", "${PersianFormat.formatInt(pendingSenders)} فرستنده نیاز به بررسی دارد", "accounting", true))
+            }
+            val discCount = discrepancies.value.size
+            if (discCount > 0) {
+                list.add(ModuleAttentionItem("att_disc", "اختلاف موجودی بانکی", "${PersianFormat.formatInt(discCount)} مورد اختلاف بیش از ۵٬۰۰۰ تومان", "accounting", true))
+            }
+            list
+        }
+        reg.registerAttentionProvider("notebook") {
+            val list = mutableListOf<ModuleAttentionItem>()
+            val now = System.currentTimeMillis()
+            val dueReminders = reminders.value.count { !it.completed && it.nextTriggerAt <= now + 86_400_000L }
+            if (dueReminders > 0) {
+                list.add(ModuleAttentionItem("att_rem", "یادآورهای نزدیک یا سررسیدشده", "${PersianFormat.formatInt(dueReminders)} یادآور در ۲۴ ساعت آینده", "notebook", false))
+            }
+            val dueDebts = debts.value.count { !it.deleted && it.status in listOf("OPEN", "PENDING", "OVERDUE") && (it.totalAmountRial - it.paidAmountRial) > 0 }
+            if (dueDebts > 0) {
+                list.add(ModuleAttentionItem("att_debts", "بدهی، قسط یا چک باز", "${PersianFormat.formatInt(dueDebts)} مورد فعال", "notebook", false))
+            }
+            val linkSug = _linkSuggestions.value.size
+            if (linkSug > 0) {
+                list.add(ModuleAttentionItem("att_links", "پیشنهاد اتصال تراکنش به بدهی", "${PersianFormat.formatInt(linkSug)} اتصال پیشنهادی منتظر تأیید", "notebook", true))
+            }
+            list
+        }
     }
 
-    /** Global search across transactions, notes, reminders, and vault titles (NEVER vault secrets!). */
-    fun globalSearch(query: String): List<SearchHit> {
-        val q = PersianFormat.searchKey(query)
-        if (q.isEmpty()) return emptyList()
-        val hits = mutableListOf<SearchHit>()
-        transactions.value.filter {
-            PersianFormat.searchKey("${it.merchantOrCounterparty} ${it.reason} ${IranianBanks.byId(it.bankId).nameFa}").contains(q)
-        }.take(8).forEach { tx ->
-            hits.add(SearchHit(tx.merchantOrCounterparty.ifBlank { IranianBanks.byId(tx.bankId).nameFa }, Money.formatTomanFromRial(tx.amountRial, settings.value.hideAmounts), "حسابداری", "accounting"))
+    fun buildAttentionItems(): List<AttentionItem> =
+        container.moduleRegistry.collectAttentionItems().map {
+            AttentionItem(it.id, it.title, it.subtitle, it.targetRoute, it.isUrgent)
         }
-        notes.value.filter { !it.trashed && PersianFormat.searchKey(it.title).contains(q) }.take(8).forEach { n ->
-            hits.add(SearchHit(n.title, if (n.noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", "دفترچه", "notebook"))
+
+    /** Global search dynamically aggregating every registered module (NEVER vault secrets!). */
+    fun globalSearch(query: String): List<SearchHit> =
+        container.moduleRegistry.searchAll(query).map {
+            SearchHit(it.title, it.subtitle, it.moduleLabel, it.targetRoute)
         }
-        reminders.value.filter { PersianFormat.searchKey("${it.title} ${it.notes}").contains(q) }.take(8).forEach { r ->
-            hits.add(SearchHit(r.title, ReminderKind.fromId(r.reminderType).labelFa, "یادآور", "notebook"))
-        }
-        searchVaultSafe(vaultItems.value.filter { !it.trashed }, query).take(8).forEach { v ->
-            hits.add(SearchHit(v.title, v.usernameOrLabel.ifBlank { v.websiteOrApp }, "گاوصندوق", "vault"))
-        }
-        return hits
-    }
 
     private suspend fun refreshProfileAndAdminState() {
         val accId = settings.value.activeAccountId ?: return

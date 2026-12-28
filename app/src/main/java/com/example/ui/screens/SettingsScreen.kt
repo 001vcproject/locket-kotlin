@@ -337,6 +337,14 @@ fun SettingsScreen(vm: LocketViewModel) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.align(Alignment.CenterHorizontally)
                 )
+                Spacer(Modifier.height(6.dp))
+                vm.container.moduleRegistry.allModules().filter { it.settingsSummaryFa != null }.forEach { mod ->
+                    Text(
+                        "• ${mod.titleFa}: ${mod.settingsSummaryFa}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
@@ -411,16 +419,16 @@ fun SettingsScreen(vm: LocketViewModel) {
                             Text(d.deviceName + if (d.isCurrent) " (همین گوشی)" else "", fontWeight = FontWeight.Bold)
                             Text("آخرین فعالیت: ${JalaliCalendar.relativeDayLabel(d.lastSeenAt)} • ${if (d.revokedAt != null) "لغوشده" else "فعال"}", style = MaterialTheme.typography.labelSmall)
                             if (!d.isCurrent && d.revokedAt == null) {
-                                TextButton(onClick = { vm.revokeDevice(d.id) }) { Text("لغو دسترسی", color = MaterialTheme.colorScheme.error) }
+                                TextButton(onClick = { vm.revokeDevice(d.id) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو دسترسی", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
-                    OutlinedButton(onClick = { vm.signOutEverywhere() }, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { vm.signOutEverywhere() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("خروج از سایر دستگاه‌ها")
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showDevicesDialog = false }) { Text("بستن") } }
+            confirmButton = { TextButton(onClick = { showDevicesDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
         )
     }
 
@@ -432,22 +440,28 @@ fun SettingsScreen(vm: LocketViewModel) {
             onDismissRequest = { showChangePwDialog = false },
             title = { Text("تغییر رمز عبور حساب") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     OutlinedTextField(value = cur, onValueChange = { cur = it }, label = { Text("رمز عبور فعلی") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = next, onValueChange = { next = it }, label = { Text("رمز عبور جدید") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
             confirmButton = {
-                Button(onClick = { vm.changePassword(cur, next) { e -> if (e == null) showChangePwDialog = false else err = e.userMessageFa } }) { Text("تغییر رمز") }
+                Button(onClick = { vm.changePassword(cur, next) { e -> if (e == null) showChangePwDialog = false else err = e.userMessageFa } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("تغییر رمز") }
             },
-            dismissButton = { TextButton(onClick = { showChangePwDialog = false }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showChangePwDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
         )
     }
 
     if (showBackupDialog) {
+        var mode by remember { mutableIntStateOf(0) } // 0 = export, 1 = restore
         var pass by remember { mutableStateOf("") }
         var exportedText by remember { mutableStateOf<String?>(null) }
+        var restoreInput by remember { mutableStateOf("") }
+        var preview by remember { mutableStateOf<com.example.core.backup.BackupPreview?>(null) }
         var err by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showBackupDialog = false },
@@ -457,19 +471,70 @@ fun SettingsScreen(vm: LocketViewModel) {
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    LiquidSegmentedControl(
+                        options = listOf("ساخت پشتیبان", "بازیابی"),
+                        selectedIndex = mode,
+                        onSelect = { mode = it; err = null; preview = null }
+                    )
                     Text("فایل پشتیبان با رمز جداگانه رمزنگاری می‌شود و شامل پین، کلید دستگاه، کلید همگام‌سازی یا متن خام پیامک نیست.", style = MaterialTheme.typography.bodySmall)
-                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("رمز فایل پشتیبان (حداقل ۶ نویسه)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-                    if (exportedText != null) {
-                        Text("پشتیبان رمزنگاری‌شده آماده است (${PersianFormat.formatInt(exportedText!!.length)} نویسه).", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { vm.copySecret("Locket Backup", exportedText!!) }) { Text("کپی متن رمزنگاری‌شده پشتیبان") }
+                    OutlinedTextField(value = pass, onValueChange = { pass = it; err = null }, label = { Text("رمز فایل پشتیبان (حداقل ۶ نویسه)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (mode == 0) {
+                        if (exportedText != null) {
+                            Text("پشتیبان رمزنگاری‌شده آماده است (${PersianFormat.formatInt(exportedText!!.length)} نویسه).", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { vm.copySecret("Locket Backup", exportedText!!) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("کپی متن رمزنگاری‌شده پشتیبان") }
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = restoreInput,
+                            onValueChange = { restoreInput = it; preview = null; err = null },
+                            label = { Text("متن رمزنگاری‌شده پشتیبان") },
+                            minLines = 3,
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        preview?.let { p ->
+                            val totalItems = p.transactionCount + p.noteCount + p.reminderCount + p.debtCount + p.vaultCount
+                            GlassCard(padding = 10.dp) {
+                                Text("پیش‌نمایش پشتیبان (${p.accountDisplayName.ifBlank { "لاکت" }})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    "تعداد کل: ${PersianFormat.formatInt(totalItems)} مورد • تراکنش: ${PersianFormat.formatInt(p.transactionCount)} • یادداشت: ${PersianFormat.formatInt(p.noteCount)} • یادآور: ${PersianFormat.formatInt(p.reminderCount)} • بدهی/چک: ${PersianFormat.formatInt(p.debtCount)} • گاوصندوق: ${PersianFormat.formatInt(p.vaultCount)}",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
                     }
+                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
             confirmButton = {
-                Button(onClick = { vm.exportEncryptedBackup(pass) { txt, e -> exportedText = txt; err = e?.userMessageFa } }) { Text("ساخت پشتیبان") }
+                if (mode == 0) {
+                    Button(
+                        onClick = { vm.exportEncryptedBackup(pass) { txt, e -> exportedText = txt; err = e?.userMessageFa } },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("ساخت پشتیبان") }
+                } else if (preview == null) {
+                    Button(
+                        enabled = restoreInput.isNotBlank() && pass.length >= 6,
+                        onClick = {
+                            when (val r = vm.previewBackup(restoreInput, pass)) {
+                                is com.example.core.util.AppResult.Ok -> { preview = r.value; err = null }
+                                is com.example.core.util.AppResult.Err -> err = r.error.userMessageFa
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("بررسی پشتیبان") }
+                } else {
+                    Button(
+                        onClick = {
+                            vm.restoreBackup(restoreInput, pass) { e ->
+                                if (e == null) showBackupDialog = false else err = e.userMessageFa
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("تأیید بازیابی") }
+                }
             },
-            dismissButton = { TextButton(onClick = { showBackupDialog = false }) { Text("بستن") } }
+            dismissButton = { TextButton(onClick = { showBackupDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
         )
     }
 
@@ -480,19 +545,22 @@ fun SettingsScreen(vm: LocketViewModel) {
             onDismissRequest = { showPinGateForLock = null },
             title = { Text("تأیید پین") },
             text = {
-                Column {
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(value = pin, onValueChange = { pin = PersianFormat.toLatinDigits(it).filter(Char::isDigit) }, label = { Text("پین فعلی") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
             confirmButton = {
-                Button(onClick = {
-                    vm.unlockWithPin(pin) { ok, e ->
-                        if (ok) { onVerified(); showPinGateForLock = null } else err = e
-                    }
-                }) { Text("تأیید") }
+                Button(
+                    onClick = {
+                        vm.verifyPinOnly(pin) { ok, e ->
+                            if (ok) { onVerified(); showPinGateForLock = null } else err = e
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("تأیید") }
             },
-            dismissButton = { TextButton(onClick = { showPinGateForLock = null }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showPinGateForLock = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
         )
     }
     if (showSignOutConfirm) {

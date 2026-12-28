@@ -438,8 +438,8 @@ private fun SendersAndReviewTab(
             items(approved, key = { it.id }) { s ->
                 GlassCard(padding = 12.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${IranianBanks.byId(s.bankId).nameFa} (${s.senderAddress})", fontWeight = FontWeight.SemiBold)
+                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                            Text("${IranianBanks.byId(s.bankId).nameFa} (${s.senderAddress})", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(if (s.autoApproved) "تأیید خودکار (هم‌بانک)" else "تأیید دستی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                         TextButton(onClick = { vm.revokeSender(s) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو تأیید") }
@@ -453,7 +453,7 @@ private fun SendersAndReviewTab(
             items(rejected, key = { it.id }) { s ->
                 GlassCard(padding = 12.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("${IranianBanks.byId(s.bankId).nameFa} (${s.senderAddress})", style = MaterialTheme.typography.bodyMedium)
+                        Text("${IranianBanks.byId(s.bankId).nameFa} (${s.senderAddress})", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 6.dp))
                         TextButton(onClick = { vm.approveSender(s) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("تأیید مجدد") }
                     }
                 }
@@ -548,8 +548,8 @@ private fun MonthlyReportTab(
                         )
                         Column(modifier = Modifier.padding(vertical = 4.dp)) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(name, style = MaterialTheme.typography.bodySmall)
-                                Text(Money.formatTomanFromRial(rial, hideAmounts), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                                Text(Money.formatTomanFromRial(rial, hideAmounts), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1)
                             }
                             Spacer(Modifier.height(4.dp))
                             LinearProgressIndicator(
@@ -584,9 +584,10 @@ private fun MonthlyReportTab(
 private fun ReportRow(label: String, rial: Long, hideAmounts: Boolean, valueColor: androidx.compose.ui.graphics.Color) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
+        Text(label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
         PrivacyAmountText(rial = rial, hideAmounts = hideAmounts, color = valueColor, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
     }
 }
@@ -615,10 +616,20 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "متن پیامک را جای‌گذاری کنید یا فایل متنی انتخاب کنید. پیامک‌های شخصی و تبلیغاتی هرگز ذخیره نمی‌شوند و کد OTP ذخیره نمی‌گردد.",
+                    "پیامک‌های بانکی ۳ ماه اخیر را از صندوق ورودی بخوانید، یا متن / فایل متنی وارد کنید. پیامک‌های شخصی و تبلیغاتی و کدهای OTP هرگز ذخیره نمی‌شوند.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                FilledTonalButton(
+                    enabled = !progress.active,
+                    onClick = { vm.importLastThreeMonthsSms() },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("accounting_import_3m")
+                ) {
+                    Icon(Icons.Rounded.Inbox, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("دریافت پیامک‌های ۳ ماه اخیر")
+                }
+                HorizontalDivider()
                 OutlinedTextField(
                     value = sender,
                     onValueChange = { sender = it },
@@ -642,7 +653,7 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
                     Spacer(Modifier.width(6.dp))
                     Text("انتخاب فایل متنی")
                 }
-                if (progress.active || progress.finished) {
+                if (progress.active || progress.finished || progress.cancelled) {
                     LinearProgressIndicator(progress = { progress.percent / 100f }, modifier = Modifier.fillMaxWidth())
                     Text(
                         "جدید: ${PersianFormat.formatInt(progress.addedTransactions)} • بررسی: ${PersianFormat.formatInt(progress.queuedForReview)} • تکراری: ${PersianFormat.formatInt(progress.skippedDuplicates)}",
@@ -652,13 +663,21 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
             }
         },
         confirmButton = {
-            Button(
-                enabled = text.isNotBlank() && !progress.active,
-                onClick = { vm.importSmsTextBlock(sender, text) }
-            ) { Text("پردازش پیامک") }
+            if (progress.active) {
+                OutlinedButton(
+                    onClick = { vm.cancelSmsImport() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("لغو") }
+            } else {
+                Button(
+                    enabled = text.isNotBlank(),
+                    onClick = { vm.importSmsTextBlock(sender, text) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("پردازش پیامک") }
+            }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("بستن") }
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") }
         }
     )
 }

@@ -89,6 +89,31 @@ object LocketNotifications {
                 PackageManager.PERMISSION_GRANTED
         } else true
 
+    /** Builds the persistent silent shade notification with ONLY «لاکت فعال است». */
+    fun buildPersistentStatusNotification(context: Context): Notification {
+        val openIntent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(context, CHANNEL_PERSISTENT)
+            .setSmallIcon(R.drawable.ic_locket_mark)
+            .setContentTitle(context.getString(R.string.persistent_notif_title))
+            .setOngoing(true)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setGroup(GROUP_BANK_SMS)
+            .setGroupSummary(true)
+            .setContentIntent(openIntent)
+            .build()
+    }
+
     /** Shows or removes the silent ongoing «لاکت فعال است» notification based on SMS tracking setting. */
     fun syncPersistentStatusNotification(context: Context, enabled: Boolean) {
         ensureChannels(context)
@@ -99,28 +124,7 @@ object LocketNotifications {
         }
         if (!canPost(context)) return
 
-        val openIntent = PendingIntent.getActivity(
-            context,
-            0,
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(context, CHANNEL_PERSISTENT)
-            .setSmallIcon(R.drawable.ic_locket_mark)
-            .setContentTitle(context.getString(R.string.persistent_notif_title))
-            .setContentText(context.getString(R.string.persistent_notif_text))
-            .setOngoing(true)
-            .setSilent(true)
-            .setShowWhen(false)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .setGroup(GROUP_BANK_SMS)
-            .setGroupSummary(true)
-            .setContentIntent(openIntent)
-            .build()
+        val notification = buildPersistentStatusNotification(context)
 
         try {
             nm.notify(NOTIF_ID_PERSISTENT, notification)

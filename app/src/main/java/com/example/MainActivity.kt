@@ -28,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -153,16 +154,31 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
         AppGateState.SETUP_REQUIRED -> SetupWizardScreen(vm)
         AppGateState.LOCKED -> LockScreen(vm)
         AppGateState.UNLOCKED -> {
+            val senders by vm.senders.collectAsStateWithLifecycle()
+            val discrepancies by vm.discrepancies.collectAsStateWithLifecycle()
+            val reviewQueue by vm.reviewQueue.collectAsStateWithLifecycle()
+            val reminders by vm.reminders.collectAsStateWithLifecycle()
+            val linkSuggestions by vm.linkSuggestions.collectAsStateWithLifecycle()
+
+            remember(vm) {
+                val reg = vm.container.moduleRegistry
+                reg.registerScreen("home") { HomeScreen(vm, { showSearchDialog = true }, { showAlertsDialog = true }) }
+                reg.registerScreen("accounting") { AccountingScreen(vm) }
+                reg.registerScreen("notebook") { NotebookScreen(vm) }
+                reg.registerScreen("vault") { VaultScreen(vm) }
+                reg.registerScreen("settings") { SettingsScreen(vm) }
+                true
+            }
             val moduleOrder = remember {
                 vm.container.moduleRegistry.allModules().mapIndexed { i, m -> m.moduleId to i }.toMap()
             }
-            val navItems = remember(alerts) {
+            val navItems = remember(alerts, senders, discrepancies, reviewQueue, reminders, linkSuggestions) {
                 vm.container.moduleRegistry.allModules().map { mod ->
                     LiquidNavItem(
                         id = mod.moduleId,
                         label = mod.titleFa,
                         icon = mod.icon,
-                        badgeCount = if (mod.moduleId == "home") alerts.count { !it.read } else 0
+                        badgeCount = vm.container.moduleRegistry.badgeCountFor(mod.moduleId)
                     )
                 }
             }
@@ -193,17 +209,11 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                             },
                             label = "main_tab_transition"
                         ) { tab ->
-                            when (tab) {
-                                "home" -> HomeScreen(
-                                    vm = vm,
-                                    onOpenSearch = { showSearchDialog = true },
-                                    onOpenAlerts = { showAlertsDialog = true }
-                                )
-                                "accounting" -> AccountingScreen(vm)
-                                "notebook" -> NotebookScreen(vm)
-                                "vault" -> VaultScreen(vm)
-                                "settings" -> SettingsScreen(vm)
-                                else -> HomeScreen(vm, { showSearchDialog = true }, { showAlertsDialog = true })
+                            val renderer = vm.container.moduleRegistry.screenFor(tab)
+                            if (renderer != null) {
+                                renderer()
+                            } else {
+                                HomeScreen(vm, { showSearchDialog = true }, { showAlertsDialog = true })
                             }
                         }
 
@@ -251,15 +261,26 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                                             vm.selectTab(hit.targetRoute)
                                             showSearchDialog = false
                                         }) {
-                                            Text("${hit.title} (${hit.moduleLabel})", fontWeight = FontWeight.Bold)
-                                            Text(hit.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                "${hit.title} (${hit.moduleLabel})",
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                hit.subtitle,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                 }
                             }
                         }
                     },
-                    confirmButton = { TextButton(onClick = { showSearchDialog = false }) { Text("بستن") } }
+                    confirmButton = { TextButton(onClick = { showSearchDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
                 )
             }
 
@@ -310,20 +331,24 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                                             Text(
                                                 a.title,
                                                 fontWeight = if (!a.read) FontWeight.Bold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
                                         Text(
                                             a.message,
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
                             }
                         }
                     },
-                    confirmButton = { TextButton(onClick = { showAlertsDialog = false }) { Text("بستن") } }
+                    confirmButton = { TextButton(onClick = { showAlertsDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
                 )
             }
         }

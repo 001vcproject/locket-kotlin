@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Normal & allowed permissions only (Google Play Creator Program compliant).
-         Direct READ_SMS / RECEIVE_SMS are intentionally omitted pending explicit user opt-in. -->
+    <!-- Direct-install bank SMS permissions explicitly requested by the user (not for Google Play).
+         Passive BroadcastReceiver never blocks or delays SMS delivery to the messaging app. -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
@@ -62,6 +65,17 @@
             android:name=".core.notifications.LocketNotificationActionReceiver"
             android:enabled="true"
             android:exported="false" />
+
+        <!-- Passive bank-SMS listener (never blocks or delays delivery to messaging app) -->
+        <receiver
+            android:name=".modules.accounting.BankSmsBroadcastReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
 
     </application>
 

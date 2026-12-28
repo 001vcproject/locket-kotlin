@@ -188,6 +188,18 @@ fun SetupWizardScreen(vm: LocketViewModel) {
 @Composable
 private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomiOk: Boolean) {
     val context = LocalContext.current
+    var smsGranted by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        )
+    }
+    val smsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        smsGranted = results[Manifest.permission.RECEIVE_SMS] == true &&
+            results[Manifest.permission.READ_SMS] == true
+    }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val isXiaomi = remember {
         Build.MANUFACTURER.contains("xiaomi", true) ||
@@ -198,6 +210,22 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
         AnimatedEntrance(delayMs = 0) {
             GlassCard(elevated = true, padding = 10.dp) {
+                PermissionTile(
+                    icon = Icons.Rounded.Sms,
+                    tint = LocketColors.LiquidCyan,
+                    title = "پیامک‌های بانکی",
+                    subtitle = if (smsGranted) "دسترسی غیرتهاجمی پیامک فعال شد" else "دریافت خودکار تراکنش‌ها بدون تأخیر پیامک",
+                    actionLabel = if (smsGranted) "تأیید شد ✓" else "اجازه پیامک",
+                    onAction = {
+                        smsLauncher.launch(
+                            arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
+                        )
+                    }
+                )
+                HorizontalDivider(
+                    color = LocalLocketGlass.current.glassBorderSubtle,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                )
                 PermissionTile(
                     icon = Icons.Rounded.NotificationsActive,
                     tint = LocketColors.SapphirePulse,
@@ -297,7 +325,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                         )
                     }
                     Text(
-                        text = "در نسخه سازگار با برنامه سازندگان گوگل پلی، مجوزهای READ_SMS و RECEIVE_SMS فعال نیستند. پیامک‌های بانکی را با اشتراک‌گذاری، چسباندن متن یا صف رمزنگاری‌شده در حالت قفل وارد کنید.",
+                        text = "نسخه نصب مستقیم: گیرنده پیامک کاملاً غیرفعال (بدون توقف یا تأخیر برای برنامه پیامک گوشی) عمل می‌کند. در حالت قفل، پیامک‌ها به‌صورت رمزنگاری‌شده صف می‌شوند و کدهای OTP هرگز ذخیره نمی‌گردند. اشتراک‌گذاری و چسباندن متن نیز همچنان در دسترس است.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.weight(1f)
@@ -705,14 +733,33 @@ private fun SetupImportStep(
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
         GlassCard(elevated = true, padding = 20.dp) {
-            Text("کشف پیامک‌های بانکی (اختیاری)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("کشف و ورود پیامک‌های بانکی", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(6.dp))
             Text(
-                "چند پیامک بانکی جای‌گذاری کنید تا بانک‌ها شناسایی شوند، یا مستقیم وارد لاکت شوید.",
+                "پیامک‌های بانکی ۳ ماه اخیر را مستقیم از صندوق ورودی بخوانید یا متن پیامک جای‌گذاری کنید.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(Modifier.height(12.dp))
+            FilledTonalButton(
+                enabled = !progress.active,
+                shape = RoundedCornerShape(14.dp),
+                onClick = { vm.importLastThreeMonthsSms() },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("setup_import_3m")
+            ) {
+                Icon(Icons.Rounded.Inbox, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("دریافت پیامک‌های ۳ ماه اخیر")
+            }
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = LocalLocketGlass.current.glassBorderSubtle)
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "یا جای‌گذاری دستی (گزینه اضافی):",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(6.dp))
             OutlinedTextField(
                 value = senderName,
                 onValueChange = { senderName = it },
@@ -753,12 +800,12 @@ private fun SetupImportStep(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 ) { Text("لغو") }
             } else {
-                FilledTonalButton(
+                OutlinedButton(
                     enabled = rawText.isNotBlank(),
                     shape = RoundedCornerShape(14.dp),
                     onClick = { vm.importSmsTextBlock(senderName, rawText) },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                ) { Text("بررسی پیامک‌ها") }
+                ) { Text("بررسی متن جای‌گذاری‌شده") }
             }
         }
 

@@ -61,6 +61,11 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
     val accounts by vm.bankAccounts.collectAsStateWithLifecycle()
     val transactions by vm.transactions.collectAsStateWithLifecycle()
     val alerts by vm.alerts.collectAsStateWithLifecycle()
+    val senders by vm.senders.collectAsStateWithLifecycle()
+    val discrepancies by vm.discrepancies.collectAsStateWithLifecycle()
+    val reminders by vm.reminders.collectAsStateWithLifecycle()
+    val debts by vm.debts.collectAsStateWithLifecycle()
+    val linkSuggestions by vm.linkSuggestions.collectAsStateWithLifecycle()
     val syncStatus by vm.syncStatus.collectAsStateWithLifecycle()
     val glass = LocalLocketGlass.current
 
@@ -74,7 +79,9 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
     val monthOutRial = remember(monthTxs) { monthTxs.filter { it.direction == "OUT" }.sumOf { it.amountRial } }
     val monthNetRial = monthInRial - monthOutRial
     val unreadAlerts = alerts.count { !it.read }
-    val attentionItems = remember(transactions, alerts) { vm.buildAttentionItems() }
+    val attentionItems = remember(transactions, alerts, senders, discrepancies, reminders, debts, linkSuggestions) {
+        vm.buildAttentionItems()
+    }
     var showRoundingInfo by remember { mutableStateOf(false) }
 
     LazyColumn(

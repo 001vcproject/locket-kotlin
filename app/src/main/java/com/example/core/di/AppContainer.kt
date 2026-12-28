@@ -15,8 +15,10 @@ import com.example.core.modules.ModuleRegistry
 import com.example.core.sync.PlainSyncRecord
 import com.example.core.sync.RoomSyncOutboxStore
 import com.example.core.sync.SyncEngine
+import com.example.core.sync.SyncRecordApplier
+import com.example.core.sync.SyncRecordSerializer
 import com.example.modules.accounting.AccountingRepository
-import com.example.modules.accounting.CompliantUserProvidedSmsSource
+import com.example.modules.accounting.DirectAndroidSmsSource
 import com.example.modules.accounting.LockedSmsSpool
 import com.example.modules.notebook.NotebookRepository
 import com.example.modules.vault.VaultRepository
@@ -78,6 +80,8 @@ class AppContainer(val appContext: Context) {
         private set
     var vaultRepository: VaultRepository? = null
         private set
+    var syncRecordApplier: SyncRecordApplier? = null
+        private set
 
     fun bindKeyProviders(dekProvider: () -> ByteArray?, deviceIdProvider: () -> String) {
         activeDekProvider = dekProvider
@@ -98,7 +102,7 @@ class AppContainer(val appContext: Context) {
             accountingRepository = AccountingRepository(
                 accountingDao = db.accountingDao(),
                 alertsDao = db.alertsDao(),
-                smsSource = CompliantUserProvidedSmsSource(),
+                smsSource = DirectAndroidSmsSource(appContext),
                 onRecordChanged = syncHook
             )
             notebookRepository = NotebookRepository(
@@ -112,6 +116,7 @@ class AppContainer(val appContext: Context) {
                 appScope = appScope,
                 onRecordChanged = syncHook
             )
+            syncRecordApplier = SyncRecordApplier(db)
         }
         return db
     }
@@ -121,6 +126,7 @@ class AppContainer(val appContext: Context) {
         accountingRepository = null
         notebookRepository = null
         vaultRepository = null
+        syncRecordApplier = null
         _database.value = null
         LocketDatabase.closeAndRelease()
     }
@@ -141,6 +147,14 @@ class AppContainer(val appContext: Context) {
                 override val route = "accounting"
                 override val icon = Icons.Rounded.AccountBalanceWallet
                 override val order = 1
+                override val syncRecordTypes = listOf(
+                    SyncRecordSerializer.TYPE_BANK_SENDER,
+                    SyncRecordSerializer.TYPE_BANK_ACCOUNT,
+                    SyncRecordSerializer.TYPE_BANK_TRANSACTION,
+                    SyncRecordSerializer.TYPE_CATEGORY
+                )
+                override val backupSectionKeys = listOf("transactions")
+                override val settingsSummaryFa = "دریافت مستقیم پیامک، تأیید فرستنده، آستانه کارمزد ۵٬۰۰۰ تومان"
             },
             object : LocketModuleDescriptor {
                 override val moduleId = "notebook"
@@ -148,6 +162,14 @@ class AppContainer(val appContext: Context) {
                 override val route = "notebook"
                 override val icon = Icons.AutoMirrored.Rounded.MenuBook
                 override val order = 2
+                override val syncRecordTypes = listOf(
+                    SyncRecordSerializer.TYPE_NOTE,
+                    SyncRecordSerializer.TYPE_REMINDER,
+                    SyncRecordSerializer.TYPE_DEBT,
+                    SyncRecordSerializer.TYPE_DEBT_PAYMENT
+                )
+                override val backupSectionKeys = listOf("notes", "reminders", "debts")
+                override val settingsSummaryFa = "یادداشت رمزنگاری‌شده، یادآورها و ساعت سکوت (دارو معاف)"
             },
             object : LocketModuleDescriptor {
                 override val moduleId = "vault"
@@ -155,6 +177,9 @@ class AppContainer(val appContext: Context) {
                 override val route = "vault"
                 override val icon = Icons.Rounded.Shield
                 override val order = 3
+                override val syncRecordTypes = listOf(SyncRecordSerializer.TYPE_VAULT_ITEM)
+                override val backupSectionKeys = listOf("vault")
+                override val settingsSummaryFa = "مسدودسازی اسکرین‌شات و پاک‌سازی خودکار کلیپ‌بورد"
             },
             object : LocketModuleDescriptor {
                 override val moduleId = "settings"

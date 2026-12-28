@@ -15,10 +15,15 @@ Offline-first, Persian (`fa-IR`, strict RTL) personal Accounting, Notebook, and 
   - Conflict resolution is deterministic: higher `version` → tombstone (`deleted = true`) → newer `updatedAt` → lexicographical `originDeviceId`.
   - `LocalMockBackend` runs fully offline and **only ever holds ciphertext**.
 - **Neutral silent notifications**:
-  - Bank transaction notifications use strictly neutral copy (`«تراکنش بانکی جدید»`), `setSilent(true)`, `VISIBILITY_SECRET`, and are grouped under the persistent shade summary notification (`«لاکت فعال است»`). No bank name, direction, or amount is ever placed in a transaction notification.
+  - Bank transaction notifications use strictly neutral copy (`«تراکنش بانکی جدید»`), `setSilent(true)`, `VISIBILITY_SECRET`, and are grouped under the persistent shade summary notification whose sole text is `«لاکت فعال است»`. No bank name, direction, or amount is ever placed in a transaction notification.
   - When the encrypted database is locked, `LocketReminderReceiver` posts a neutral alert without opening the database.
-- **Encrypted locked-state SMS spool**:
-  - `LockedSmsSpool` seals incoming shared SMS payloads with AES-256-GCM (random IV per entry) via Android Keystore while the database is locked, drains them through `AccountingRepository.importMessages()` on unlock, and shreds the spool file immediately after parsing.
+- **Direct bank-SMS intake & encrypted locked-state spool**:
+  - `DirectAndroidSmsSource` reads bank SMS messages from the 90-day inbox window when `READ_SMS` is granted (with progress & cancel controls); Share / Paste import stays available as an extra.
+  - `BankSmsBroadcastReceiver` is a passive `SMS_RECEIVED` receiver (`BROADCAST_SMS`, `goAsync()` on `Dispatchers.IO`, never calls `abortBroadcast()`).
+  - `LockedSmsSpool` seals incoming SMS candidates with AES-256-GCM (random IV per entry) via Android Keystore while the database is locked, drains them through `AccountingRepository.importMessages()` on unlock, and shreds the spool file immediately after parsing.
+- **Pluggable module registry & backup restore**:
+  - `ModuleRegistry` dynamically wires navigation tabs, screens, badges, global search, attention items, backup section keys, and sync record types with no hard-coded section count.
+  - `SettingsScreen` provides both encrypted backup export and encrypted backup restore (with preview before applying).
 - **Exact Rial math & Jalali calendar**:
   - All accounting values are stored and summed as exact `Long` Rial and displayed as integer Toman.
   - Jalali calendar uses `Asia/Tehran` timezone with Saturday→Friday week alignment and leap-year clamping.
@@ -54,14 +59,15 @@ export KEY_PASSWORD=...
 - **Release**: reads `KEYSTORE_PATH`, `STORE_PASSWORD`, and `KEY_PASSWORD` from environment variables (alias `upload`). Never commit production keystores or passwords.
 
 ### CI Workflow
-GitHub Actions workflow at `.github/workflows/android-ci.yml` runs `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug`, uploading test reports and the debug APK as artifacts.
+GitHub Actions workflow at `.github/workflows/android-ci.yml` restores `debug.keystore` (from `debug.keystore.base64` or a temporary `keytool` keystore if absent), runs `./gradlew :app:testDebugUnitTest` and `./gradlew :app:assembleDebug`, and uploads test reports and the debug APK as artifacts.
 
 ## Honest Limitations & Current Status
 
-1. **Direct SMS Permissions (`RECEIVE_SMS` / `READ_SMS`)**: Not declared in `AndroidManifest.xml` in this build because those permissions are prohibited on the Google Play Creator Program. Compliant Share / Paste import is active today, backed by `LockedSmsSpool` (AES-256-GCM locked-state queue) and the `SmsSource` abstraction.
-2. **Cloud Sync / Backend**: Live Supabase backend is **not connected yet**. `SupabaseConfig` contains placeholders and the app honestly runs in local offline mode against `LocalMockBackend`.
+1. **Direct SMS Permissions (`RECEIVE_SMS` / `READ_SMS`)**: Declared in `AndroidManifest.xml` for direct installation (APK sideloading), backed by the passive `BankSmsBroadcastReceiver`, `DirectAndroidSmsSource` (90-day import with progress/cancel), and `LockedSmsSpool`. Because of `RECEIVE_SMS` / `READ_SMS`, **this build is not eligible for the Google Play Creator Program** without removing direct SMS permissions and reverting to Share/Paste intake.
+2. **Cloud Sync / Backend**: Live Supabase backend is **not connected yet**. `SupabaseConfig` contains placeholders and the app honestly runs in local offline mode against `LocalMockBackend` (with `SyncRecordApplier` applying decrypted pulled records deterministically back to Room).
 3. **Standalone Export Notes**:
    - `applicationId` is set to `ir.locket.locket`. `namespace` remains `com.example` to keep existing Kotlin packages and `R` imports intact without churn.
-   - `metadata.json` is retained solely for AI Studio platform compatibility and can be removed when maintaining a standalone GitHub fork.
+   - `metadata.json` and `.env.example` are retained solely for AI Studio platform compatibility and can be removed when maintaining a standalone GitHub fork.
    - `compileSdk`/`targetSdk` (37) and AI Studio `signingConfigs` in `app/build.gradle.kts` were preserved for compatibility with the current build container.
-   - SQLCipher native `.so` libraries target Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64` Android); local Linux JVM Robolectric tests exercise Room migrations, schema export, key-wrapping, lockout, and outbox persistence via a test `SupportSQLiteOpenHelper.Factory` seam and should be verified on a real Android device/emulator for full SQLCipher native binary execution.
+   - SQLCipher native `.so` libraries target Android ABIs (`arm64-v8a`, `armeabi-v7a`, `x86_64` Android); local Linux JVM Robolectric tests exercise Room migrations, schema export, key-wrapping, lockout, outbox persistence, and `SyncRecordApplier` via a test `SupportSQLiteOpenHelper.Factory` seam and should be verified on a real Android device/emulator for full SQLCipher native binary execution.
+   - The GitHub Actions workflow file has been updated locally, not executed remotely on GitHub.

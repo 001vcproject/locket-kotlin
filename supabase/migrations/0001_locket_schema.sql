@@ -66,7 +66,7 @@ create index if not exists idx_devices_account on public.devices (account_id);
 create table if not exists public.sync_records (
     account_id uuid not null references public.profiles(id) on delete cascade,
     record_type text not null,
-    record_id uuid not null,
+    record_id text not null,
     ciphertext text not null,
     iv text not null,
     version bigint not null default 1,
