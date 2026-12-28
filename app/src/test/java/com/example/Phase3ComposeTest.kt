@@ -16,6 +16,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.LiquidSegmentedControl
@@ -68,15 +69,15 @@ class Phase3ComposeTest {
         }
         // The full explanation is present and laid out over multiple
         // lines (not ellipsized to one line) at fontScale 1.5.
-        val node = composeRule.onNodeWithText(explanation).assertExists()
-            .fetchSemanticsNode()
-        val titleNode = composeRule.onNodeWithText("خواندن پیامک")
-            .fetchSemanticsNode()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        composeRule.onNodeWithText(explanation).assertExists()
+            .performSemanticsAction(
+                androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult
+            ) { it(layouts) }
         org.junit.Assert.assertTrue(
-            "explanation should wrap to multiple lines: subtitleHeight=" +
-                node.boundsInRoot.height +
-                " titleHeight=" + titleNode.boundsInRoot.height,
-            node.boundsInRoot.height > titleNode.boundsInRoot.height * 1.5f
+            "explanation should wrap to multiple lines, lineCount=" +
+                layouts.firstOrNull()?.lineCount,
+            (layouts.firstOrNull()?.lineCount ?: 0) > 1
         )
     }
 
