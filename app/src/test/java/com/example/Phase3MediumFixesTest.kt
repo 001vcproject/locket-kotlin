@@ -35,6 +35,9 @@ import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketDarkScheme
 import com.example.ui.theme.LocketLightScheme
 import androidx.compose.ui.graphics.Color
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
@@ -257,7 +260,10 @@ class Phase3MediumFixesTest {
                 val notebook = NotebookRepository(
                     db.notebookDao(), db.accountingDao(), db.alertsDao()
                 )
-                val vault = VaultRepository(db.vaultDao())
+                val vault = VaultRepository(
+                    db.vaultDao(),
+                    CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+                )
                 val now = System.currentTimeMillis()
                 val note = NoteEntity(
                     id = "n_m04", accountId = "acc", title = "یادداشت",
