@@ -14,6 +14,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -51,6 +52,7 @@ import com.example.core.util.PersianFormat
 import com.example.modules.accounting.DefaultCategories
 import com.example.modules.accounting.IranianBanks
 import com.example.ui.LocketViewModel
+import com.example.ui.components.LocketFullScreenEditor
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
@@ -82,13 +84,47 @@ fun AccountingScreen(vm: LocketViewModel) {
     val discrepancies by vm.discrepancies.collectAsStateWithLifecycle()
     val incomingShared by vm.incomingSharedSms.collectAsStateWithLifecycle()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0=txs, 1=accounts, 2=senders, 3=report
-    var showImportSheet by remember { mutableStateOf(false) }
-    var selectedTx by remember { mutableStateOf<BankTransactionEntity?>(null) }
+    // M-06: sub-tab lives in the ViewModel — rotation/tab switch keep it.
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val subTab = uiState.accountingSubTab
+    var showImportSheet by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var selectedTxId by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    val selectedTx = transactions.firstOrNull { it.id == selectedTxId }
     var editingAccount by remember { mutableStateOf<BankAccountEntity?>(null) }
 
     LaunchedEffect(incomingShared) {
         if (!incomingShared.isNullOrBlank()) showImportSheet = true
+    }
+
+    // M-07: consume typed deep links (sub-tab + specific transaction).
+    val pendingLink by vm.pendingDeepLink.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingLink, transactions) {
+        when (val link = pendingLink) {
+            is com.example.ui.LocketDeepLink.AccountingTransactions ->
+                vm.updateUiState { it.copy(accountingSubTab = 0) }
+            is com.example.ui.LocketDeepLink.AccountingImport -> {
+                vm.updateUiState { it.copy(accountingSubTab = 0) }
+                showImportSheet = true
+            }
+            is com.example.ui.LocketDeepLink.AccountingTransaction -> {
+                vm.updateUiState { it.copy(accountingSubTab = 0) }
+                selectedTxId = link.transactionId
+            }
+            is com.example.ui.LocketDeepLink.AccountingAccounts ->
+                vm.updateUiState { it.copy(accountingSubTab = 1) }
+            is com.example.ui.LocketDeepLink.AccountingReview ->
+                vm.updateUiState { it.copy(accountingSubTab = 2) }
+            is com.example.ui.LocketDeepLink.AccountingReport ->
+                vm.updateUiState { it.copy(accountingSubTab = 3) }
+            else -> Unit
+        }
+        if (pendingLink?.tab == "accounting") {
+            pendingLink?.let { vm.consumeDeepLink(it) }
+        }
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -119,7 +155,7 @@ fun AccountingScreen(vm: LocketViewModel) {
                 "گزارش"
             ),
             selectedIndex = subTab,
-            onSelect = { subTab = it },
+            onSelect = { idx -> vm.updateUiState { it.copy(accountingSubTab = idx) } },
             modifier = Modifier.padding(horizontal = 16.dp)
         )
         Spacer(Modifier.height(10.dp))
@@ -140,7 +176,7 @@ fun AccountingScreen(vm: LocketViewModel) {
             modifier = Modifier.weight(1f)
         ) { tab ->
             when (tab) {
-                0 -> TransactionsTab(vm, transactions, accounts, categories, settings.hideAmounts) { selectedTx = it }
+                0 -> TransactionsTab(vm, transactions, accounts, categories, settings.hideAmounts) { selectedTxId = it.id }
                 1 -> AccountsTab(accounts, settings.hideAmounts) { editingAccount = it }
                 2 -> SendersAndReviewTab(vm, senders, reviewQueue, discrepancies, settings.hideAmounts)
                 3 -> MonthlyReportTab(vm, transactions, accounts, categories, settings.hideAmounts)
@@ -164,18 +200,18 @@ fun AccountingScreen(vm: LocketViewModel) {
             tx = tx,
             categories = categories,
             hideAmounts = settings.hideAmounts,
-            onDismiss = { selectedTx = null },
+            onDismiss = { selectedTxId = null },
             onSave = { catId, reason ->
                 vm.updateTransaction(tx, catId, reason)
-                selectedTx = null
+                selectedTxId = null
             },
             onAcceptSuggestion = {
                 vm.acceptSuggestion(tx)
-                selectedTx = null
+                selectedTxId = null
             },
             onUnmarkInternal = {
                 vm.unmarkInternalTransfer(tx.id)
-                selectedTx = null
+                selectedTxId = null
             }
         )
     }
@@ -202,8 +238,10 @@ private fun TransactionsTab(
     onSelect: (BankTransactionEntity) -> Unit
 ) {
     val glass = LocalLocketGlass.current
-    var query by remember { mutableStateOf("") }
-    var dirFilter by remember { mutableStateOf("ALL") } // ALL, IN, OUT
+    // M-06: search text and direction filter survive rotation/tab switch.
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val query = uiState.accountingQuery
+    val dirFilter = uiState.accountingDirFilter
     val catMap = remember(categories) { categories.associateBy { it.id } }
 
     val filtered = remember(transactions, query, dirFilter) {
@@ -225,7 +263,7 @@ private fun TransactionsTab(
         item {
             GlassSearchBar(
                 query = query,
-                onQueryChange = { query = it },
+                onQueryChange = { q -> vm.updateUiState { it.copy(accountingQuery = q) } },
                 placeholder = "جستجو در پذیرنده، علت یا بانک..."
             )
             Spacer(Modifier.height(10.dp))
@@ -233,7 +271,7 @@ private fun TransactionsTab(
             LiquidSegmentedControl(
                 options = listOf("همه", "واریز", "برداشت"),
                 selectedIndex = dirOptions.indexOf(dirFilter).coerceAtLeast(0),
-                onSelect = { dirFilter = dirOptions[it] }
+                onSelect = { idx -> vm.updateUiState { it.copy(accountingDirFilter = dirOptions[idx]) } }
             )
         }
         if (filtered.isEmpty()) {
@@ -801,8 +839,12 @@ private fun ReportRow(label: String, rial: Long, hideAmounts: Boolean, valueColo
 private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val progress by vm.importProgress.collectAsStateWithLifecycle()
-    var sender by remember { mutableStateOf("") }
-    var text by remember { mutableStateOf(prefillText) }
+    // M-06: import draft survives rotation (saveable, non-secret text the
+    // user pasted themselves; OTP codes are never stored by the parser).
+    var sender by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var text by androidx.compose.runtime.saveable.rememberSaveable(prefillText) {
+        mutableStateOf(prefillText)
+    }
     // H-13: request SMS permission in context, with system-settings fallback.
     var smsGranted by remember {
         mutableStateOf(
@@ -835,9 +877,8 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
         }
     }
 
-    AlertDialog(
+    LocketFullScreenEditor(
         onDismissRequest = onDismiss,
-        shape = LocketDialogShape,
         title = { Text("ورود پیامک بانکی", fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -966,17 +1007,20 @@ private fun TransactionDetailDialog(
     onAcceptSuggestion: () -> Unit,
     onUnmarkInternal: () -> Unit
 ) {
-    var reason by remember { mutableStateOf(tx.reason) }
-    var selectedCat by remember { mutableStateOf(tx.categoryId) }
+    var reason by androidx.compose.runtime.saveable.rememberSaveable(tx.id) {
+        mutableStateOf(tx.reason)
+    }
+    var selectedCat by androidx.compose.runtime.saveable.rememberSaveable(tx.id) {
+        mutableStateOf(tx.categoryId)
+    }
     val bank = IranianBanks.byId(tx.bankId)
     // C-03: tx.direction is IN/OUT/NEUTRAL while category.kind is
     // INCOME/EXPENSE/NEUTRAL — map through CategoryKind, never compare raw.
     val matchingCats = DefaultCategories.categoriesForDirection(categories, tx.direction)
     val suggestedName = categories.firstOrNull { it.id == tx.suggestedCategoryId }?.nameFa
 
-    AlertDialog(
+    LocketFullScreenEditor(
         onDismissRequest = onDismiss,
-        shape = LocketDialogShape,
         title = { Text(tx.merchantOrCounterparty.ifBlank { bank.nameFa }, fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -1008,13 +1052,13 @@ private fun TransactionDetailDialog(
                     label = { Text("علت یا یادداشت تراکنش") },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     DefaultCategories.PREDEFINED_REASONS.take(6).forEach { chip ->
                         AssistChip(onClick = { reason = chip }, label = { Text(chip) }, modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }
                 Text("دسته‌بندی:", style = MaterialTheme.typography.labelMedium)
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     matchingCats.forEach { cat ->
                         FilterChip(
                             selected = selectedCat == cat.id,

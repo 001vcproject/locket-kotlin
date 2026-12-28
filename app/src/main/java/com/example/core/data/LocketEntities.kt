@@ -31,7 +31,12 @@ data class BankSenderEntity(
 /** Tracked bank account routed by bankId + maskedTail (never full account numbers). */
 @Entity(
     tableName = "bank_accounts",
-    indices = [Index(value = ["accountId"])]
+    indices = [
+        Index(value = ["accountId"]),
+        // M-03: one tracked account per (account, bank, masked tail) —
+        // concurrent imports can no longer create duplicates.
+        Index(value = ["accountId", "bankId", "maskedTail"], unique = true)
+    ]
 )
 data class BankAccountEntity(
     @PrimaryKey val id: String,
@@ -365,6 +370,12 @@ data class SyncQuarantineEntity(
 data class SyncMetaEntity(
     @PrimaryKey val accountId: String,
     val lastPulledAt: Long,
-    val lastPulledSeq: Long = 0L
+    val lastPulledSeq: Long = 0L,
+    /**
+     * M-04: comma-separated server_seq values already delivered inside the
+     * overlap pull window, so re-reading the window only surfaces records
+     * that were missing (commit-order gaps), not duplicates.
+     */
+    val recentPulledSeqs: String = ""
 )
 

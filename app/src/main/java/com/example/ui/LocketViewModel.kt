@@ -47,7 +47,29 @@ data class SearchHit(
     val title: String,
     val subtitle: String,
     val moduleLabel: String,
-    val targetRoute: String
+    val targetRoute: String,
+    /** M-07: the specific item the hit opens, not just its tab. */
+    val targetId: String? = null
+) {
+    val deepLink: LocketDeepLink get() = LocketDeepLink.parse(targetRoute, targetId)
+}
+
+/**
+ * M-06: per-tab UI state that must survive rotation and tab switches.
+ * Held in the ViewModel (never in saved state), so drafts and filters are
+ * still there when the user comes back — and secrets are never part of it:
+ * vault secret drafts stay in the editor's plain `remember` only.
+ */
+data class LocketUiState(
+    val accountingSubTab: Int = 0,
+    val accountingQuery: String = "",
+    val accountingDirFilter: String = "ALL",
+    val notebookSubTab: Int = 0,
+    val notesFilter: String = "ACTIVE",
+    val notesQuery: String = "",
+    val vaultFilterTab: String = "ALL",
+    val vaultQuery: String = "",
+    val globalSearchQuery: String = ""
 )
 
 data class AttentionItem(
@@ -102,6 +124,18 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _currentTab = MutableStateFlow("home")
     val currentTab: StateFlow<String> = _currentTab.asStateFlow()
+
+    // M-07: pending typed deep link, consumed by the destination screen.
+    private val _pendingDeepLink = MutableStateFlow<LocketDeepLink?>(null)
+    val pendingDeepLink: StateFlow<LocketDeepLink?> = _pendingDeepLink.asStateFlow()
+
+    // M-06: drafts/filters/sub-tabs that survive rotation and tab switches.
+    private val _uiState = MutableStateFlow(LocketUiState())
+    val uiState: StateFlow<LocketUiState> = _uiState.asStateFlow()
+
+    fun updateUiState(transform: (LocketUiState) -> LocketUiState) {
+        _uiState.value = transform(_uiState.value)
+    }
 
     private val _toastMessage = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toastMessage: SharedFlow<String> = _toastMessage.asSharedFlow()
@@ -274,6 +308,21 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         _currentTab.value = tab
     }
 
+    /** M-07: navigate to a typed target (sub-tab + item), not just a tab. */
+    fun navigate(link: LocketDeepLink) {
+        _pendingDeepLink.value = link
+        _currentTab.value = link.tab
+    }
+
+    fun navigate(route: String?, targetId: String? = null) {
+        navigate(LocketDeepLink.parse(route, targetId))
+    }
+
+    /** Called by the destination screen once it has applied the link. */
+    fun consumeDeepLink(link: LocketDeepLink) {
+        if (_pendingDeepLink.value == link) _pendingDeepLink.value = null
+    }
+
     fun emitToast(msg: String) {
         _toastMessage.tryEmit(msg)
     }
@@ -376,6 +425,8 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         pendingRecoveryForWrap = null
         _pendingRecoveryKey.value = null
         container.closeAndLockDatabase()
+        _pendingDeepLink.value = null
+        _uiState.value = _uiState.value.copy(globalSearchQuery = "", vaultQuery = "")
         _currentTab.value = "home" // Clearing navigation stack prevents back-bypass
         // During setup there is nothing to lock yet; stay in the wizard
         // (C-01 routes a DEK-less setup back to the account step).
@@ -692,6 +743,12 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             }
             val db = container.openEncryptedDatabase(dbKey, accountId)
             container.syncEngine.refreshStatus(accountId)
+            // M-09: the auto-sync toggle is wired — when on, the encrypted
+            // queue is processed automatically after unlock (local-only
+            // until Supabase is connected; the status copy stays honest).
+            if (settings.value.autoSyncEnabled) {
+                viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = false) }
+            }
             runCatching { LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db) }
             drainLockedSmsSpool(accountId)
             refreshProfileAndAdminState()
@@ -1055,6 +1112,22 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun renameCategory(cat: CategoryEntity, newName: String) {
+        val repo = container.accountingRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.renameCategory(cat, newName)
+            emitToast("نام دسته‌بندی تغییر کرد.")
+        }
+    }
+
+    fun toggleCategoryHidden(cat: CategoryEntity) {
+        val repo = container.accountingRepository ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.toggleCategoryHidden(cat)
+            emitToast(if (cat.hidden) "دسته‌بندی نمایش داده می‌شود." else "دسته‌بندی مخفی شد.")
+        }
+    }
+
     // ---- Notebook Actions ----
 
     fun computePerPersonPositions(debtList: List<DebtEntity>): List<PersonNetPosition> =
@@ -1259,7 +1332,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun updateCheckStatus(debt: DebtEntity, status: String) {
         val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            repo.updateCheckStatus(debt, status)
+            val applied = repo.updateCheckStatus(debt, status)
+            emitToast(
+                if (applied) "وضعیت چک به‌روز شد."
+                else "این تغییر وضعیت برای چک ممکن نیست."
+            )
         }
     }
 
@@ -1525,11 +1602,25 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun runMockSyncCycle() {
+        viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = true) }
+    }
+
+    /**
+     * M-09: one sync cycle. [force] is the manual button; automatic cycles
+     * (auto-sync toggle) respect the Wi-Fi-only setting with a real
+     * connectivity check instead of a hardcoded "on Wi-Fi".
+     */
+    private suspend fun runSyncCycle(force: Boolean) {
         val accId = settings.value.activeAccountId ?: return
         val devId = settings.value.activeDeviceId ?: "local"
         val dek = _activeDek.value ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val res = container.syncEngine.syncOnce(accId, devId, dek, isOnWifi = true, wifiOnly = settings.value.wifiOnlySync, force = true)
+        run {
+            val res = container.syncEngine.syncOnce(
+                accId, devId, dek,
+                isOnWifi = isOnWifi(),
+                wifiOnly = settings.value.wifiOnlySync,
+                force = force
+            )
             val applied = if (res.pulledRecords.isNotEmpty()) {
                 container.syncRecordApplier?.applyPulledRecords(res.pulledRecords) ?: 0
             } else 0
@@ -1538,8 +1629,17 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 "صف محلی رمزنگاری‌شده پردازش شد (${PersianFormat.formatInt(res.pushedCount)} بسته • ${PersianFormat.formatInt(applied)} اعمال). هیچ سروری متصل نیست."
             }
-            emitToast(msg)
+            // Automatic cycles stay silent; the manual button reports.
+            if (force) emitToast(msg)
         }
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = getApplication<Application>()
+            .getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
     }
 
     fun exportEncryptedBackup(passphrase: String, onDone: (String?, AppError?) -> Unit) {
@@ -1632,6 +1732,20 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         LocketNotifications.syncPersistentStatusNotification(getApplication(), enabled && settings.value.setupCompleted)
     }
 
+    /** M-14: re-arm all reminder alarms (e.g. exact-alarm permission granted). */
+    fun rescheduleAllAlarms() {
+        val db = container.database
+        viewModelScope.launch(Dispatchers.IO) {
+            if (db != null) {
+                runCatching {
+                    LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db)
+                }
+            } else {
+                LocketNotifications.rescheduleAllFromIndex(getApplication())
+            }
+        }
+    }
+
     fun markAllAlertsRead() {
         val accId = settings.value.activeAccountId ?: return
         val db = container.database ?: return
@@ -1652,11 +1766,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             val list = mutableListOf<ModuleAttentionItem>()
             val pendingSenders = senders.value.count { it.status == "PENDING" }
             if (pendingSenders > 0) {
-                list.add(ModuleAttentionItem("att_senders", "فرستنده‌های بانکی منتظر تأیید", "${PersianFormat.formatInt(pendingSenders)} فرستنده نیاز به بررسی دارد", "accounting", true))
+                list.add(ModuleAttentionItem("att_senders", "فرستنده‌های بانکی منتظر تأیید", "${PersianFormat.formatInt(pendingSenders)} فرستنده نیاز به بررسی دارد", "accounting_senders", true))
             }
             val discCount = discrepancies.value.size
             if (discCount > 0) {
-                list.add(ModuleAttentionItem("att_disc", "اختلاف موجودی بانکی", "${PersianFormat.formatInt(discCount)} مورد اختلاف بیش از ۵٬۰۰۰ تومان", "accounting", true))
+                list.add(ModuleAttentionItem("att_disc", "اختلاف موجودی بانکی", "${PersianFormat.formatInt(discCount)} مورد اختلاف بیش از ۵٬۰۰۰ تومان", "accounting_discrepancies", true))
             }
             list
         }
@@ -1665,15 +1779,16 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             val now = System.currentTimeMillis()
             val dueReminders = reminders.value.count { !it.completed && it.nextTriggerAt <= now + 86_400_000L }
             if (dueReminders > 0) {
-                list.add(ModuleAttentionItem("att_rem", "یادآورهای نزدیک یا سررسیدشده", "${PersianFormat.formatInt(dueReminders)} یادآور در ۲۴ ساعت آینده", "notebook", false))
+                list.add(ModuleAttentionItem("att_rem", "یادآورهای نزدیک یا سررسیدشده", "${PersianFormat.formatInt(dueReminders)} یادآور در ۲۴ ساعت آینده", "notebook_reminders", false))
             }
-            val dueDebts = debts.value.count { !it.deleted && it.status in listOf("OPEN", "PENDING", "OVERDUE") && (it.totalAmountRial - it.paidAmountRial) > 0 }
+            // M-05: overdue is derived from the due date.
+            val dueDebts = debts.value.count { isDebtOpen(it) }
             if (dueDebts > 0) {
-                list.add(ModuleAttentionItem("att_debts", "بدهی، قسط یا چک باز", "${PersianFormat.formatInt(dueDebts)} مورد فعال", "notebook", false))
+                list.add(ModuleAttentionItem("att_debts", "بدهی، قسط یا چک باز", "${PersianFormat.formatInt(dueDebts)} مورد فعال", "notebook_debts", false))
             }
             val linkSug = _linkSuggestions.value.size
             if (linkSug > 0) {
-                list.add(ModuleAttentionItem("att_links", "پیشنهاد اتصال تراکنش به بدهی", "${PersianFormat.formatInt(linkSug)} اتصال پیشنهادی منتظر تأیید", "notebook", true))
+                list.add(ModuleAttentionItem("att_links", "پیشنهاد اتصال تراکنش به بدهی", "${PersianFormat.formatInt(linkSug)} اتصال پیشنهادی منتظر تأیید", "notebook_debts", true))
             }
             list
         }

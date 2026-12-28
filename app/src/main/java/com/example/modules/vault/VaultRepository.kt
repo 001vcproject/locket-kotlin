@@ -164,8 +164,18 @@ class VaultRepository(
     }
 
     suspend fun deletePermanently(item: VaultItemEntity) {
-        vaultDao.deletePermanently(item.id)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(item, deletedOverride = true, updatedAtOverride = System.currentTimeMillis()))
+        // M-04: keep a local tombstone (secret ciphertext wiped) instead of
+        // hard-deleting, so an older remote copy cannot resurrect the item.
+        val now = System.currentTimeMillis()
+        val tombstone = item.copy(
+            deleted = true, trashed = true, trashedAt = now,
+            secretEncrypted = "", secretIv = "",
+            totpMetaEncrypted = "", totpMetaIv = "",
+            notesEncrypted = "", notesIv = "",
+            updatedAt = now, version = item.version + 1
+        )
+        vaultDao.upsertItem(tombstone)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(tombstone))
     }
 
     /**

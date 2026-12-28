@@ -10,6 +10,7 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -42,10 +43,12 @@ import com.example.core.util.JalaliDate
 import com.example.core.util.Money
 import com.example.core.util.PersianFormat
 import com.example.modules.accounting.IranianBanks
+import com.example.modules.notebook.effectiveDebtStatus
 import com.example.modules.notebook.ChecklistItem
 import com.example.modules.notebook.NotebookRepository
 import com.example.modules.notebook.ReminderKind
 import com.example.ui.LocketViewModel
+import com.example.ui.components.LocketFullScreenEditor
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
@@ -73,20 +76,62 @@ fun NotebookScreen(vm: LocketViewModel) {
     val payments by vm.debtPayments.collectAsStateWithLifecycle()
     val linkSuggestions by vm.linkSuggestions.collectAsStateWithLifecycle()
 
-    var subTab by rememberSaveable { mutableIntStateOf(0) } // 0=notes, 1=reminders, 2=debts
-    var editingNote by remember { mutableStateOf<NoteEntity?>(null) }
-    var creatingNoteType by remember { mutableStateOf<String?>(null) }
-    var showReminderDialog by remember { mutableStateOf(false) }
-    var editingReminder by remember { mutableStateOf<ReminderEntity?>(null) }
-    var showDebtDialog by remember { mutableStateOf(false) }
-    var editingDebt by remember { mutableStateOf<DebtEntity?>(null) }
-    var settlingDebt by remember { mutableStateOf<DebtEntity?>(null) }
+    // M-06: sub-tab in the ViewModel; open-editor state is saveable by id
+    // so rotation (and tab switches via SaveableStateHolder) restore the
+    // editor the user was in, with its saveable draft fields intact.
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val subTab = uiState.notebookSubTab
+    var editingNoteId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingNote = notes.firstOrNull { it.id == editingNoteId }
+    var creatingNoteType by rememberSaveable { mutableStateOf<String?>(null) }
+    var showReminderDialog by rememberSaveable { mutableStateOf(false) }
+    var editingReminderId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingReminder = reminders.firstOrNull { it.id == editingReminderId }
+    var showDebtDialog by rememberSaveable { mutableStateOf(false) }
+    var editingDebtId by rememberSaveable { mutableStateOf<String?>(null) }
+    val editingDebt = debts.firstOrNull { it.id == editingDebtId }
+    var settlingDebtId by rememberSaveable { mutableStateOf<String?>(null) }
+    val settlingDebt = debts.firstOrNull { it.id == settlingDebtId }
+
+    // M-07: consume typed deep links (sub-tab + item / create-new).
+    val pendingLink by vm.pendingDeepLink.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingLink, notes, reminders, debts) {
+        when (val link = pendingLink) {
+            is com.example.ui.LocketDeepLink.NotebookNotes -> {
+                vm.updateUiState { it.copy(notebookSubTab = 0) }
+                if (link.createNew) creatingNoteType = "NOTE"
+                if (link.noteId != null) editingNoteId = link.noteId
+            }
+            is com.example.ui.LocketDeepLink.NotebookReminders -> {
+                vm.updateUiState { it.copy(notebookSubTab = 1) }
+                if (link.createNew) {
+                    editingReminderId = null
+                    showReminderDialog = true
+                }
+                if (link.reminderId != null) {
+                    editingReminderId = link.reminderId
+                    showReminderDialog = true
+                }
+            }
+            is com.example.ui.LocketDeepLink.NotebookDebts -> {
+                vm.updateUiState { it.copy(notebookSubTab = 2) }
+                if (link.debtId != null) {
+                    editingDebtId = link.debtId
+                    showDebtDialog = true
+                }
+            }
+            else -> Unit
+        }
+        if (pendingLink?.tab == "notebook") {
+            pendingLink?.let { vm.consumeDeepLink(it) }
+        }
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
     val activeNotesCount = remember(notes) { notes.count { !it.trashed && !it.archived } }
     val pendingRemindersCount = remember(reminders) { reminders.count { !it.completed } }
-    val activeDebtsCount = remember(debts) { debts.count { it.status != "SETTLED" && it.status != "CLEARED" } }
+    val activeDebtsCount = remember(debts) { debts.count { com.example.modules.notebook.isDebtOpen(it) } }
     val headerSubtitle = when (subTab) {
         0 -> "${PersianFormat.formatInt(activeNotesCount)} یادداشت فعال"
         1 -> "${PersianFormat.formatInt(pendingRemindersCount)} یادآور پیش‌رو"
@@ -103,8 +148,8 @@ fun NotebookScreen(vm: LocketViewModel) {
                         onClick = {
                             when (subTab) {
                                 0 -> creatingNoteType = "NOTE"
-                                1 -> { editingReminder = null; showReminderDialog = true }
-                                else -> { editingDebt = null; showDebtDialog = true }
+                                1 -> { editingReminderId = null; showReminderDialog = true }
+                                else -> { editingDebtId = null; showDebtDialog = true }
                             }
                         },
                         shape = RoundedCornerShape(16.dp),
@@ -120,7 +165,7 @@ fun NotebookScreen(vm: LocketViewModel) {
             LiquidSegmentedControl(
                 options = listOf("یادداشت‌ها", "یادآورها", "بدهی و چک"),
                 selectedIndex = subTab,
-                onSelect = { subTab = it },
+                onSelect = { idx -> vm.updateUiState { it.copy(notebookSubTab = idx) } },
                 modifier = Modifier.padding(horizontal = 16.dp)
             )
             Spacer(Modifier.height(10.dp))
@@ -143,14 +188,14 @@ fun NotebookScreen(vm: LocketViewModel) {
                 when (tab) {
                     0 -> NotesTab(
                         vm, notes,
-                        onEdit = { editingNote = it },
+                        onEdit = { editingNoteId = it.id },
                         onCreateChecklist = { creatingNoteType = "CHECKLIST" }
                     )
                     1 -> RemindersTab(
                         vm = vm,
                         reminders = reminders,
                         hideAmounts = settings.hideAmounts,
-                        onEdit = { editingReminder = it; showReminderDialog = true },
+                        onEdit = { editingReminderId = it.id; showReminderDialog = true },
                         onDeletedWithUndo = { snapshot ->
                             scope.launch {
                                 val res = snackbarHostState.showSnackbar(
@@ -170,8 +215,8 @@ fun NotebookScreen(vm: LocketViewModel) {
                         payments = payments,
                         linkSuggestions = linkSuggestions,
                         hideAmounts = settings.hideAmounts,
-                        onCashSettle = { settlingDebt = it },
-                        onEditDebt = { editingDebt = it; showDebtDialog = true }
+                        onCashSettle = { settlingDebtId = it.id },
+                        onEditDebt = { editingDebtId = it.id; showDebtDialog = true }
                     )
                 }
             }
@@ -200,10 +245,10 @@ fun NotebookScreen(vm: LocketViewModel) {
                 initialBody = initialDecrypted?.bodyText.orEmpty(),
                 initialChecklist = initialDecrypted?.checklistItems.orEmpty(),
                 decryptFailed = initialDecrypted?.decryptFailed == true,
-                onDismiss = { editingNote = null; creatingNoteType = null },
+                onDismiss = { editingNoteId = null; creatingNoteType = null },
                 onSave = { title, body, items ->
                     vm.saveNote(existing, title, existing?.noteType ?: creatingNoteType ?: "NOTE", body, items)
-                    editingNote = null; creatingNoteType = null
+                    editingNoteId = null; creatingNoteType = null
                 }
             )
         }
@@ -212,7 +257,7 @@ fun NotebookScreen(vm: LocketViewModel) {
     if (showReminderDialog) {
         AddReminderDialog(
             existing = editingReminder,
-            onDismiss = { showReminderDialog = false; editingReminder = null },
+            onDismiss = { showReminderDialog = false; editingReminderId = null },
             onSave = { title, kind, date, hour, min, rec, customDays, advMin, birthYear, amtToman, notesText ->
                 vm.saveReminder(
                     title = title,
@@ -230,7 +275,7 @@ fun NotebookScreen(vm: LocketViewModel) {
                 ) {
                     if (it == null) {
                         showReminderDialog = false
-                        editingReminder = null
+                        editingReminderId = null
                     }
                 }
             }
@@ -240,7 +285,7 @@ fun NotebookScreen(vm: LocketViewModel) {
     if (showDebtDialog) {
         AddDebtDialog(
             existing = editingDebt,
-            onDismiss = { showDebtDialog = false; editingDebt = null },
+            onDismiss = { showDebtDialog = false; editingDebtId = null },
             onSave = { kind, dir, person, title, amountToman, date, count, bankId, checkTail, note ->
                 vm.saveDebt(
                     itemKind = kind,
@@ -257,7 +302,7 @@ fun NotebookScreen(vm: LocketViewModel) {
                 ) {
                     if (it == null) {
                         showDebtDialog = false
-                        editingDebt = null
+                        editingDebtId = null
                     }
                 }
             }
@@ -268,10 +313,10 @@ fun NotebookScreen(vm: LocketViewModel) {
         CashSettlementDialog(
             debt = debt,
             hideAmounts = settings.hideAmounts,
-            onDismiss = { settlingDebt = null },
+            onDismiss = { settlingDebtId = null },
             onConfirm = { amountToman, note ->
                 vm.recordCashSettlement(debt.id, amountToman, note) { err ->
-                    if (err == null) settlingDebt = null
+                    if (err == null) settlingDebtId = null
                 }
             }
         )
@@ -285,8 +330,10 @@ private fun NotesTab(
     onEdit: (NoteEntity) -> Unit,
     onCreateChecklist: () -> Unit
 ) {
-    var filter by remember { mutableStateOf("ACTIVE") } // ACTIVE, CHECKLIST, ARCHIVE, TRASH
-    var query by remember { mutableStateOf("") }
+    // M-06: filter + search survive rotation/tab switch via the ViewModel.
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val filter = uiState.notesFilter
+    val query = uiState.notesQuery
     var noteToDeleteForever by remember { mutableStateOf<NoteEntity?>(null) }
 
     val filtered = remember(notes, filter, query) {
@@ -310,13 +357,20 @@ private fun NotesTab(
         item {
             GlassSearchBar(
                 query = query,
-                onQueryChange = { query = it },
+                onQueryChange = { q -> vm.updateUiState { it.copy(notesQuery = q) } },
                 placeholder = "جستجو در یادداشت‌ها و چک‌لیست‌ها..."
             )
             Spacer(Modifier.height(8.dp))
-            Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // M-11: FlowRow wraps chip groups instead of hiding them
+            // off-screen in a horizontal scroll at large font scales.
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("ACTIVE" to "فعال", "CHECKLIST" to "چک‌لیست", "ARCHIVE" to "بایگانی", "TRASH" to "سطل زباله").forEach { (id, label) ->
-                    FilterChip(selected = filter == id, onClick = { filter = id }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
+                    FilterChip(
+                        selected = filter == id,
+                        onClick = { vm.updateUiState { it.copy(notesFilter = id) } },
+                        label = { Text(label) },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    )
                 }
                 AssistChip(onClick = onCreateChecklist, label = { Text("+ چک‌لیست جدید") }, modifier = Modifier.heightIn(min = 48.dp))
             }
@@ -342,7 +396,7 @@ private fun NotesTab(
                     value = withContext(Dispatchers.Default) { vm.decryptNoteSafe(note) }
                 }
                 val isChecklist = note.noteType == "CHECKLIST"
-                val tileTint = if (isChecklist) LocketColors.AuroraMint else MaterialTheme.colorScheme.primary
+                val tileTint = if (isChecklist) LocalLocketGlass.current.mintText else MaterialTheme.colorScheme.primary
                 GlassCard(
                     elevated = note.pinned,
                     accentTint = if (note.pinned) MaterialTheme.colorScheme.primary else null,
@@ -383,7 +437,7 @@ private fun NotesTab(
                                 val totalCount = dec?.checklistTotalCount ?: 0
                                 LocketBadgePill(
                                     text = if (dec == null) "چک‌لیست..." else "چک‌لیست • ${PersianFormat.formatInt(doneCount)} از ${PersianFormat.formatInt(totalCount)}",
-                                    tint = LocketColors.AuroraMint
+                                    tint = LocalLocketGlass.current.mintText
                                 )
                             } else if (dec?.decryptFailed == true) {
                                 Text(
@@ -417,14 +471,14 @@ private fun NotesTab(
                         ) {
                             LinearProgressIndicator(
                                 progress = { progress },
-                                color = LocketColors.AuroraMint,
+                                color = LocalLocketGlass.current.mintText,
                                 trackColor = LocketColors.AuroraMint.copy(alpha = 0.16f),
                                 modifier = Modifier.weight(1f).height(7.dp).clip(CircleShape)
                             )
                             Text(
                                 "${PersianFormat.formatInt(percent)}٪",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LocketColors.AuroraMint,
+                                color = LocalLocketGlass.current.mintText,
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -508,8 +562,8 @@ private fun RemindersTab(
                 val date = JalaliDate(r.targetJalaliYear, r.targetJalaliMonth, r.targetJalaliDay)
                 val accentTone = when {
                     kind.exemptFromQuietHours -> glass.depositColor
-                    kind == ReminderKind.BIRTHDAY -> LocketColors.IrisViolet
-                    kind == ReminderKind.BILL_RENT -> LocketColors.SolarAmber
+                    kind == ReminderKind.BIRTHDAY -> glass.violetText
+                    kind == ReminderKind.BILL_RENT -> glass.amberText
                     else -> MaterialTheme.colorScheme.primary
                 }
                 val kindIcon = when (kind) {
@@ -562,20 +616,20 @@ private fun RemindersTab(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Row(
-                                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 if (kind == ReminderKind.BIRTHDAY && r.birthYearJalali != null) {
                                     JalaliCalendar.turningAge(r.birthYearJalali, r.targetJalaliYear)?.let { age ->
-                                        LocketBadgePill("تولد ${PersianFormat.formatInt(age)} سالگی", LocketColors.IrisViolet)
+                                        LocketBadgePill("تولد ${PersianFormat.formatInt(age)} سالگی", glass.violetText)
                                     }
                                 }
                                 if (kind.exemptFromQuietHours) {
                                     LocketBadgePill("معاف از ساعت سکوت", glass.depositColor)
                                 }
                                 r.amountRial?.let { amt ->
-                                    LocketBadgePill(Money.formatTomanFromRial(amt, hideAmounts), LocketColors.SolarAmber)
+                                    LocketBadgePill(Money.formatTomanFromRial(amt, hideAmounts), glass.amberText)
                                 }
                             }
                         }
@@ -590,9 +644,9 @@ private fun RemindersTab(
                     }
                     if (!r.completed) {
                         Spacer(Modifier.height(8.dp))
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             AssistChip(onClick = { vm.snoozeReminder(r, 60) }, label = { Text("تعویق ۱ ساعت") }, modifier = Modifier.heightIn(min = 48.dp))
                             AssistChip(onClick = { vm.snoozeReminder(r, 180) }, label = { Text("تعویق ۳ ساعت") }, modifier = Modifier.heightIn(min = 48.dp))
@@ -736,7 +790,9 @@ private fun DebtsTab(
                 val rawInsts = remember(d.installmentScheduleJson) { NotebookRepository.parseInstallments(d.installmentScheduleJson) }
                 val activePays = remember(payments, d.id) { payments.filter { it.debtId == d.id && !it.undone } }
                 val insts = remember(rawInsts, activePays) { NotebookRepository.deriveInstallmentsWithPaidState(rawInsts, activePays) }
-                val statusTone = when (d.status) {
+                // M-05: OVERDUE is derived from the due date at read time.
+                val effectiveStatus = effectiveDebtStatus(d)
+                val statusTone = when (effectiveStatus) {
                     "SETTLED", "CLEARED" -> glass.depositColor
                     "OVERDUE", "BOUNCED" -> glass.withdrawColor
                     "PENDING" -> glass.warningColor
@@ -775,7 +831,7 @@ private fun DebtsTab(
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
-                                LocketBadgePill(statusLabelFa(d.status), statusTone)
+                                LocketBadgePill(statusLabelFa(effectiveStatus), statusTone)
                             }
                             Text("سررسید: ${due.formatLong()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("کل: ${Money.formatTomanFromRial(d.totalAmountRial, hideAmounts)} • مانده: ${Money.formatTomanFromRial(remaining, hideAmounts)}", style = MaterialTheme.typography.bodySmall)
@@ -799,12 +855,34 @@ private fun DebtsTab(
                             modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape)
                         )
                     }
-                    if (remaining > 0L) {
+                    if (remaining > 0L || (d.itemKind == "CHECK" && effectiveStatus == "BOUNCED")) {
                         Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilledTonalButton(onClick = { onCashSettle(d) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("تسویه نقدی") }
+                        // M-05/M-11: full check actions, wrapping on narrow
+                        // screens — cleared, returned, bounced, and
+                        // revert-bounced (re-present the check).
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (remaining > 0L) {
+                                FilledTonalButton(onClick = { onCashSettle(d) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("تسویه نقدی") }
+                            }
                             if (d.itemKind == "CHECK") {
-                                OutlinedButton(onClick = { vm.updateCheckStatus(d, "BOUNCED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("برگشت") }
+                                when (effectiveStatus) {
+                                    "PENDING", "OVERDUE" -> {
+                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "CLEARED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("وصول شد") }
+                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "BOUNCED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("برگشت خورد") }
+                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "RETURNED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("عودت") }
+                                    }
+                                    "BOUNCED" -> {
+                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "PENDING") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("ارائه مجدد") }
+                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "CLEARED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("وصول شد") }
+                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "RETURNED") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("عودت") }
+                                    }
+                                    "RETURNED" -> {
+                                        OutlinedButton(onClick = { vm.updateCheckStatus(d, "PENDING") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بازگرداندن") }
+                                    }
+                                }
                             }
                         }
                     }
@@ -868,9 +946,8 @@ private fun NoteEditorDialog(
 
     val dirty = title != initialTitle || body != initialBody || items != initialChecklist
 
-    AlertDialog(
+    LocketFullScreenEditor(
         onDismissRequest = { if (dirty && !decryptFailed) confirmDiscard = true else onDismiss() },
-        shape = LocketDialogShape,
         title = { Text(if (noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -974,9 +1051,8 @@ private fun AddReminderDialog(
             (PersianFormat.toLatinDigits(customDaysText).toIntOrNull() ?: 0) != existing.customIntervalDays
     }
 
-    AlertDialog(
+    LocketFullScreenEditor(
         onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
-        shape = LocketDialogShape,
         title = { Text(if (existing != null) "ویرایش یادآور" else "یادآور جدید", fontWeight = FontWeight.Bold) },
         text = {
             Column(
@@ -984,7 +1060,7 @@ private fun AddReminderDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ReminderKind.entries.forEach { k ->
                         FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.labelFa) }, modifier = Modifier.heightIn(min = 48.dp))
                     }
@@ -999,7 +1075,7 @@ private fun AddReminderDialog(
                     Spacer(Modifier.width(6.dp))
                     Text("ساعت دقیق: ${PersianFormat.pad2(hour)}:${PersianFormat.pad2(minute)}")
                 }
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "ONCE" to "یک‌بار",
                         "DAILY" to "روزانه",
@@ -1029,7 +1105,7 @@ private fun AddReminderDialog(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(0 to "به‌موقع", 15 to "۱۵د قبل", 60 to "۱س قبل", 1440 to "۱روز قبل").forEach { (m, lbl) ->
                         FilterChip(
                             selected = (advanceMinText.toIntOrNull() ?: 0) == m,
@@ -1138,16 +1214,15 @@ private fun AddDebtDialog(
             checkTail != existing.checkNumberTail.orEmpty()
     }
 
-    AlertDialog(
+    LocketFullScreenEditor(
         onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
-        shape = LocketDialogShape,
         title = { Text(if (existing != null) "ویرایش بدهی، قسط یا چک" else "ثبت بدهی، قسط یا چک", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("DEBT" to "بدهی", "INSTALLMENT_PLAN" to "اقساط", "CHECK" to "چک").forEach { (id, lbl) ->
                         FilterChip(
                             selected = kind == id,
@@ -1161,7 +1236,7 @@ private fun AddDebtDialog(
                         )
                     }
                 }
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (kind == "CHECK") {
                         FilterChip(selected = direction == "CHECK_ISSUED", onClick = { direction = "CHECK_ISSUED" }, label = { Text("صادره") }, modifier = Modifier.heightIn(min = 48.dp))
                         FilterChip(selected = direction == "CHECK_RECEIVED", onClick = { direction = "CHECK_RECEIVED" }, label = { Text("دریافتی") }, modifier = Modifier.heightIn(min = 48.dp))

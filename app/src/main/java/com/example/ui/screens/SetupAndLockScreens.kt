@@ -274,7 +274,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
             GlassCard(elevated = true, padding = 10.dp) {
                 PermissionTile(
                     icon = Icons.Rounded.Sms,
-                    tint = LocketColors.LiquidCyan,
+                    tint = LocalLocketGlass.current.cyanText,
                     title = "پیامک‌های بانکی",
                     subtitle = if (smsGranted) "دسترسی غیرتهاجمی پیامک فعال شد" else "دریافت خودکار تراکنش‌ها بدون تأخیر پیامک",
                     actionLabel = if (smsGranted) "تأیید شد ✓" else "اجازه پیامک",
@@ -290,7 +290,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                 )
                 PermissionTile(
                     icon = Icons.Rounded.NotificationsActive,
-                    tint = LocketColors.SapphirePulse,
+                    tint = MaterialTheme.colorScheme.primary,
                     title = "اعلان‌ها و یادآورها",
                     subtitle = if (notifGranted) "مجوز اعلان توسط سیستم فعال است" else "نمایش بی‌صدای تراکنش و یادآور دارو",
                     actionLabel = if (notifGranted) "تأیید شد ✓" else "اجازه اعلان",
@@ -308,7 +308,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                 )
                 PermissionTile(
                     icon = Icons.Rounded.Alarm,
-                    tint = LocketColors.IrisViolet,
+                    tint = LocalLocketGlass.current.violetText,
                     title = "زنگ دقیق یادآور",
                     subtitle = if (exactAlarmGranted) "مجوز هشدار دقیق فعال است" else "هشدار به‌موقع در ساعت تنظیم‌شده",
                     actionLabel = if (exactAlarmGranted) "تأیید شد ✓" else "تنظیم",
@@ -330,7 +330,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                 )
                 PermissionTile(
                     icon = Icons.Rounded.BatteryChargingFull,
-                    tint = LocketColors.AuroraMint,
+                    tint = LocalLocketGlass.current.mintText,
                     title = "اجرای پایدار پس‌زمینه",
                     subtitle = if (batteryExempt) "خارج از محدودیت باتری (تأیید سیستم)" else "در تنظیمات باتری، حالت بدون محدودیت را بزنید",
                     actionLabel = if (batteryExempt) "تأیید شد ✓" else "تنظیم",
@@ -353,7 +353,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                     )
                     PermissionTile(
                         icon = Icons.Rounded.Bolt,
-                        tint = LocketColors.SolarAmber,
+                        tint = LocalLocketGlass.current.amberText,
                         title = "شروع خودکار شیائومی",
                         subtitle = if (xiaomiOk) "تأیید دستی کاربر (اندروید وضعیت را گزارش نمی‌دهد)" else "برای گوشی‌های Xiaomi / Redmi / POCO",
                         actionLabel = if (xiaomiOk) "تأیید دستی ✓" else "باز کردن",
@@ -431,7 +431,7 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
 }
 
 @Composable
-private fun PermissionTile(
+internal fun PermissionTile(
     icon: ImageVector,
     tint: Color,
     title: String,
@@ -457,19 +457,17 @@ private fun PermissionTile(
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // M-11: permission explanations wrap fully — maxLines=1 hid
+            // exactly the text the user needs at large font scales.
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                fontWeight = FontWeight.SemiBold
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
         FilledTonalButton(
@@ -478,7 +476,8 @@ private fun PermissionTile(
             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = tint.copy(alpha = 0.16f),
-                contentColor = if (LocalLocketGlass.current.isDark) Color.White else tint
+                // M-10: tint is now an AA text token in both themes.
+                contentColor = tint
             ),
             modifier = Modifier.heightIn(min = 48.dp)
         ) {

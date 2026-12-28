@@ -60,6 +60,17 @@
             android:enabled="true"
             android:exported="false" />
 
+        <!-- M-14: re-arm alarms exactly when exact-alarm permission is
+             granted; warn neutrally when it is denied/revoked -->
+        <receiver
+            android:name=".core.notifications.LocketExactAlarmPermissionReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
         <!-- Handles dismissing/toggling actions from notifications -->
         <receiver
             android:name=".core.notifications.LocketNotificationActionReceiver"

@@ -47,6 +47,91 @@ object LocketNotifications {
     const val EXTRA_SNOOZE_MINUTES = "locket_snooze_min"
     const val EXTRA_OCCURRENCE_TRIGGER = "locket_occurrence_trigger"
     const val EXTRA_IS_SNOOZE = "locket_is_snooze"
+    const val NOTIF_ID_EXACT_ALARM_WARNING = 1002
+
+    /**
+     * M-04: set by AppContainer while the DB is unlocked. Every reminder
+     * write made by a broadcast receiver / reconcile goes through
+     * [persistReminder], which enqueues a sync record via this hook —
+     * receiver writes no longer bypass the repository sync path.
+     */
+    @Volatile
+    var onReminderChanged: (suspend (ReminderEntity) -> Unit)? = null
+
+    /** Upserts a reminder and enqueues its sync record (M-04). */
+    suspend fun persistReminder(db: LocketDatabase, reminder: ReminderEntity) {
+        db.notebookDao().upsertReminder(reminder)
+        onReminderChanged?.invoke(reminder)
+    }
+
+    /** M-14: pure quiet-hours decision (wraps midnight; start==end = off). */
+    fun isQuietHour(hour: Int, startHour: Int, endHour: Int): Boolean =
+        if (startHour == endHour) false
+        else if (startHour < endHour) hour in startHour until endHour
+        else hour >= startHour || hour < endHour
+
+    /**
+     * M-14: channel + silence for a reminder alert, locked or not.
+     * Medication (quiet-hours-exempt) always uses the medication channel
+     * and is never silenced; other reminders are silent in quiet hours.
+     */
+    fun alertChannelAndSilence(
+        exemptFromQuietHours: Boolean,
+        quietHoursEnabled: Boolean,
+        inQuietHours: Boolean
+    ): Pair<String, Boolean> {
+        val channel = if (exemptFromQuietHours) CHANNEL_MEDICATION else CHANNEL_REMINDERS
+        val silent = quietHoursEnabled && inQuietHours && !exemptFromQuietHours
+        return channel to silent
+    }
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val am = context.getSystemService(AlarmManager::class.java) ?: return false
+        return runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
+    }
+
+    /** M-14: re-arm every indexed alarm (exact-alarm permission granted). */
+    fun rescheduleAllFromIndex(context: Context) {
+        val now = System.currentTimeMillis()
+        for (entry in readAlarmIndex(context)) {
+            val caughtUp = catchUpEntry(entry, now)
+            saveAlarmIndexEntry(context, caughtUp)
+            scheduleFromEntry(context, caughtUp, now)
+        }
+    }
+
+    /**
+     * M-14: neutral warning when exact alarms are denied, so reminders
+     * arriving late is never a silent surprise. Tapping opens Settings.
+     */
+    fun showExactAlarmDeniedWarning(context: Context) {
+        ensureChannels(context)
+        if (!canPost(context)) return
+        val openIntent = PendingIntent.getActivity(
+            context,
+            NOTIF_ID_EXACT_ALARM_WARNING,
+            Intent(context, MainActivity::class.java).apply {
+                putExtra(EXTRA_NAV_TARGET, "settings")
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notif = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_locket_mark)
+            .setContentTitle(context.getString(R.string.exact_alarm_denied_title))
+            .setContentText(context.getString(R.string.exact_alarm_denied_text))
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(openIntent)
+            .build()
+        try {
+            NotificationManagerCompat.from(context)
+                .notify(NOTIF_ID_EXACT_ALARM_WARNING, notif)
+        } catch (_: SecurityException) {
+            // Permission may be revoked concurrently by user settings
+        }
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -72,21 +157,25 @@ object LocketNotifications {
             enableVibration(false)
             lockscreenVisibility = Notification.VISIBILITY_SECRET
         }
+        // M-14: reminder/medication/alert channels are VISIBILITY_PRIVATE:
+        // on the lock screen only the neutral public version is shown.
+        // The persistent «لاکت فعال است» and silent transaction channels
+        // stay VISIBILITY_SECRET (shade-only guardrail).
         val reminders = NotificationChannel(
             CHANNEL_REMINDERS,
             context.getString(R.string.notif_channel_reminders),
             NotificationManager.IMPORTANCE_DEFAULT
-        )
+        ).apply { lockscreenVisibility = Notification.VISIBILITY_PRIVATE }
         val med = NotificationChannel(
             CHANNEL_MEDICATION,
             context.getString(R.string.notif_channel_medication),
             NotificationManager.IMPORTANCE_HIGH
-        )
+        ).apply { lockscreenVisibility = Notification.VISIBILITY_PRIVATE }
         val alerts = NotificationChannel(
             CHANNEL_ALERTS,
             context.getString(R.string.notif_channel_alerts),
             NotificationManager.IMPORTANCE_DEFAULT
-        )
+        ).apply { lockscreenVisibility = Notification.VISIBILITY_PRIVATE }
         nm.createNotificationChannels(listOf(persistent, txSilent, reminders, med, alerts))
     }
 
@@ -179,25 +268,63 @@ object LocketNotifications {
         }
     }
 
-    /** Neutral reminder alert posted when the encrypted DB is locked so no plaintext metadata is accessed. */
+    /**
+     * Neutral reminder alert posted when the encrypted DB is locked so no
+     * plaintext metadata is accessed. M-14: it still honours quiet hours
+     * and the medication channel (from the non-sensitive alarm index),
+     * carries snooze actions that queue in the index while locked, and is
+     * VISIBILITY_PRIVATE with itself as the neutral public version.
+     */
     fun showLockedReminderNotification(context: Context, reminderId: String) {
         ensureChannels(context)
         if (!canPost(context)) return
+        val entry = readAlarmIndexEntry(context, reminderId)
+        val settings = AppSettingsStore(context).settings.value
+        val (channelId, silent) = alertChannelAndSilence(
+            exemptFromQuietHours = entry?.exemptFromQuietHours == true,
+            quietHoursEnabled = settings.quietHoursEnabled,
+            inQuietHours = isInQuietHours(
+                settings.quietHoursStartHour, settings.quietHoursEndHour
+            )
+        )
         val openIntent = PendingIntent.getActivity(
             context,
             reminderId.hashCode(),
             Intent(context, MainActivity::class.java).apply {
                 putExtra(EXTRA_NAV_TARGET, "notebook_reminders")
+                putExtra(EXTRA_REMINDER_ID, reminderId)
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notif = NotificationCompat.Builder(context, CHANNEL_REMINDERS)
+        fun snoozeIntent(minutes: Int): PendingIntent = PendingIntent.getBroadcast(
+            context,
+            (reminderId + "_locked_" + minutes + "m").hashCode(),
+            Intent(context, LocketNotificationActionReceiver::class.java).apply {
+                putExtra(EXTRA_REMINDER_ID, reminderId)
+                putExtra(EXTRA_SNOOZE_MINUTES, minutes)
+                putExtra(
+                    EXTRA_OCCURRENCE_TRIGGER,
+                    entry?.occurrenceTriggerAtMillis ?: 0L
+                )
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val publicVersion = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_locket_mark)
+            .setContentTitle(context.getString(R.string.reminder_notif_locked_title))
+            .setContentText(context.getString(R.string.reminder_notif_locked_text))
+            .build()
+        val notif = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_locket_mark)
             .setContentTitle(context.getString(R.string.reminder_notif_locked_title))
             .setContentText(context.getString(R.string.reminder_notif_locked_text))
             .setAutoCancel(true)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setSilent(silent)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
+            .addAction(0, "تعویق ۱ ساعت", snoozeIntent(60))
+            .addAction(0, "تعویق ۳ ساعت", snoozeIntent(180))
             .setContentIntent(openIntent)
             .build()
         try {
@@ -212,9 +339,11 @@ object LocketNotifications {
         if (!canPost(context)) return
 
         val kind = ReminderKind.fromId(reminder.reminderType)
-        val inQuiet = isInQuietHours(qStart, qEnd)
-        val isSilentByQuiet = quietHoursEnabled && inQuiet && !kind.exemptFromQuietHours
-        val channelId = if (kind.exemptFromQuietHours) CHANNEL_MEDICATION else CHANNEL_REMINDERS
+        val (channelId, isSilentByQuiet) = alertChannelAndSilence(
+            exemptFromQuietHours = kind.exemptFromQuietHours,
+            quietHoursEnabled = quietHoursEnabled,
+            inQuietHours = isInQuietHours(qStart, qEnd)
+        )
 
         val relDay = JalaliCalendar.relativeDayLabel(ReminderRecurrence.occurrenceTriggerAt(reminder))
         val body = buildString {
@@ -231,6 +360,7 @@ object LocketNotifications {
             reminder.id.hashCode(),
             Intent(context, MainActivity::class.java).apply {
                 putExtra(EXTRA_NAV_TARGET, "notebook_reminders")
+                putExtra(EXTRA_REMINDER_ID, reminder.id)
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -257,12 +387,21 @@ object LocketNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        // M-14: lock screen shows only the neutral public version — never
+        // the reminder title (medication names, amounts, people).
+        val publicVersion = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_locket_mark)
+            .setContentTitle(context.getString(R.string.reminder_notif_locked_title))
+            .setContentText(context.getString(R.string.reminder_notif_locked_text))
+            .build()
         val notif = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_locket_mark)
             .setContentTitle(reminder.title)
             .setContentText(body)
             .setSilent(isSilentByQuiet)
             .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion)
             .setGroup("locket_reminder_${kind.id}")
             .addAction(0, "تعویق ۱ ساعت", snooze1h)
             .addAction(0, "تعویق ۳ ساعت", snooze3h)
@@ -807,7 +946,7 @@ object LocketNotifications {
                 )
             }
             if (effective != r) {
-                db.notebookDao().upsertReminder(effective)
+                persistReminder(db, effective)
             }
             scheduleReminderAlarm(context, effective)
             // Alert once for a recently due occurrence that never fired.
@@ -836,8 +975,7 @@ object LocketNotifications {
 
     private fun isInQuietHours(startHour: Int, endHour: Int): Boolean {
         val h = Calendar.getInstance(JalaliCalendar.TEHRAN_TZ).get(Calendar.HOUR_OF_DAY)
-        return if (startHour <= endHour) h in startHour until endHour
-        else h >= startHour || h < endHour
+        return isQuietHour(h, startHour, endHour)
     }
 }
 
@@ -933,7 +1071,7 @@ class LocketReminderReceiver : BroadcastReceiver() {
                             nextTriggerAt = currentTrigger,
                             updatedAt = now,
                             version = reminder.version + 1
-                        ).also { dao.upsertReminder(it) }
+                        ).also { persistReminder(db, it) }
                     } else {
                         reminder
                     }
@@ -971,7 +1109,7 @@ class LocketReminderReceiver : BroadcastReceiver() {
                     }
                     if (target != null) {
                         effective = ReminderRecurrence.advancedTo(reminder, target, now)
-                        dao.upsertReminder(effective)
+                        persistReminder(db, effective)
                     }
                 }
                 val snoozeSuppresses = effective.snoozedUntil?.let { it > now } == true
@@ -1030,13 +1168,47 @@ class LocketNotificationActionReceiver : BroadcastReceiver() {
                         updatedAt = now,
                         version = reminder.version + 1
                     )
-                    dao.upsertReminder(updated)
+                    LocketNotifications.persistReminder(db, updated)
                     LocketNotifications.scheduleReminderAlarm(context, updated)
                 }
                 NotificationManagerCompat.from(context).cancel(id.hashCode())
             } finally {
                 pendingResult.finish()
             }
+        }
+    }
+}
+
+/**
+ * M-14: exact-alarm permission changes. When the user grants
+ * SCHEDULE_EXACT_ALARM in system settings, every indexed reminder is
+ * re-armed exactly immediately (previously alarms stayed inexact until
+ * the next unlock/boot). When it is denied/revoked, the user gets a
+ * neutral warning instead of silently late reminders.
+ */
+class LocketExactAlarmPermissionReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action !=
+            "android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"
+        ) {
+            return
+        }
+        if (LocketNotifications.canScheduleExactAlarms(context)) {
+            val db = LocketDatabase.getOpenInstanceOrNull()
+            if (db == null) {
+                LocketNotifications.rescheduleAllFromIndex(context)
+            } else {
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        LocketNotifications.reconcileAllAlarmsFromDb(context, db)
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+        } else {
+            LocketNotifications.showExactAlarmDeniedWarning(context)
         }
     }
 }

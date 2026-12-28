@@ -8,6 +8,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -44,6 +45,7 @@ import com.example.core.config.SupabaseConfig
 import com.example.core.data.AppThemeMode
 import com.example.core.util.JalaliCalendar
 import com.example.core.util.PersianFormat
+import com.example.ui.LocketDeepLink
 import com.example.ui.LocketViewModel
 import com.example.ui.components.AnimatedEntrance
 import com.example.ui.components.GlassCard
@@ -70,6 +72,25 @@ fun SettingsScreen(vm: LocketViewModel) {
     val syncStatus by vm.syncStatus.collectAsStateWithLifecycle()
     val invites by vm.invites.collectAsStateWithLifecycle()
     val devices by vm.devices.collectAsStateWithLifecycle()
+    val categories by vm.categories.collectAsStateWithLifecycle()
+    val pendingLink by vm.pendingDeepLink.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+
+    // M-07: settings deep links land on the right section (categories
+    // section is LazyColumn item 11, right after the accounting toggles).
+    LaunchedEffect(pendingLink) {
+        when (pendingLink) {
+            LocketDeepLink.SettingsCategories -> {
+                listState.animateScrollToItem(11)
+                vm.consumeDeepLink(LocketDeepLink.SettingsCategories)
+            }
+            LocketDeepLink.Settings -> {
+                listState.animateScrollToItem(0)
+                vm.consumeDeepLink(LocketDeepLink.Settings)
+            }
+            else -> Unit
+        }
+    }
 
     var showEditName by remember { mutableStateOf(false) }
     var showInviteDialog by remember { mutableStateOf(false) }
@@ -109,6 +130,7 @@ fun SettingsScreen(vm: LocketViewModel) {
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 132.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -260,7 +282,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                         )
                     }
                     Spacer(Modifier.height(8.dp))
-                    SettingSwitchRow("همگام‌سازی خودکار (مختص دستگاه)", settings.autoSyncEnabled) {
+                    SettingSwitchRow("پردازش خودکار صف محلی پس از بازگشایی", settings.autoSyncEnabled) {
                         vm.settingsStore.update { s -> s.copy(autoSyncEnabled = it) }
                     }
                     SettingSwitchRow("فقط روی وای‌فای (مختص دستگاه)", settings.wifiOnlySync) {
@@ -276,7 +298,7 @@ fun SettingsScreen(vm: LocketViewModel) {
 
         // Account Management: grouped modern card with colored icon tiles and counts
         item {
-            LocketSectionHeader("حساب، دستگاه‌ها و پشتیبان", accentColor = LocketColors.IrisViolet)
+            LocketSectionHeader("حساب، دستگاه‌ها و پشتیبان", accentColor = LocalLocketGlass.current.violetText)
         }
         item {
             AnimatedEntrance(delayMs = 110) {
@@ -286,8 +308,8 @@ fun SettingsScreen(vm: LocketViewModel) {
                             title = "دعوت‌نامه‌های یک‌بارمصرف",
                             subtitle = "صدور و ابطال کدهای دعوت ۳۰ روزه",
                             badgeText = PersianFormat.formatInt(invites.size),
-                            badgeTint = LocketColors.IrisViolet,
-                            leading = { LocketIconTile(Icons.Rounded.PersonAdd, LocketColors.IrisViolet, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                            badgeTint = LocalLocketGlass.current.violetText,
+                            leading = { LocketIconTile(Icons.Rounded.PersonAdd, LocalLocketGlass.current.violetText, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
                             showChevron = true,
                             onClick = { showInviteDialog = true }
                         )
@@ -306,7 +328,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     LocketListRow(
                         title = "تغییر رمز عبور حساب",
                         subtitle = "به‌روزرسانی رمز ورود محلی",
-                        leading = { LocketIconTile(Icons.Rounded.Key, LocketColors.SolarAmber, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                        leading = { LocketIconTile(Icons.Rounded.Key, LocalLocketGlass.current.amberText, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
                         showChevron = true,
                         onClick = { showChangePwDialog = true }
                     )
@@ -314,7 +336,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     LocketListRow(
                         title = "تغییر پین روزانه",
                         subtitle = "تغییر پین ۴ یا ۶ رقمی بدون تغییر داده‌ها",
-                        leading = { LocketIconTile(Icons.Rounded.Pin, LocketColors.LiquidCyan, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                        leading = { LocketIconTile(Icons.Rounded.Pin, LocalLocketGlass.current.cyanText, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
                         showChevron = true,
                         onClick = { showChangePinDialog = true }
                     )
@@ -322,7 +344,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     LocketListRow(
                         title = "پشتیبان‌گیری و بازیابی رمزنگاری‌شده",
                         subtitle = "ذخیره یا بازیابی فایل رمزنگاری‌شده با پیش‌نمایش",
-                        leading = { LocketIconTile(Icons.Rounded.Backup, LocketColors.AuroraMint, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                        leading = { LocketIconTile(Icons.Rounded.Backup, LocalLocketGlass.current.mintText, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
                         showChevron = true,
                         onClick = { showBackupDialog = true }
                     )
@@ -377,7 +399,7 @@ fun SettingsScreen(vm: LocketViewModel) {
         // H-13: permissions can be (re)requested after setup, in context,
         // with denied-state UI and a system-settings fallback.
         item {
-            LocketSectionHeader("مجوزهای دستگاه", accentColor = LocketColors.LiquidCyan)
+            LocketSectionHeader("مجوزهای دستگاه", accentColor = LocalLocketGlass.current.cyanText)
         }
         item {
             PermissionsSection(vm)
@@ -385,29 +407,46 @@ fun SettingsScreen(vm: LocketViewModel) {
 
         // Synced vs Device-local Preferences with crisp badge pills
         item {
-            LocketSectionHeader("تنظیمات عمومی", accentColor = LocketColors.AuroraMint)
+            LocketSectionHeader("تنظیمات عمومی", accentColor = LocalLocketGlass.current.mintText)
         }
         item {
             GlassCard {
-                SettingSwitchRow("مخفی کردن مبالغ", settings.hideAmounts, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
+                SettingSwitchRow("مخفی کردن مبالغ", settings.hideAmounts, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
                     vm.settingsStore.update { s -> s.copy(hideAmounts = it) }
                 }
-                SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی", settings.autoCategorySuggestions, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
+                SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی", settings.autoCategorySuggestions, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
                     vm.settingsStore.update { s -> s.copy(autoCategorySuggestions = it) }
                 }
-                SettingSwitchRow("تشخیص انتقال داخلی", settings.detectInternalTransfers, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
+                SettingSwitchRow("تشخیص انتقال داخلی", settings.detectInternalTransfers, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
                     vm.settingsStore.update { s -> s.copy(detectInternalTransfers = it) }
                 }
-                SettingSwitchRow("اعلان بی‌صدای تراکنش", settings.silentTransactionNotifications, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
+                SettingSwitchRow("اعلان بی‌صدای تراکنش", settings.silentTransactionNotifications, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
                     vm.settingsStore.update { s -> s.copy(silentTransactionNotifications = it) }
                 }
-                SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
+                SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled, badge = "محلی", badgeTint = LocalLocketGlass.current.amberText) {
                     vm.settingsStore.update { s -> s.copy(quietHoursEnabled = it) }
                 }
-                SettingSwitchRow("ردیابی پیامک و اعلان «لاکت فعال است»", settings.smsTrackingEnabled, badge = "دستگاه", badgeTint = LocketColors.SolarAmber) {
+                SettingSwitchRow("ردیابی پیامک و اعلان «لاکت فعال است»", settings.smsTrackingEnabled, badge = "دستگاه", badgeTint = LocalLocketGlass.current.amberText) {
                     vm.setSmsTrackingEnabled(it)
                 }
             }
+        }
+
+        // M-09: category management (add / rename / hide) — the repository
+        // supported it but there was no UI at all.
+        item {
+            LocketSectionHeader(
+                "دسته‌بندی‌های تراکنش",
+                accentColor = LocalLocketGlass.current.cyanText
+            )
+        }
+        item {
+            CategoryManagementSection(
+                categories = categories,
+                onAdd = { name, kind -> vm.addCategory(name, kind) },
+                onRename = { cat, name -> vm.renameCategory(cat, name) },
+                onToggleHidden = { cat -> vm.toggleCategoryHidden(cat) }
+            )
         }
 
         // Honest Email Flow Info + Sign Out + Real Version Number
@@ -1007,7 +1046,11 @@ private fun PermissionsSection(vm: LocketViewModel) {
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 smsOk = smsGranted()
                 notifOk = notifGranted()
+                val wasExactOk = exactOk
                 exactOk = exactAlarmGranted()
+                // M-14: exact-alarm permission just granted in system
+                // settings — re-arm every reminder exactly right away.
+                if (exactOk && !wasExactOk) vm.rescheduleAllAlarms()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -1111,7 +1154,7 @@ private fun PermissionsSection(vm: LocketViewModel) {
                 )
             }
             if (exactOk) {
-                LocketBadgePill("فعال ✓", LocketColors.AuroraMint)
+                LocketBadgePill("فعال ✓", LocalLocketGlass.current.mintText)
             } else {
                 FilledTonalButton(
                     onClick = {
@@ -1166,7 +1209,7 @@ internal fun PermissionSettingsRow(
         }
         when (state) {
             com.example.ui.PermissionUiState.GRANTED ->
-                LocketBadgePill("فعال ✓", LocketColors.AuroraMint)
+                LocketBadgePill("فعال ✓", LocalLocketGlass.current.mintText)
             com.example.ui.PermissionUiState.PERMANENTLY_DENIED ->
                 FilledTonalButton(
                     onClick = onOpenSettings,
@@ -1180,5 +1223,143 @@ internal fun PermissionSettingsRow(
                     modifier = Modifier.heightIn(min = 48.dp).testTag(testTag)
                 ) { Text("درخواست مجوز") }
         }
+    }
+}
+
+
+/**
+ * M-09: add / rename / hide transaction categories. Hidden categories keep
+ * their history; they only disappear from pickers.
+ */
+@Composable
+private fun CategoryManagementSection(
+    categories: List<com.example.core.data.CategoryEntity>,
+    onAdd: (String, String) -> Unit,
+    onRename: (com.example.core.data.CategoryEntity, String) -> Unit,
+    onToggleHidden: (com.example.core.data.CategoryEntity) -> Unit
+) {
+    var newName by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf("")
+    }
+    var newKind by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf("EXPENSE")
+    }
+    var renamingId by remember { mutableStateOf<String?>(null) }
+    var renameText by remember { mutableStateOf("") }
+
+    GlassCard {
+        Text(
+            "دسته‌بندی جدید",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = newName,
+            onValueChange = { newName = it },
+            label = { Text("نام دسته‌بندی") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("category_new_name")
+        )
+        Spacer(Modifier.height(8.dp))
+        LiquidSegmentedControl(
+            options = listOf("هزینه", "درآمد", "خنثی"),
+            selectedIndex = listOf("EXPENSE", "INCOME", "NEUTRAL")
+                .indexOf(newKind).coerceAtLeast(0),
+            onSelect = { idx ->
+                newKind = listOf("EXPENSE", "INCOME", "NEUTRAL")[idx]
+            }
+        )
+        Spacer(Modifier.height(8.dp))
+        FilledTonalButton(
+            onClick = {
+                if (newName.isNotBlank()) {
+                    onAdd(newName.trim(), newKind)
+                    newName = ""
+                }
+            },
+            enabled = newName.isNotBlank(),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .testTag("category_add")
+        ) { Text("افزودن دسته‌بندی") }
+
+        if (categories.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = LocalLocketGlass.current.glassBorderSubtle)
+            categories
+                .sortedWith(compareBy({ it.kind }, { it.sortOrder }, { it.nameFa }))
+                .forEach { cat ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                cat.nameFa,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (cat.hidden) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            Text(
+                                when (cat.kind) {
+                                    "INCOME" -> "درآمد"
+                                    "NEUTRAL" -> "خنثی"
+                                    else -> "هزینه"
+                                } + if (cat.hidden) " • مخفی" else "",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = {
+                            renamingId = cat.id
+                            renameText = cat.nameFa
+                        }) {
+                            Icon(
+                                Icons.Rounded.Edit,
+                                contentDescription = "تغییر نام ${cat.nameFa}"
+                            )
+                        }
+                        TextButton(
+                            onClick = { onToggleHidden(cat) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) { Text(if (cat.hidden) "نمایش" else "مخفی") }
+                    }
+                }
+        }
+    }
+
+    val renaming = categories.firstOrNull { it.id == renamingId }
+    if (renaming != null) {
+        AlertDialog(
+            onDismissRequest = { renamingId = null },
+            shape = LocketDialogShape,
+            title = { Text("تغییر نام دسته‌بندی", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = renameText,
+                    onValueChange = { renameText = it },
+                    label = { Text("نام جدید") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (renameText.isNotBlank()) onRename(renaming, renameText.trim())
+                        renamingId = null
+                    },
+                    enabled = renameText.isNotBlank()
+                ) { Text("ذخیره") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renamingId = null }) { Text("انصراف") }
+            }
+        )
     }
 }

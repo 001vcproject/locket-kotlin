@@ -12,4 +12,6 @@
     <string name="tx_notif_neutral_text">برای بررسی و ثبت علت ضربه بزنید</string>
     <string name="reminder_notif_locked_title">یادآور در لاکت</string>
     <string name="reminder_notif_locked_text">برای مشاهده جزئیات، قفل لاکت را باز کنید</string>
+    <string name="exact_alarm_denied_title">هشدار دقیق یادآور فعال نیست</string>
+    <string name="exact_alarm_denied_text">یادآورها ممکن است با تأخیر برسند؛ برای فعال‌سازی ضربه بزنید</string>
 </resources>

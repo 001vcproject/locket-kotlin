@@ -45,7 +45,12 @@ data class LocketGlassTokens(
     val depositColor: Color,
     val withdrawColor: Color,
     val warningColor: Color,
-    val accentText: Color = LocketColors.ElectricSky
+    val accentText: Color = LocketColors.ElectricSky,
+    // M-10: AA-contrast accent text/icon colors for this theme.
+    val amberText: Color = LocketColors.AmberTextDark,
+    val mintText: Color = LocketColors.MintTextDark,
+    val cyanText: Color = LocketColors.CyanTextDark,
+    val violetText: Color = LocketColors.VioletTextDark
 )
 
 val LocalLocketGlass = staticCompositionLocalOf {
@@ -68,8 +73,12 @@ val LocalLocketGlass = staticCompositionLocalOf {
         heroEnd = LocketColors.HeroDarkEnd,
         depositColor = LocketColors.DepositGreenDark,
         withdrawColor = LocketColors.WithdrawRedDark,
-        warningColor = LocketColors.SolarAmber,
-        accentText = LocketColors.ElectricSky
+        warningColor = LocketColors.AmberTextDark,
+        accentText = LocketColors.ElectricSky,
+        amberText = LocketColors.AmberTextDark,
+        mintText = LocketColors.MintTextDark,
+        cyanText = LocketColors.CyanTextDark,
+        violetText = LocketColors.VioletTextDark
     )
 }
 
@@ -106,19 +115,22 @@ object LocketMotion {
     )
 }
 
-private val LocketDarkScheme = darkColorScheme(
-    primary = LocketColors.RoyalBlue,
-    onPrimary = Color.White,
+internal val LocketDarkScheme = darkColorScheme(
+    // M-10: RoyalBlue on the dark canvas was 3.85:1 and ErrorDarkFill
+    // 3.17:1. Primary/error are now light enough for text on dark, with
+    // dark on-colors so filled buttons stay readable.
+    primary = LocketColors.PrimaryDark,
+    onPrimary = LocketColors.OnPrimaryDark,
     primaryContainer = Color(0xFF1A2B4D),
     onPrimaryContainer = Color(0xFFDCEBFF),
-    secondary = LocketColors.RoyalBlue,
-    onSecondary = Color.White,
+    secondary = LocketColors.PrimaryDark,
+    onSecondary = LocketColors.OnPrimaryDark,
     secondaryContainer = Color(0xFF1A2F56),
     onSecondaryContainer = Color(0xFFDCEBFF),
-    tertiary = LocketColors.IrisViolet,
-    onTertiary = Color.White,
-    error = LocketColors.ErrorDarkFill,
-    onError = Color.White,
+    tertiary = LocketColors.VioletTextDark,
+    onTertiary = LocketColors.OnPrimaryDark,
+    error = LocketColors.ErrorTextDark,
+    onError = LocketColors.OnErrorDark,
     background = LocketColors.MidnightVoid,
     onBackground = LocketColors.TextOnDark,
     surface = LocketColors.DeepSlate,
@@ -128,7 +140,7 @@ private val LocketDarkScheme = darkColorScheme(
     outline = LocketColors.GlassDarkBorder
 )
 
-private val LocketLightScheme = lightColorScheme(
+internal val LocketLightScheme = lightColorScheme(
     primary = LocketColors.RoyalBlue,
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDBEAFE),
@@ -207,7 +219,11 @@ fun LocketTheme(
             depositColor = LocketColors.DepositGreenLight,
             withdrawColor = LocketColors.WithdrawRedLight,
             warningColor = LocketColors.WarningAmberLight,
-            accentText = LocketColors.RoyalBlue
+            accentText = LocketColors.RoyalBlue,
+            amberText = LocketColors.AmberTextLight,
+            mintText = LocketColors.MintTextLight,
+            cyanText = LocketColors.CyanTextLight,
+            violetText = LocketColors.VioletTextLight
         )
     }
 

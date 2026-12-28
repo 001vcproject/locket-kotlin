@@ -11,6 +11,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -38,6 +39,7 @@ import com.example.modules.vault.PasswordGenerator
 import com.example.modules.vault.TotpAlgorithm
 import com.example.modules.vault.TotpEngine
 import com.example.ui.LocketViewModel
+import com.example.ui.components.LocketFullScreenEditor
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.LocketBadgePill
@@ -65,11 +67,32 @@ fun VaultScreen(vm: LocketViewModel) {
 
     val items by vm.vaultItems.collectAsStateWithLifecycle()
     val revealEpoch by vm.vaultRevealEpoch.collectAsStateWithLifecycle()
-    var filterTab by remember { mutableStateOf("ALL") } // ALL, LOGIN, TOTP, TOKEN, TRASH
-    var query by remember { mutableStateOf("") }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var detailItem by remember { mutableStateOf<VaultItemEntity?>(null) }
-    var editingItem by remember { mutableStateOf<VaultItemEntity?>(null) }
+    // M-06: filter/search in the ViewModel; open-item state saveable by id.
+    // Secrets are never part of either (see AddVaultItemDialog).
+    val uiState by vm.uiState.collectAsStateWithLifecycle()
+    val filterTab = uiState.vaultFilterTab
+    val query = uiState.vaultQuery
+    var showAddDialog by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(false)
+    }
+    var detailItemId by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    val detailItem = items.firstOrNull { it.id == detailItemId }
+    var editingItemId by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf<String?>(null)
+    }
+    val editingItem = items.firstOrNull { it.id == editingItemId }
+
+    // M-07: a search hit / deep link opens the specific vault item.
+    val pendingLink by vm.pendingDeepLink.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingLink, items) {
+        val link = pendingLink
+        if (link is com.example.ui.LocketDeepLink.Vault) {
+            if (link.itemId != null) detailItemId = link.itemId
+            vm.consumeDeepLink(link)
+        }
+    }
     var showGenerator by remember { mutableStateOf(false) }
     var tickSec by remember { mutableLongStateOf(System.currentTimeMillis() / 1000L) }
 
@@ -129,17 +152,24 @@ fun VaultScreen(vm: LocketViewModel) {
 
         GlassSearchBar(
             query = query,
-            onQueryChange = { query = it },
+            onQueryChange = { q -> vm.updateUiState { it.copy(vaultQuery = q) } },
             placeholder = "جستجو در عنوان، نام کاربری یا سایت (نه رمز)...",
             modifier = Modifier.padding(horizontal = 16.dp)
         )
         Spacer(Modifier.height(8.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // M-11: FlowRow wraps instead of scrolling chips off-screen.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             listOf("ALL" to "همه", "LOGIN" to "ورود", "TOTP" to "کد یک‌بارمصرف", "TOKEN" to "توکن", "TRASH" to "سطل زباله").forEach { (id, lbl) ->
-                FilterChip(selected = filterTab == id, onClick = { filterTab = id }, label = { Text(lbl) }, modifier = Modifier.heightIn(min = 48.dp))
+                FilterChip(
+                    selected = filterTab == id,
+                    onClick = { vm.updateUiState { it.copy(vaultFilterTab = id) } },
+                    label = { Text(lbl) },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                )
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -167,7 +197,7 @@ fun VaultScreen(vm: LocketViewModel) {
                         isDuplicate = item.id in duplicateIds,
                         tickSec = tickSec,
                         revealEpoch = revealEpoch,
-                        onOpenDetail = { detailItem = item },
+                        onOpenDetail = { detailItemId = item.id },
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -205,10 +235,10 @@ fun VaultScreen(vm: LocketViewModel) {
                 decrypted?.secret?.let { vm.copySecret(item.title, it) }
             },
             onEdit = {
-                editingItem = item
-                detailItem = null
+                editingItemId = item.id
+                detailItemId = null
             },
-            onDismiss = { detailItem = null }
+            onDismiss = { detailItemId = null }
         )
     }
 
@@ -222,13 +252,13 @@ fun VaultScreen(vm: LocketViewModel) {
             AddVaultItemDialog(
                 existing = item,
                 initialDecrypted = decrypted,
-                onDismiss = { editingItem = null },
+                onDismiss = { editingItemId = null },
                 onSave = { kind, title, user, site, secret, notes, algo, digits, period, onErr ->
                     vm.saveVaultItem(
                         kind, title, user, site, secret, notes, algo, digits, period,
                         existing = item
                     ) { err ->
-                        if (err == null) editingItem = null else onErr(err.userMessageFa)
+                        if (err == null) editingItemId = null else onErr(err.userMessageFa)
                     }
                 }
             )
@@ -295,8 +325,8 @@ private fun VaultItemCard(
         else -> "ورود"
     }
     val kindTint = when (item.itemKind) {
-        "TOTP" -> LocketColors.IrisViolet
-        "TOKEN" -> LocketColors.AuroraMint
+        "TOTP" -> glass.violetText
+        "TOKEN" -> glass.mintText
         else -> MaterialTheme.colorScheme.primary
     }
 
@@ -378,7 +408,7 @@ private fun VaultItemCard(
                         Icon(
                             if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                             "علاقه‌مندی",
-                            tint = if (item.favorite) LocketColors.SolarAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (item.favorite) glass.amberText else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(onClick = { vm.trashVaultItem(item) }) {
@@ -535,11 +565,20 @@ internal fun AddVaultItemDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, TotpAlgorithm, Int, Int, (String) -> Unit) -> Unit
 ) {
-    // H-07: secrets live in remember, never rememberSaveable (saved state).
-    var kind by remember(existing?.id) { mutableStateOf(existing?.itemKind ?: "LOGIN") }
-    var title by remember(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
-    var user by remember(existing?.id) { mutableStateOf(existing?.usernameOrLabel.orEmpty()) }
-    var site by remember(existing?.id) { mutableStateOf(existing?.websiteOrApp.orEmpty()) }
+    // H-07/M-06: secrets live in remember, never rememberSaveable (saved
+    // state). Non-secret draft fields are saveable so rotation keeps them.
+    var kind by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.itemKind ?: "LOGIN")
+    }
+    var title by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.title.orEmpty())
+    }
+    var user by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.usernameOrLabel.orEmpty())
+    }
+    var site by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.websiteOrApp.orEmpty())
+    }
     var secret by remember(existing?.id) { mutableStateOf(initialDecrypted?.secret.orEmpty()) }
     var notes by remember(existing?.id) { mutableStateOf(initialDecrypted?.notes.orEmpty()) }
     var otpAuthUri by remember(existing?.id) { mutableStateOf("") }
@@ -562,16 +601,15 @@ internal fun AddVaultItemDialog(
             notes != initialDecrypted?.notes.orEmpty() || otpAuthUri.isNotBlank()
     }
 
-    AlertDialog(
+    LocketFullScreenEditor(
         onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
-        shape = LocketDialogShape,
         title = { Text(if (existing != null) "ویرایش مورد گاوصندوق" else "افزودن به گاوصندوق", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("LOGIN" to "ورود", "TOTP" to "TOTP", "TOKEN" to "توکن").forEach { (id, lbl) ->
                         FilterChip(selected = kind == id, onClick = { kind = id; errorText = null }, label = { Text(lbl) }, modifier = Modifier.heightIn(min = 48.dp))
                     }
@@ -609,7 +647,7 @@ internal fun AddVaultItemDialog(
                     testTag = "vault_secret_input"
                 )
                 if (kind == "TOTP") {
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(TotpAlgorithm.SHA1, TotpAlgorithm.SHA256, TotpAlgorithm.SHA512).forEach { a ->
                             FilterChip(selected = algo == a, onClick = { algo = a }, label = { Text(a.name) }, modifier = Modifier.heightIn(min = 48.dp))
                         }
@@ -663,8 +701,8 @@ private fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> U
 
     val strengthScore = (strength.score.coerceIn(0, 4) / 4f).coerceAtLeast(0.12f)
     val strengthColor = when (strength.score) {
-        4, 3 -> LocketColors.AuroraMint
-        2 -> LocketColors.SolarAmber
+        4, 3 -> LocalLocketGlass.current.mintText
+        2 -> LocalLocketGlass.current.amberText
         else -> MaterialTheme.colorScheme.error
     }
     val animStrength by animateFloatAsState(
@@ -711,7 +749,7 @@ private fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> U
                 }
                 Text("طول رمز: ${PersianFormat.formatInt(length.toInt())}")
                 Slider(value = length, onValueChange = { length = it; regen() }, valueRange = 8f..32f)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(selected = useUpper, onClick = { useUpper = !useUpper; regen() }, label = { Text("A-Z") }, modifier = Modifier.heightIn(min = 48.dp))
                     FilterChip(selected = useLower, onClick = { useLower = !useLower; regen() }, label = { Text("a-z") }, modifier = Modifier.heightIn(min = 48.dp))
                     FilterChip(selected = useDigits, onClick = { useDigits = !useDigits; regen() }, label = { Text("0-9") }, modifier = Modifier.heightIn(min = 48.dp))

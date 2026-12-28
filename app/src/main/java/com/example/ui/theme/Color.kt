@@ -59,6 +59,23 @@ object LocketColors {
     val WarningAmberLight = Color(0xFFB45309)
     val ErrorDarkFill = Color(0xFFBE123C)
 
+    // M-10: theme-specific accent *text/icon* tokens meeting WCAG AA
+    // 4.5:1 on their theme's surface. The luminous accents above
+    // (SolarAmber 2.15:1, AuroraMint 2.54:1, LiquidCyan 2.14:1 on white)
+    // are only for decorative fills/orbs, never for text on light.
+    val AmberTextLight = Color(0xFFB45309) // 5.02:1 on white
+    val AmberTextDark = Color(0xFFF59E0B) // 9.27:1 on MidnightVoid
+    val MintTextLight = Color(0xFF047857) // 5.48:1 on white
+    val MintTextDark = Color(0xFF34D399) // 10.35:1 on MidnightVoid
+    val CyanTextLight = Color(0xFF0369A1) // 5.93:1 on white
+    val CyanTextDark = Color(0xFF38BDF8) // 9.29:1 on MidnightVoid
+    val VioletTextLight = Color(0xFF6D28D9) // 7.10:1 on white
+    val VioletTextDark = Color(0xFFA78BFA) // 7.31:1 on MidnightVoid
+    val PrimaryDark = Color(0xFF60A5FA) // 7.83:1 on MidnightVoid (was 3.85:1)
+    val OnPrimaryDark = Color(0xFF0B1220) // 7.36:1 on PrimaryDark
+    val ErrorTextDark = Color(0xFFFB7185) // 7.40:1 on MidnightVoid (was 3.17:1)
+    val OnErrorDark = Color(0xFF4C0519) // 5.81:1 on ErrorTextDark
+
     // High-contrast text tokens
     val TextOnDark = Color(0xFFF8FAFC)
     val TextOnDarkMuted = Color(0xFF94A3B8)

@@ -93,11 +93,16 @@ fun LocketAmbientBackground(
 ) {
     val glass = LocalLocketGlass.current
     val animationsEnabled = rememberAnimationsEnabled()
-    val driftA: Float
-    val driftB: Float
+    // M-12: keep the animation *states* and read their values only inside
+    // the Canvas draw lambda below. Delegating (`val a by ...`) read them
+    // in composition, recomposing the whole background — and its content —
+    // on every frame. Now only the canvas redraws; the visual result is
+    // identical.
+    val driftAState: State<Float>
+    val driftBState: State<Float>
     if (animationsEnabled) {
         val infinite = rememberInfiniteTransition(label = "ambient_aurora")
-        val a by infinite.animateFloat(
+        driftAState = infinite.animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -106,7 +111,7 @@ fun LocketAmbientBackground(
             ),
             label = "orb_drift_a"
         )
-        val b by infinite.animateFloat(
+        driftBState = infinite.animateFloat(
             initialValue = 1f,
             targetValue = 0f,
             animationSpec = infiniteRepeatable(
@@ -115,11 +120,9 @@ fun LocketAmbientBackground(
             ),
             label = "orb_drift_b"
         )
-        driftA = a
-        driftB = b
     } else {
-        driftA = 0.25f
-        driftB = 0.75f
+        driftAState = remember { mutableFloatStateOf(0.25f) }
+        driftBState = remember { mutableFloatStateOf(0.75f) }
     }
 
     Box(
@@ -132,6 +135,9 @@ fun LocketAmbientBackground(
             )
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            // Draw-phase reads (M-12): invalidates drawing, not composition.
+            val driftA = driftAState.value
+            val driftB = driftBState.value
             val c1 = Offset(
                 x = size.width * (0.76f + 0.14f * driftA),
                 y = size.height * (0.08f + 0.08f * driftB)
@@ -364,6 +370,69 @@ fun LocketPrimaryButton(
     }
 }
 
+/**
+ * M-06: full-screen editor surface replacing large AlertDialogs for the
+ * note/reminder/debt/vault/SMS-import editors. Same slot shape as
+ * AlertDialog (title / text / confirm / dismiss) so call sites only change
+ * the function name, but the editor gets the whole screen: fields are not
+ * squeezed into a dialog at fontScale 1.5 or on a 360dp-wide phone, and
+ * the actions stay pinned below the scrolling content.
+ */
+@Composable
+fun LocketFullScreenEditor(
+    onDismissRequest: () -> Unit,
+    title: @Composable () -> Unit,
+    text: @Composable () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null
+) {
+    Dialog(
+        onDismissRequest = onDismissRequest,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground
+        ) {
+            LocketAmbientBackground {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(modifier = Modifier.weight(1f)) { title() }
+                        IconButton(onClick = onDismissRequest) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "بستن ویرایشگر"
+                            )
+                        }
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) { text() }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(
+                            8.dp, Alignment.End
+                        ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        dismissButton?.invoke()
+                        confirmButton()
+                    }
+                }
+            }
+        }
+    }
+}
+
 /** Clean frosted colors for OutlinedTextField matching Locket's glass system. */
 @Composable
 fun locketTextFieldColors(): TextFieldColors {
@@ -391,7 +460,7 @@ fun GlassSearchBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(glass.glassSurface)
             .border(
@@ -459,11 +528,16 @@ fun LiquidSegmentedControl(
     if (options.isEmpty()) return
     val glass = LocalLocketGlass.current
     val safeIndex = selectedIndex.coerceIn(0, options.lastIndex)
+    // M-11: height grows with the system font scale instead of clipping
+    // labels at fontScale 1.5 (the sliding thumb needs a definite height,
+    // so this is a scaled height rather than a bare heightIn).
+    val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val controlHeight = (48f * fontScale.coerceIn(1f, 1.6f)).dp
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(controlHeight)
             .clip(RoundedCornerShape(24.dp))
             .background(if (glass.isDark) Color(0x18FFFFFF) else Color(0xE6E4ECF7))
             .border(
@@ -508,7 +582,9 @@ fun LiquidSegmentedControl(
             options.forEachIndexed { idx, label ->
                 val isSelected = idx == safeIndex
                 val textColor by animateColorAsState(
-                    targetValue = if (isSelected) Color.White
+                    // M-10: onPrimary, not hard-coded white (dark primary
+                    // is now light; white on it was 2.54:1).
+                    targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.colorScheme.onSurfaceVariant,
                     animationSpec = LocketMotion.snappySpring(),
                     label = "segmented_text_color"
@@ -534,9 +610,11 @@ fun LiquidSegmentedControl(
                         style = MaterialTheme.typography.labelMedium,
                         color = textColor,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1,
+                        // M-11: wrap instead of clipping at large font scales.
+                        maxLines = 2,
+                        textAlign = TextAlign.Center,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -701,7 +779,12 @@ fun LiquidPillNavBar(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .height(72.dp)
+                // M-11: grows with font scale (definite height for the
+                // sliding capsule's fillMaxHeight).
+                .height(
+                    (72f * androidx.compose.ui.platform.LocalDensity.current
+                        .fontScale.coerceIn(1f, 1.4f)).dp
+                )
                 .drawBehind {
                     drawRoundRect(
                         color = glass.shadowColor.copy(alpha = if (glass.isDark) 0.45f else 0.16f),
@@ -1191,7 +1274,7 @@ fun LocketMarkBadge(
         Icon(
             imageVector = Icons.Rounded.Lock,
             contentDescription = "نشان لاکت",
-            tint = Color.White,
+            tint = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.size(size * 0.50f)
         )
     }

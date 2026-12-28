@@ -32,6 +32,20 @@ interface AccountingDao {
     @Query("SELECT * FROM bank_accounts WHERE id = :id LIMIT 1")
     suspend fun findBankAccountById(id: String): BankAccountEntity?
 
+    /** M-03: lookup by the unique (accountId, bankId, maskedTail) key, tombstones included. */
+    @Query("SELECT * FROM bank_accounts WHERE accountId = :accountId AND bankId = :bankId AND maskedTail = :maskedTail LIMIT 1")
+    suspend fun findBankAccountByKey(accountId: String, bankId: String, maskedTail: String): BankAccountEntity?
+
+    /** M-04: tombstone-inclusive lookups for sync conflict resolution. */
+    @Query("SELECT * FROM bank_senders WHERE accountId = :accountId")
+    suspend fun getSendersIncludingDeleted(accountId: String): List<BankSenderEntity>
+
+    @Query("SELECT * FROM bank_accounts WHERE accountId = :accountId")
+    suspend fun getBankAccountsIncludingDeleted(accountId: String): List<BankAccountEntity>
+
+    @Query("SELECT * FROM tx_categories WHERE accountId = :accountId")
+    suspend fun getCategoriesIncludingDeleted(accountId: String): List<CategoryEntity>
+
     @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 AND pendingApproval = 0 ORDER BY occurredAt DESC")
     fun observeTransactions(accountId: String): Flow<List<BankTransactionEntity>>
 
@@ -263,6 +277,9 @@ interface SyncDao {
 
     @Query("SELECT lastPulledSeq FROM sync_meta WHERE accountId = :accountId LIMIT 1")
     suspend fun getLastPulledSeq(accountId: String): Long?
+
+    @Query("SELECT * FROM sync_meta WHERE accountId = :accountId LIMIT 1")
+    suspend fun getMeta(accountId: String): SyncMetaEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMeta(meta: SyncMetaEntity)

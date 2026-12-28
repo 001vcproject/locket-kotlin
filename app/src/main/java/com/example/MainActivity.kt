@@ -98,9 +98,14 @@ class MainActivity : FragmentActivity() {
                 vm.selectTab("accounting")
             }
         }
-        when (intent.getStringExtra(LocketNotifications.EXTRA_NAV_TARGET)) {
-            "tx_detail" -> vm.selectTab("accounting")
-            "notebook_reminders" -> vm.selectTab("notebook")
+        // M-07: notification taps carry their item target, not just a tab.
+        val navTarget = intent.getStringExtra(LocketNotifications.EXTRA_NAV_TARGET)
+        if (navTarget != null) {
+            vm.navigate(
+                navTarget,
+                intent.getStringExtra(LocketNotifications.EXTRA_TX_ID)
+                    ?: intent.getStringExtra(LocketNotifications.EXTRA_REMINDER_ID)
+            )
         }
     }
 }
@@ -212,11 +217,18 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                             },
                             label = "main_tab_transition"
                         ) { tab ->
-                            val renderer = vm.container.moduleRegistry.screenFor(tab)
-                            if (renderer != null) {
-                                renderer()
-                            } else {
-                                HomeScreen(vm, { showSearchDialog = true }, { showAlertsDialog = true })
+                            // M-06: keep each tab's saveable state (drafts,
+                            // filters, open editors) alive across tab
+                            // switches instead of disposing it.
+                            val saveableStateHolder =
+                                androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+                            saveableStateHolder.SaveableStateProvider(tab) {
+                                val renderer = vm.container.moduleRegistry.screenFor(tab)
+                                if (renderer != null) {
+                                    renderer()
+                                } else {
+                                    HomeScreen(vm, { showSearchDialog = true }, { showAlertsDialog = true })
+                                }
                             }
                         }
 
@@ -231,7 +243,10 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
             }
 
             if (showSearchDialog) {
-                var query by remember { mutableStateOf("") }
+                // M-06: the query lives in the ViewModel, so rotation or
+                // closing/reopening search does not lose it.
+                val uiState by vm.uiState.collectAsStateWithLifecycle()
+                val query = uiState.globalSearchQuery
                 var hits by remember { mutableStateOf<List<com.example.ui.SearchHit>>(emptyList()) }
                 // C-06: search hits come from DAO queries (suspend), not from
                 // tab-collected StateFlows, so unvisited tabs still match.
@@ -246,7 +261,9 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             GlassSearchBar(
                                 query = query,
-                                onQueryChange = { query = it },
+                                onQueryChange = { q ->
+                                    vm.updateUiState { it.copy(globalSearchQuery = q) }
+                                },
                                 placeholder = "تراکنش، یادداشت، یادآور یا عنوان گاوصندوق..."
                             )
                             if (query.isBlank()) {
@@ -274,7 +291,8 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                                                 badgeTint = MaterialTheme.colorScheme.primary,
                                                 showChevron = true,
                                                 onClick = {
-                                                    vm.selectTab(hit.targetRoute)
+                                                    // M-07: open the item, not just its tab.
+                                                    vm.navigate(hit.deepLink)
                                                     showSearchDialog = false
                                                 }
                                             )
@@ -324,10 +342,8 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                                             badgeTint = MaterialTheme.colorScheme.primary,
                                             showChevron = true,
                                             onClick = {
-                                                when {
-                                                    a.targetRoute.startsWith("accounting") -> vm.selectTab("accounting")
-                                                    a.targetRoute.startsWith("notebook") -> vm.selectTab("notebook")
-                                                }
+                                                // M-07: alert target route + item id.
+                                                vm.navigate(a.targetRoute, a.targetId)
                                                 showAlertsDialog = false
                                             }
                                         )

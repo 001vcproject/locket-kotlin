@@ -7,8 +7,12 @@ import com.example.core.util.AppResult
 import com.example.core.util.JalaliCalendar
 import com.example.core.util.Money
 import com.example.core.util.PersianFormat
+import androidx.room.withTransaction
+import com.example.core.data.LocketDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -74,8 +78,33 @@ class AccountingRepository(
     private val accountingDao: AccountingDao,
     private val alertsDao: AlertsDao,
     val smsSource: SmsSource = CompliantUserProvidedSmsSource(),
-    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null
+    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
+    /**
+     * M-03: the database handle used to run [importMessages] in one Room
+     * transaction. Production (AppContainer) always passes it; unit tests
+     * that construct the repository from DAOs alone still get the Mutex
+     * serialization, and the Phase 3 tests pass the database explicitly.
+     */
+    private val database: LocketDatabase? = null
 ) {
+    // M-03: imports (direct SMS, share/paste, file, inbox scan) must never
+    // interleave: concurrent batches read the same sender/account caches
+    // and could create duplicate bank accounts or lose sender updates.
+    private val importMutex = Mutex()
+
+    /**
+     * M-03: while an import transaction is open, sync records are collected
+     * in [deferred] and flushed only after commit, so a rolled-back batch
+     * never enqueues sync records for rows that do not exist. The collector
+     * is passed explicitly (never a shared field), so unrelated concurrent
+     * writes keep emitting immediately.
+     */
+    private suspend fun emitSyncRecord(
+        record: PlainSyncRecord,
+        deferred: MutableList<PlainSyncRecord>? = null
+    ) {
+        if (deferred != null) deferred.add(record) else onRecordChanged?.invoke(record)
+    }
     private val _importProgress = MutableStateFlow(ImportProgress())
     val importProgress: StateFlow<ImportProgress> = _importProgress.asStateFlow()
 
@@ -90,11 +119,14 @@ class AccountingRepository(
     fun observeReviewQueue(accountId: String): Flow<List<ReviewQueueEntity>> = accountingDao.observeReviewQueue(accountId)
     fun observeDiscrepancies(accountId: String): Flow<List<DiscrepancyEntity>> = accountingDao.observeDiscrepancies(accountId)
 
-    suspend fun ensureDefaultCategories(accountId: String) {
+    suspend fun ensureDefaultCategories(
+        accountId: String,
+        deferred: MutableList<PlainSyncRecord>? = null
+    ) {
         if (accountingDao.getCategoriesOnce(accountId).isEmpty()) {
             val defaults = DefaultCategories.createDefaults(accountId, System.currentTimeMillis())
             accountingDao.upsertCategories(defaults)
-            defaults.forEach { onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(it)) }
+            defaults.forEach { emitSyncRecord(SyncRecordSerializer.fromCategory(it), deferred) }
         }
     }
 
@@ -138,8 +170,46 @@ class AccountingRepository(
         autoSuggest: Boolean,
         fullHistory: Boolean = false,
         onTxRecorded: ((BankTransactionEntity) -> Unit)? = null
+    ): ImportProgress = importMutex.withLock {
+        // M-03: one serialized, atomic batch. A failure mid-batch rolls the
+        // whole import back instead of leaving half-imported senders,
+        // accounts and transactions behind. Explicit user cancellation
+        // still returns normally and commits what was processed, exactly
+        // as before.
+        val deferredRecords = mutableListOf<PlainSyncRecord>()
+        val deferredTxs = mutableListOf<BankTransactionEntity>()
+        val result = if (database != null) {
+            database.withTransaction {
+                importMessagesLocked(
+                    accountId, messages, windowSinceMillis,
+                    detectInternalTransfers, autoSuggest, fullHistory,
+                    deferredRecords, deferredTxs
+                )
+            }
+        } else {
+            importMessagesLocked(
+                accountId, messages, windowSinceMillis,
+                detectInternalTransfers, autoSuggest, fullHistory,
+                deferredRecords, deferredTxs
+            )
+        }
+        // Committed: now it is safe to enqueue sync records and notify.
+        deferredRecords.forEach { onRecordChanged?.invoke(it) }
+        deferredTxs.forEach { onTxRecorded?.invoke(it) }
+        result
+    }
+
+    private suspend fun importMessagesLocked(
+        accountId: String,
+        messages: List<RawSmsInput>,
+        windowSinceMillis: Long,
+        detectInternalTransfers: Boolean,
+        autoSuggest: Boolean,
+        fullHistory: Boolean,
+        deferredRecords: MutableList<PlainSyncRecord>,
+        deferredTxs: MutableList<BankTransactionEntity>
     ): ImportProgress {
-        ensureDefaultCategories(accountId)
+        ensureDefaultCategories(accountId, deferredRecords)
         cancelRequested = false
         val filtered = messages.filter { it.receivedAtMillis >= windowSinceMillis }
         val foundBanks = linkedSetOf<String>()
@@ -221,27 +291,42 @@ class AccountingRepository(
                             SenderDecision.KEEP_REJECTED -> "REJECTED"
                             SenderDecision.PENDING -> existingSender?.status ?: "PENDING"
                         }
-                        val senderEntity = BankSenderEntity(
-                            id = existingSender?.id ?: UUID.randomUUID().toString(),
+                        // M-01: copy() the existing row and increment its
+                        // version. Rebuilding the entity reset version to 1,
+                        // so sync conflict resolution treated every sender
+                        // update as the oldest possible revision.
+                        val senderEntity = (existingSender ?: BankSenderEntity(
+                            id = UUID.randomUUID().toString(),
                             accountId = accountId,
                             senderAddress = sms.sender,
+                            bankId = parsed.bankId,
+                            status = status,
+                            createdAt = now,
+                            updatedAt = now,
+                            version = 0L
+                        )).copy(
                             bankId = existingSender?.bankId ?: parsed.bankId,
                             status = status,
-                            autoApproved = existingSender?.autoApproved ?: (decision == SenderDecision.AUTO_APPROVE),
-                            lastBalanceRial = parsed.resultingBalanceRial ?: existingSender?.lastBalanceRial,
+                            autoApproved = existingSender?.autoApproved
+                                ?: (decision == SenderDecision.AUTO_APPROVE),
+                            lastBalanceRial = parsed.resultingBalanceRial
+                                ?: existingSender?.lastBalanceRial,
                             lastAmountRial = parsed.amountRial,
                             lastDirection = parsed.direction.name,
-                            lastMessageAt = maxOf(parsed.occurredAtMillis, existingSender?.lastMessageAt ?: 0L),
+                            lastMessageAt = maxOf(
+                                parsed.occurredAtMillis,
+                                existingSender?.lastMessageAt ?: 0L
+                            ),
                             messageCount = (existingSender?.messageCount ?: 0) + 1,
                             maskedTail = parsed.maskedTail ?: existingSender?.maskedTail,
-                            createdAt = existingSender?.createdAt ?: now,
-                            updatedAt = now
+                            updatedAt = now,
+                            version = (existingSender?.version ?: 0L) + 1L
                         )
                         accountingDao.upsertSender(senderEntity)
                         cachedSendersByAddr[sms.sender] = senderEntity
                         val existingIdx = cachedSenders.indexOfFirst { it.senderAddress == sms.sender }
                         if (existingIdx >= 0) cachedSenders[existingIdx] = senderEntity else cachedSenders.add(senderEntity)
-                        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(senderEntity))
+                        emitSyncRecord(SyncRecordSerializer.fromSender(senderEntity), deferredRecords)
 
                         if (status == "PENDING" && existingSender == null) {
                             val bankName = IranianBanks.byId(parsed.bankId).nameFa
@@ -271,7 +356,8 @@ class AccountingRepository(
                                     bankId = parsed.bankId,
                                     maskedTail = parsed.maskedTail,
                                     now = now,
-                                    cache = cachedBankAccountsByKey
+                                    cache = cachedBankAccountsByKey,
+                                    deferred = deferredRecords
                                 )
                                 if (!isPending) {
                                     touchedAccountIds.add(bankAccount.id)
@@ -321,8 +407,12 @@ class AccountingRepository(
                                 if (inserted != -1L) {
                                     if (!isPending) {
                                         added++
-                                        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(entity))
-                                        onTxRecorded?.invoke(entity)
+                                        emitSyncRecord(
+                                            SyncRecordSerializer.fromTransaction(entity),
+                                            deferredRecords
+                                        )
+                                        // M-03: notify only after the batch commits.
+                                        deferredTxs.add(entity)
                                     }
                                 } else {
                                     dupes++
@@ -341,11 +431,11 @@ class AccountingRepository(
 
             // Reconcile every touched account & always keep latest bank-stated balance
             for (baId in touchedAccountIds) {
-                reconcileBankAccount(accountId, baId, fullHistory = fullHistory)
+                reconcileBankAccount(accountId, baId, fullHistory, deferredRecords)
             }
 
             if (detectInternalTransfers) {
-                runInternalTransferDetection(accountId)
+                runInternalTransferDetection(accountId, deferredRecords)
             }
 
             val done = ImportProgress(
@@ -361,7 +451,12 @@ class AccountingRepository(
         }
     }
 
-    suspend fun reconcileBankAccount(accountId: String, bankAccountId: String, fullHistory: Boolean = false) {
+    suspend fun reconcileBankAccount(
+        accountId: String,
+        bankAccountId: String,
+        fullHistory: Boolean = false,
+        deferred: MutableList<PlainSyncRecord>? = null
+    ) {
         val txs = accountingDao.getAccountTransactionsOnce(accountId, bankAccountId)
         val (latestBalance, discrepancies) = ReconciliationEngine.reconcileAccount(bankAccountId, txs, fullHistory)
         val bankAcc = accountingDao.getBankAccountsOnce(accountId).firstOrNull { it.id == bankAccountId }
@@ -374,7 +469,7 @@ class AccountingRepository(
                 version = bankAcc.version + 1
             )
             accountingDao.upsertBankAccount(updatedAcc)
-            onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(updatedAcc))
+            emitSyncRecord(SyncRecordSerializer.fromBankAccount(updatedAcc), deferred)
         }
         val now = System.currentTimeMillis()
         for (d in discrepancies) {
@@ -410,7 +505,10 @@ class AccountingRepository(
         }
     }
 
-    suspend fun runInternalTransferDetection(accountId: String) {
+    suspend fun runInternalTransferDetection(
+        accountId: String,
+        deferred: MutableList<PlainSyncRecord>? = null
+    ) {
         val allTxs = accountingDao.getTransactionsOnce(accountId)
         val matches = ReconciliationEngine.detectInternalTransfers(allTxs)
         val txMap = allTxs.associateBy { it.id }
@@ -435,8 +533,8 @@ class AccountingRepository(
             )
             accountingDao.upsertTransaction(outUpdated)
             accountingDao.upsertTransaction(inUpdated)
-            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(outUpdated))
-            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(inUpdated))
+            emitSyncRecord(SyncRecordSerializer.fromTransaction(outUpdated), deferred)
+            emitSyncRecord(SyncRecordSerializer.fromTransaction(inUpdated), deferred)
         }
     }
 
@@ -454,7 +552,7 @@ class AccountingRepository(
             version = tx.version + 1
         )
         accountingDao.upsertTransaction(updatedTx)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedTx))
+        emitSyncRecord(SyncRecordSerializer.fromTransaction(updatedTx))
         if (pair != null) {
             val updatedPair = pair.copy(
                 isInternalTransfer = false,
@@ -465,7 +563,7 @@ class AccountingRepository(
                 version = pair.version + 1
             )
             accountingDao.upsertTransaction(updatedPair)
-            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updatedPair))
+            emitSyncRecord(SyncRecordSerializer.fromTransaction(updatedPair))
         }
     }
 
@@ -484,7 +582,11 @@ class AccountingRepository(
             direction = "NEUTRAL",
             amountRial = discrepancy.differenceRial,
             resultingBalanceRial = discrepancy.bankStatedBalanceRial,
-            occurredAt = now,
+            // M-02: stamp the adjustment at the moment the discrepancy was
+            // detected (the bank-stated balance it carries belongs to that
+            // point in the chain). Stamping it now() made the old balance
+            // look like the newest one and corrupted the latest balance.
+            occurredAt = discrepancy.detectedAt,
             arrivalAt = now,
             txType = "ADJUSTMENT",
             channel = "تعدیل تراز",
@@ -496,7 +598,7 @@ class AccountingRepository(
             updatedAt = now
         )
         accountingDao.upsertTransaction(adjTx)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(adjTx))
+        emitSyncRecord(SyncRecordSerializer.fromTransaction(adjTx))
         accountingDao.upsertDiscrepancy(discrepancy.copy(resolved = true, adjustmentTxId = adjId))
     }
 
@@ -504,7 +606,7 @@ class AccountingRepository(
         val now = System.currentTimeMillis()
         val updated = sender.copy(status = "APPROVED", autoApproved = false, updatedAt = now, version = sender.version + 1)
         accountingDao.upsertSender(updated)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
+        emitSyncRecord(SyncRecordSerializer.fromSender(updated))
 
         // T08: Activate any parsed transactions that arrived while this sender was PENDING
         val pendingTxs = accountingDao.getPendingTransactionsForSender(sender.accountId, sender.senderAddress)
@@ -530,14 +632,14 @@ class AccountingRepository(
     suspend fun rejectSender(sender: BankSenderEntity) {
         val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
         accountingDao.upsertSender(updated)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
+        emitSyncRecord(SyncRecordSerializer.fromSender(updated))
         accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
     }
 
     suspend fun revokeSender(sender: BankSenderEntity) {
         val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
         accountingDao.upsertSender(updated)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
+        emitSyncRecord(SyncRecordSerializer.fromSender(updated))
         accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
     }
 
@@ -574,7 +676,7 @@ class AccountingRepository(
                 updatedAt = now
             )
             accountingDao.insertTransactionIgnore(tx)
-            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(tx))
+            emitSyncRecord(SyncRecordSerializer.fromTransaction(tx))
             reconcileBankAccount(item.accountId, bankAccount.id, fullHistory = false)
         }
         accountingDao.upsertReviewItem(item.copy(resolved = true))
@@ -583,7 +685,7 @@ class AccountingRepository(
     suspend fun updateBankAccount(account: BankAccountEntity) {
         val updated = account.copy(updatedAt = System.currentTimeMillis(), version = account.version + 1)
         accountingDao.upsertBankAccount(updated)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(updated))
+        emitSyncRecord(SyncRecordSerializer.fromBankAccount(updated))
     }
 
     suspend fun updateTransactionDetails(
@@ -600,7 +702,7 @@ class AccountingRepository(
             version = tx.version + 1
         )
         accountingDao.upsertTransaction(updated)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(updated))
+        emitSyncRecord(SyncRecordSerializer.fromTransaction(updated))
         if (learnRule && categoryId != null && tx.merchantOrCounterparty.isNotBlank()) {
             val key = PersianFormat.searchKey(tx.merchantOrCounterparty)
             val existing = accountingDao.getSuggestionRules(tx.accountId).firstOrNull { it.matchKey == key }
@@ -634,7 +736,7 @@ class AccountingRepository(
             updatedAt = System.currentTimeMillis()
         )
         accountingDao.upsertCategory(entity)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(entity))
+        emitSyncRecord(SyncRecordSerializer.fromCategory(entity))
         return AppResult.Ok(entity)
     }
 
@@ -642,14 +744,14 @@ class AccountingRepository(
         if (newName.trim().isNotEmpty()) {
             val updated = cat.copy(nameFa = newName.trim(), updatedAt = System.currentTimeMillis(), version = cat.version + 1)
             accountingDao.upsertCategory(updated)
-            onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(updated))
+            emitSyncRecord(SyncRecordSerializer.fromCategory(updated))
         }
     }
 
     suspend fun toggleCategoryHidden(cat: CategoryEntity) {
         val updated = cat.copy(hidden = !cat.hidden, updatedAt = System.currentTimeMillis(), version = cat.version + 1)
         accountingDao.upsertCategory(updated)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromCategory(updated))
+        emitSyncRecord(SyncRecordSerializer.fromCategory(updated))
     }
 
     /** Computes an exact Jalali monthly report using exact Rial sums (converted to Toman ONLY at display). */
@@ -725,11 +827,19 @@ class AccountingRepository(
         bankId: String,
         maskedTail: String?,
         now: Long,
-        cache: MutableMap<String, BankAccountEntity>
+        cache: MutableMap<String, BankAccountEntity>,
+        deferred: MutableList<PlainSyncRecord>? = null
     ): BankAccountEntity {
         val tail = maskedTail?.takeLast(4).orEmpty().ifBlank { "0000" }
         val key = "$bankId|$tail"
         cache[key]?.let { return it }
+        // M-03: the unique (accountId, bankId, maskedTail) index is the
+        // last line of defence; look the row up before inserting so a
+        // cache miss can never create a duplicate account.
+        accountingDao.findBankAccountByKey(accountId, bankId, tail)?.let {
+            cache[key] = it
+            return it
+        }
         val bank = IranianBanks.byId(bankId)
         val created = BankAccountEntity(
             id = UUID.randomUUID().toString(),
@@ -743,7 +853,7 @@ class AccountingRepository(
         )
         accountingDao.upsertBankAccount(created)
         cache[key] = created
-        onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(created))
+        emitSyncRecord(SyncRecordSerializer.fromBankAccount(created), deferred)
         return created
     }
 
@@ -769,7 +879,7 @@ class AccountingRepository(
             updatedAt = now
         )
         accountingDao.upsertBankAccount(created)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(created))
+        emitSyncRecord(SyncRecordSerializer.fromBankAccount(created))
         return created
     }
 

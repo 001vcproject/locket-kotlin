@@ -133,7 +133,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         ) {
                             Text(
                                 text = profile?.avatarInitial.orEmpty().ifBlank { "ل" },
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 18.sp
                             )
@@ -326,30 +326,38 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                     QuickActionTile(
                         icon = Icons.Rounded.AddComment,
                         label = "پیامک",
-                        tint = LocketColors.LiquidCyan,
+                        tint = glass.cyanText,
                         modifier = Modifier.weight(1f),
-                        onClick = { vm.selectTab("accounting") }
+                        onClick = { vm.navigate(com.example.ui.LocketDeepLink.AccountingImport) }
                     )
                     QuickActionTile(
                         icon = Icons.AutoMirrored.Rounded.MenuBook,
                         label = "یادداشت",
-                        tint = LocketColors.AuroraMint,
+                        tint = glass.mintText,
                         modifier = Modifier.weight(1f),
-                        onClick = { vm.selectTab("notebook") }
+                        onClick = {
+                            vm.navigate(
+                                com.example.ui.LocketDeepLink.NotebookNotes(createNew = true)
+                            )
+                        }
                     )
                     QuickActionTile(
                         icon = Icons.Rounded.Alarm,
                         label = "یادآور",
-                        tint = LocketColors.SolarAmber,
+                        tint = glass.amberText,
                         modifier = Modifier.weight(1f),
-                        onClick = { vm.selectTab("notebook") }
+                        onClick = {
+                            vm.navigate(
+                                com.example.ui.LocketDeepLink.NotebookReminders(createNew = true)
+                            )
+                        }
                     )
                     QuickActionTile(
                         icon = Icons.Rounded.Shield,
                         label = "گاوصندوق",
-                        tint = LocketColors.IrisViolet,
+                        tint = glass.violetText,
                         modifier = Modifier.weight(1f),
-                        onClick = { vm.selectTab("vault") }
+                        onClick = { vm.navigate(com.example.ui.LocketDeepLink.Vault()) }
                     )
                 }
             }
@@ -427,7 +435,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                                     )
                                 },
                                 showChevron = true,
-                                onClick = { vm.selectTab(item.targetRoute) }
+                                onClick = { vm.navigate(item.targetRoute) }
                             )
                             if (idx < attentionItems.lastIndex) LocketListDivider()
                         }
@@ -487,7 +495,11 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                     )
                                 },
-                                onClick = { vm.selectTab("accounting") }
+                                onClick = {
+                                    vm.navigate(
+                                        com.example.ui.LocketDeepLink.AccountingTransaction(tx.id)
+                                    )
+                                }
                             )
                             if (idx < recent.lastIndex) LocketListDivider()
                         }

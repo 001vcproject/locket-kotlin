@@ -106,8 +106,19 @@ class AppContainer(val appContext: Context) {
                 accountingDao = db.accountingDao(),
                 alertsDao = db.alertsDao(),
                 smsSource = DirectAndroidSmsSource(appContext),
-                onRecordChanged = syncHook
+                onRecordChanged = syncHook,
+                // M-03: imports run in one Room transaction.
+                database = db
             )
+            // M-04: reminder writes from broadcast receivers (fire, snooze,
+            // boot reconcile) enqueue sync records through the same hook
+            // the repositories use, instead of writing the DAO silently.
+            com.example.core.notifications.LocketNotifications.onReminderChanged =
+                { reminder ->
+                    enqueueIfUnlocked(
+                        SyncRecordSerializer.fromReminder(reminder)
+                    )
+                }
             notebookRepository = NotebookRepository(
                 notebookDao = db.notebookDao(),
                 accountingDao = db.accountingDao(),
@@ -134,6 +145,7 @@ class AppContainer(val appContext: Context) {
 
     /** Closes the encrypted database handle and drops repository references on lock/sign-out. */
     fun closeAndLockDatabase() {
+        com.example.core.notifications.LocketNotifications.onReminderChanged = null
         accountingRepository = null
         notebookRepository = null
         vaultRepository = null

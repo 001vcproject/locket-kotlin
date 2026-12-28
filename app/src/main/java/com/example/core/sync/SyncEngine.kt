@@ -59,6 +59,15 @@ interface SyncOutboxStore {
     suspend fun setLastPulledAt(accountId: String, timestamp: Long)
     suspend fun getLastPulledSeq(accountId: String): Long
     suspend fun setLastPulledSeq(accountId: String, seq: Long, timestamp: Long)
+
+    /** M-04: server_seq values already delivered in the overlap window. */
+    suspend fun getRecentPulledSeqs(accountId: String): Set<Long>
+    suspend fun setPullState(
+        accountId: String,
+        seq: Long,
+        timestamp: Long,
+        recentPulledSeqs: Set<Long>
+    )
 }
 
 /** Room-backed persistent encrypted outbox surviving process restarts inside SQLCipher DB. */
@@ -138,15 +147,47 @@ class RoomSyncOutboxStore(
         syncDaoProvider()?.getLastPulledAt(accountId) ?: 0L
 
     override suspend fun setLastPulledAt(accountId: String, timestamp: Long) {
-        val seq = getLastPulledSeq(accountId)
-        syncDaoProvider()?.upsertMeta(SyncMetaEntity(accountId, timestamp, seq))
+        val dao = syncDaoProvider() ?: return
+        val existing = dao.getMeta(accountId)
+        dao.upsertMeta(
+            SyncMetaEntity(
+                accountId, timestamp,
+                existing?.lastPulledSeq ?: 0L,
+                existing?.recentPulledSeqs ?: ""
+            )
+        )
     }
 
     override suspend fun getLastPulledSeq(accountId: String): Long =
         syncDaoProvider()?.getLastPulledSeq(accountId) ?: 0L
 
     override suspend fun setLastPulledSeq(accountId: String, seq: Long, timestamp: Long) {
-        syncDaoProvider()?.upsertMeta(SyncMetaEntity(accountId, timestamp, seq))
+        val dao = syncDaoProvider() ?: return
+        val existing = dao.getMeta(accountId)
+        dao.upsertMeta(
+            SyncMetaEntity(accountId, timestamp, seq, existing?.recentPulledSeqs ?: "")
+        )
+    }
+
+    override suspend fun getRecentPulledSeqs(accountId: String): Set<Long> =
+        syncDaoProvider()?.getMeta(accountId)?.recentPulledSeqs
+            ?.split(",")
+            ?.mapNotNull { it.trim().toLongOrNull() }
+            ?.toSet()
+            ?: emptySet()
+
+    override suspend fun setPullState(
+        accountId: String,
+        seq: Long,
+        timestamp: Long,
+        recentPulledSeqs: Set<Long>
+    ) {
+        syncDaoProvider()?.upsertMeta(
+            SyncMetaEntity(
+                accountId, timestamp, seq,
+                recentPulledSeqs.sorted().joinToString(",")
+            )
+        )
     }
 }
 
@@ -156,6 +197,7 @@ class InMemorySyncOutboxStore : SyncOutboxStore {
     private val quarantine = linkedMapOf<String, Pair<String, QuarantinedRecord>>()
     private val watermarks = mutableMapOf<String, Long>()
     private val seqWatermarks = mutableMapOf<String, Long>()
+    private val recentSeqs = mutableMapOf<String, Set<Long>>()
 
     override suspend fun upsertOutbox(envelope: EncryptedEnvelope, enqueuedAt: Long) {
         outbox["${envelope.accountId}|${envelope.recordType}|${envelope.recordId}"] = enqueuedAt to envelope
@@ -210,6 +252,20 @@ class InMemorySyncOutboxStore : SyncOutboxStore {
     override suspend fun setLastPulledSeq(accountId: String, seq: Long, timestamp: Long) {
         seqWatermarks[accountId] = seq
         watermarks[accountId] = timestamp
+    }
+
+    override suspend fun getRecentPulledSeqs(accountId: String): Set<Long> =
+        recentSeqs[accountId] ?: emptySet()
+
+    override suspend fun setPullState(
+        accountId: String,
+        seq: Long,
+        timestamp: Long,
+        recentPulledSeqs: Set<Long>
+    ) {
+        seqWatermarks[accountId] = seq
+        watermarks[accountId] = timestamp
+        recentSeqs[accountId] = recentPulledSeqs
     }
 }
 
@@ -341,19 +397,43 @@ class SyncEngine(
             }
         }
 
-        // Pull and decrypt remote records using paginated monotonic serverSeq cursor (T14)
+        // Pull and decrypt remote records using paginated monotonic serverSeq cursor (T14).
+        // M-04 commit-order gaps: server_seq is allocated by a sequence
+        // before commit, so a record with seq 11 can become visible while
+        // seq 10 is still in flight; advancing the cursor straight to 11
+        // would lose seq 10 forever. Each pull therefore re-reads an
+        // overlap window behind the stored cursor. Re-delivered records
+        // are harmless: the applier treats an identical version/timestamp
+        // as a no-op. (A gap wider than the overlap window — more than
+        // PULL_OVERLAP_SEQ newer records committed before the next sync —
+        // can still be missed; closing that fully needs a server-side
+        // commit timestamp, deferred with the Supabase connection.)
         var watermark = outboxStore.getLastPulledAt(accountId)
-        var seqCursor = outboxStore.getLastPulledSeq(accountId)
+        val storedSeqCursor = outboxStore.getLastPulledSeq(accountId)
+        var seqCursor = storedSeqCursor
+        var pullCursor = pullStartSeq(storedSeqCursor)
+        val seenSeqs = outboxStore.getRecentPulledSeqs(accountId).toMutableSet()
         val pulledPlain = mutableListOf<PlainSyncRecord>()
         var pageLoops = 0
-        while (pageLoops < 100) {
+        while (pageLoops < 400) {
             pageLoops++
-            when (val pullRes = remoteStore.pullSinceSeq(accountId, deviceId, seqCursor, batchSize)) {
+            when (val pullRes = remoteStore.pullSinceSeq(accountId, deviceId, pullCursor, batchSize)) {
                 is AppResult.Ok -> {
                     val page = pullRes.value
                     if (page.isEmpty()) break
                     var advanced = false
                     for (env in page) {
+                        // M-04: already-delivered seqs inside the overlap
+                        // window are skipped; only missing (gap) records
+                        // and genuinely new ones are surfaced.
+                        if (env.serverSeq > 0L && env.serverSeq in seenSeqs) {
+                            if (env.serverSeq > pullCursor) {
+                                pullCursor = env.serverSeq
+                                advanced = true
+                            }
+                            continue
+                        }
+                        if (env.serverSeq > 0L) seenSeqs.add(env.serverSeq)
                         val decrypted = CryptoEngine.decryptString(
                             CipherPayload(env.ciphertextBase64, env.ivBase64),
                             dek
@@ -387,12 +467,20 @@ class SyncEngine(
                         if (env.updatedAt > watermark) {
                             watermark = env.updatedAt
                         }
-                        if (env.serverSeq > seqCursor) {
-                            seqCursor = env.serverSeq
+                        if (env.serverSeq > pullCursor) {
+                            pullCursor = env.serverSeq
                             advanced = true
                         }
+                        if (env.serverSeq > seqCursor) {
+                            seqCursor = env.serverSeq
+                        }
                     }
-                    outboxStore.setLastPulledSeq(accountId, seqCursor, watermark)
+                    // Keep only seqs still inside the overlap window.
+                    val windowStart = pullStartSeq(seqCursor)
+                    outboxStore.setPullState(
+                        accountId, seqCursor, watermark,
+                        seenSeqs.filter { it > windowStart }.toSet()
+                    )
                     if (page.size < batchSize || !advanced) break
                 }
                 is AppResult.Err -> {
@@ -426,6 +514,12 @@ class SyncEngine(
     }
 
     companion object {
+        /** M-04: how far behind the stored cursor each pull re-reads. */
+        const val PULL_OVERLAP_SEQ: Long = 1_000L
+
+        fun pullStartSeq(storedCursor: Long): Long =
+            (storedCursor - PULL_OVERLAP_SEQ).coerceAtLeast(0L)
+
         fun computeBackoffMs(attempt: Int): Long {
             val base = 5_000L
             val shifted = base shl attempt.coerceIn(0, 8)

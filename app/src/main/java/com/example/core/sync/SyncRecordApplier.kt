@@ -34,7 +34,7 @@ class SyncRecordApplier(private val db: LocketDatabase) {
         val accId = record.accountId
         return when (record.recordType) {
             SyncRecordSerializer.TYPE_BANK_SENDER -> {
-                val existing = db.accountingDao().getSendersOnce(accId).firstOrNull { it.id == record.recordId }
+                val existing = db.accountingDao().findSenderById(record.recordId)
                 if (!shouldAccept(existing?.version, existing?.deleted, existing?.updatedAt, record)) return false
                 db.accountingDao().upsertSender(
                     BankSenderEntity(
@@ -59,7 +59,7 @@ class SyncRecordApplier(private val db: LocketDatabase) {
                 true
             }
             SyncRecordSerializer.TYPE_BANK_ACCOUNT -> {
-                val existing = db.accountingDao().getBankAccountsOnce(accId).firstOrNull { it.id == record.recordId }
+                val existing = db.accountingDao().findBankAccountById(record.recordId)
                 if (!shouldAccept(existing?.version, existing?.deleted, existing?.updatedAt, record)) return false
                 db.accountingDao().upsertBankAccount(
                     BankAccountEntity(
@@ -119,7 +119,7 @@ class SyncRecordApplier(private val db: LocketDatabase) {
                 true
             }
             SyncRecordSerializer.TYPE_CATEGORY -> {
-                val existing = db.accountingDao().getCategoriesOnce(accId).firstOrNull { it.id == record.recordId }
+                val existing = db.accountingDao().findCategoryById(record.recordId)
                 if (!shouldAccept(existing?.version, existing?.deleted, existing?.updatedAt, record)) return false
                 db.accountingDao().upsertCategory(
                     CategoryEntity(
@@ -292,7 +292,12 @@ class SyncRecordApplier(private val db: LocketDatabase) {
             if (!incoming.deleted && existingDeleted == true) return false
             val existingTs = existingUpdatedAt ?: 0L
             if (incoming.updatedAt != existingTs) return incoming.updatedAt > existingTs
-            // T14: Deterministic tie-break on identical version, tombstone, and timestamp
+            // M-04: identical version, tombstone state and timestamp with an
+            // unknown local origin is the same record re-delivered by the
+            // overlap pull window — applying it again could overwrite a
+            // same-version local edit, so it is a no-op. When the caller
+            // does know the local origin, keep the deterministic tie-break.
+            if (existingOriginDeviceId.isEmpty()) return false
             return incoming.originDeviceId > existingOriginDeviceId
         }
 

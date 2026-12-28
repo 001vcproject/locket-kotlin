@@ -37,20 +37,21 @@ object GlobalSearch {
                 tx.merchantOrCounterparty.ifBlank { IranianBanks.byId(tx.bankId).nameFa },
                 Money.formatTomanFromRial(tx.amountRial, hideAmounts),
                 "حسابداری",
-                "accounting"
+                "accounting_tx",
+                targetId = tx.id
             )
         }
 
         val noteHits = notes.filter {
             !it.trashed && PersianFormat.searchKey(it.title).contains(q)
         }.take(8).map { n ->
-            SearchHit(n.title, if (n.noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", "دفترچه", "notebook")
+            SearchHit(n.title, if (n.noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", "دفترچه", "notebook_note", targetId = n.id)
         }
 
         val reminderHits = reminders.filter {
             PersianFormat.searchKey("${it.title} ${it.notes}").contains(q)
         }.take(8).map { r ->
-            SearchHit(r.title, ReminderKind.fromId(r.reminderType).labelFa, "یادآور", "notebook")
+            SearchHit(r.title, ReminderKind.fromId(r.reminderType).labelFa, "یادآور", "notebook_reminder", targetId = r.id)
         }
 
         val vaultHits = vaultItems.filter { item ->
@@ -60,7 +61,7 @@ object GlobalSearch {
                     PersianFormat.searchKey(item.websiteOrApp).contains(q)
                 )
         }.take(8).map { v ->
-            SearchHit(v.title, v.usernameOrLabel.ifBlank { v.websiteOrApp }, "گاوصندوق", "vault")
+            SearchHit(v.title, v.usernameOrLabel.ifBlank { v.websiteOrApp }, "گاوصندوق", "vault_item", targetId = v.id)
         }
 
         return txHits + noteHits + reminderHits + vaultHits

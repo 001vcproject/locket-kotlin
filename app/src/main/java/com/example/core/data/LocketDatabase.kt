@@ -44,7 +44,7 @@ import java.io.File
         SyncQuarantineEntity::class,
         SyncMetaEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
@@ -124,7 +124,93 @@ abstract class LocketDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+        /**
+         * Explicit versioned migration 3 -> 4 (M-03):
+         * Adds the unique index on bank_accounts(accountId, bankId,
+         * maskedTail). Existing duplicates (created by concurrent imports
+         * before the import Mutex) are merged first: the earliest-created
+         * row is kept, transactions and discrepancies pointing at a
+         * duplicate are re-pointed at the keeper, and the keeper inherits
+         * the newest bank-stated balance. No transaction history is lost.
+         */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                data class Row(
+                    val id: String,
+                    val key: String,
+                    val latestBalanceRial: Long,
+                    val latestBalanceAt: Long,
+                    val createdAt: Long
+                )
+                val rows = mutableListOf<Row>()
+                db.query(
+                    "SELECT id, accountId, bankId, maskedTail, latestBalanceRial, " +
+                        "latestBalanceAt, createdAt FROM bank_accounts " +
+                        "ORDER BY createdAt ASC, id ASC"
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        rows.add(
+                            Row(
+                                id = cursor.getString(0),
+                                key = cursor.getString(1) + "|" + cursor.getString(2) +
+                                    "|" + cursor.getString(3),
+                                latestBalanceRial = cursor.getLong(4),
+                                latestBalanceAt = cursor.getLong(5),
+                                createdAt = cursor.getLong(6)
+                            )
+                        )
+                    }
+                }
+                val keeperByKey = linkedMapOf<String, Row>()
+                for (row in rows) {
+                    val keeper = keeperByKey[row.key]
+                    if (keeper == null) {
+                        keeperByKey[row.key] = row
+                    } else {
+                        // Re-point history at the keeper, inherit the newest
+                        // bank-stated balance, then drop the duplicate row.
+                        db.execSQL(
+                            "UPDATE bank_transactions SET bankAccountId = ? " +
+                                "WHERE bankAccountId = ?",
+                            arrayOf(keeper.id, row.id)
+                        )
+                        db.execSQL(
+                            "UPDATE balance_discrepancies SET bankAccountId = ? " +
+                                "WHERE bankAccountId = ?",
+                            arrayOf(keeper.id, row.id)
+                        )
+                        if (row.latestBalanceAt > keeper.latestBalanceAt) {
+                            db.execSQL(
+                                "UPDATE bank_accounts SET latestBalanceRial = ?, " +
+                                    "latestBalanceAt = ? WHERE id = ?",
+                                arrayOf(row.latestBalanceRial, row.latestBalanceAt, keeper.id)
+                            )
+                            keeperByKey[row.key] = keeper.copy(
+                                latestBalanceRial = row.latestBalanceRial,
+                                latestBalanceAt = row.latestBalanceAt
+                            )
+                        }
+                        db.execSQL(
+                            "DELETE FROM bank_accounts WHERE id = ?",
+                            arrayOf(row.id)
+                        )
+                    }
+                }
+                // M-04: seen-seq set for the overlap pull window.
+                db.execSQL(
+                    "ALTER TABLE `sync_meta` ADD COLUMN " +
+                        "`recentPulledSeqs` TEXT NOT NULL DEFAULT ''"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_bank_accounts_accountId_bankId_maskedTail` " +
+                        "ON `bank_accounts` (`accountId`, `bankId`, `maskedTail`)"
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> =
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 
         @Volatile private var instance: LocketDatabase? = null
         @Volatile private var activeDbName: String? = null

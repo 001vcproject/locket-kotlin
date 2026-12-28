@@ -185,8 +185,18 @@ class NotebookRepository(
     }
 
     suspend fun deleteNoteForever(note: NoteEntity) {
-        notebookDao.deleteNotePermanently(note.id)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(note, deletedOverride = true, updatedAtOverride = System.currentTimeMillis()))
+        // M-04: keep a local tombstone. Hard-deleting the row made an older
+        // remote copy look brand-new to the sync applier and resurrected it.
+        val now = System.currentTimeMillis()
+        val tombstone = note.copy(
+            deleted = true, trashed = true, trashedAt = now,
+            // Wipe the ciphertext: a tombstone must not keep (or re-sync)
+            // the deleted body.
+            bodyEncrypted = "", bodyIv = "",
+            updatedAt = now, version = note.version + 1
+        )
+        notebookDao.upsertNote(tombstone)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(tombstone))
     }
 
     suspend fun saveReminder(
@@ -295,19 +305,28 @@ class NotebookRepository(
 
     suspend fun deleteReminder(id: String): ReminderEntity? {
         val existing = notebookDao.findReminderById(id)
-        notebookDao.deleteReminderPermanently(id)
         reminderScheduler.cancel(id)
         if (existing != null) {
-            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(existing, deletedOverride = true, updatedAtOverride = System.currentTimeMillis()))
+            // M-04: tombstone, not a hard delete (see deleteNoteForever).
+            val now = System.currentTimeMillis()
+            val tombstone = existing.copy(
+                deleted = true, completed = true, snoozedUntil = null,
+                updatedAt = now, version = existing.version + 1
+            )
+            notebookDao.upsertReminder(tombstone)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(tombstone))
         }
         return existing
     }
 
     suspend fun restoreReminder(snapshot: ReminderEntity) {
+        // M-04: the stored tombstone is one version ahead of the snapshot;
+        // the restore must outrank it or other devices reject the undo.
+        val storedVersion = notebookDao.findReminderById(snapshot.id)?.version ?: snapshot.version
         val restored = snapshot.copy(
             deleted = false,
             updatedAt = System.currentTimeMillis(),
-            version = snapshot.version + 1L
+            version = maxOf(snapshot.version, storedVersion) + 1L
         )
         notebookDao.upsertReminder(restored)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(restored))
@@ -609,17 +628,44 @@ class NotebookRepository(
             it.linkedDebtId == debt.id || it.id == debt.linkedReminderId
         }
         linkedReminders.forEach { rem ->
-            notebookDao.deleteReminderPermanently(rem.id)
+            // M-04: tombstone so a stale remote reminder cannot resurrect.
+            val tombstone = rem.copy(
+                deleted = true, completed = true, snoozedUntil = null,
+                updatedAt = now, version = rem.version + 1
+            )
+            notebookDao.upsertReminder(tombstone)
             reminderScheduler.cancel(rem.id)
-            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(rem, deletedOverride = true, updatedAtOverride = now))
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(tombstone))
         }
     }
 
-    suspend fun updateCheckStatus(debt: DebtEntity, newStatus: String) {
-        val updated = debt.copy(status = newStatus, updatedAt = System.currentTimeMillis(), version = debt.version + 1)
+    /**
+     * M-05: check actions — cleared (وصول), returned (عودت), bounced
+     * (برگشت) and revert-bounced (back to PENDING for re-presentation).
+     * Illegal transitions are rejected and reported, never written.
+     * Returns true when the transition was applied.
+     */
+    suspend fun updateCheckStatus(debt: DebtEntity, newStatus: String): Boolean {
+        val current = notebookDao.findDebtById(debt.id) ?: debt
+        if (current.itemKind != "CHECK") return false
+        val from = effectiveDebtStatus(current)
+        if (!isLegalCheckTransition(from, newStatus)) return false
+        val updated = current.copy(
+            status = newStatus,
+            // A cleared check is fully collected; reverting a bounce makes
+            // it collectable again without touching recorded payments.
+            paidAmountRial = if (newStatus == "CLEARED") {
+                current.totalAmountRial
+            } else {
+                current.paidAmountRial
+            },
+            updatedAt = System.currentTimeMillis(),
+            version = current.version + 1
+        )
         notebookDao.upsertDebt(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updated))
         syncLinkedReminders(updated)
+        return true
     }
 
     /**
@@ -635,7 +681,16 @@ class NotebookRepository(
         val existing = notebookDao.getRemindersOnce(debt.accountId).filter {
             it.linkedDebtId == debt.id || it.id == debt.linkedReminderId
         }
-        val existingById = existing.associateBy { it.id }
+        // M-04: version continuity must include tombstones, otherwise a
+        // rebuilt reminder restarts at version 1 and loses sync conflicts.
+        val existingById = existing.associateBy { it.id }.toMutableMap()
+        for (candidateId in listOfNotNull(debt.linkedReminderId, "${debt.id}_due")) {
+            if (candidateId !in existingById) {
+                notebookDao.findReminderById(candidateId)?.let {
+                    existingById[candidateId] = it
+                }
+            }
+        }
         val settled = debt.deleted || debt.status in listOf("SETTLED", "CLEARED", "RETURNED") ||
             debt.paidAmountRial >= debt.totalAmountRial
         val schedule = parseInstallments(debt.installmentScheduleJson)
@@ -704,11 +759,14 @@ class NotebookRepository(
         }
         val desiredIds = desired.map { it.id }.toSet()
         for (stale in existing.filter { it.id !in desiredIds }) {
-            notebookDao.deleteReminderPermanently(stale.id)
-            reminderScheduler.cancel(stale.id)
-            onRecordChanged?.invoke(
-                SyncRecordSerializer.fromReminder(stale, deletedOverride = true, updatedAtOverride = now)
+            // M-04: tombstone so a stale remote reminder cannot resurrect.
+            val tombstone = stale.copy(
+                deleted = true, completed = true, snoozedUntil = null,
+                updatedAt = now, version = stale.version + 1
             )
+            notebookDao.upsertReminder(tombstone)
+            reminderScheduler.cancel(stale.id)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(tombstone))
         }
         for (rem in desired) {
             notebookDao.upsertReminder(rem)
@@ -729,7 +787,8 @@ class NotebookRepository(
     ): List<LinkSuggestion> {
         val rejected = notebookDao.getRejectedLinks(accountId)
             .map { "${it.transactionId}|${it.debtId}" }.toSet()
-        val openDebts = debts.filter { !it.deleted && it.status in listOf("OPEN", "PENDING", "OVERDUE") && (it.totalAmountRial - it.paidAmountRial) > 0 }
+        // M-05: OVERDUE is derived from the due date, never stored.
+        val openDebts = debts.filter { isDebtOpen(it) }
         val unlinkedTxs = transactions.filter { !it.deleted && !it.isInternalTransfer && !it.isAdjustment && it.linkedDebtId == null }
 
         val suggestions = mutableListOf<LinkSuggestion>()
@@ -752,7 +811,8 @@ class NotebookRepository(
     }
 
     fun computePerPersonPositions(debts: List<DebtEntity>): List<PersonNetPosition> {
-        val open = debts.filter { !it.deleted && it.status !in listOf("SETTLED", "CLEARED") }
+        // M-05: returned/cleared/settled items no longer count as owed.
+        val open = debts.filter { isDebtOpen(it) }
         return open.groupBy { it.personName.trim() }
             .map { (name, items) ->
                 val owedToMe = items.filter { it.direction in listOf("OWED_TO_ME", "CHECK_RECEIVED") }
