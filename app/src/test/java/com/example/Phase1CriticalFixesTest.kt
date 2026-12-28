@@ -137,6 +137,11 @@ class Phase1CriticalFixesTest {
     @Test
     fun `C-01 recreated ViewModel at steps 2 and 3 returns to account and sign-in regenerates recovery key`() {
         val app = ApplicationProvider.getApplicationContext<Application>() as LocketApplication
+        // Never register against the live Supabase project from tests:
+        // that would consume the owner's first-admin bootstrap.
+        app.overrideContainerForTests(
+            com.example.core.di.AppContainer(app, forceLocalBackend = true)
+        )
         val store = app.container.settingsStore
         val email = "phase1_${UUID.randomUUID()}@example.test"
         val password = "StrongPass99"

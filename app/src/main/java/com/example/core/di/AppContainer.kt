@@ -39,7 +39,13 @@ import kotlinx.coroutines.flow.asStateFlow
  * - Calling [closeAndLockDatabase] immediately closes the SQLCipher handle, releases
  *   all repositories, and prevents any further reads/writes until unlocked again.
  */
-class AppContainer(val appContext: Context) {
+class AppContainer(
+    val appContext: Context,
+    // Test seam only: unit/Robolectric tests must never touch the
+    // live Supabase project (registering there would consume the
+    // first-admin bootstrap). Production always uses the default.
+    private val forceLocalBackend: Boolean = false
+) {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val keystoreProvider = AndroidKeystoreProvider()
@@ -60,7 +66,7 @@ class AppContainer(val appContext: Context) {
         )
     )
 
-    private val activeBackend = if (SupabaseConfig.isConfigured) supabaseBackend else localMockBackend
+    private val activeBackend = if (!forceLocalBackend && SupabaseConfig.isConfigured) supabaseBackend else localMockBackend
     val authPort: AuthPort = activeBackend as AuthPort
     val accountAdminPort: AccountAdminPort = activeBackend as AccountAdminPort
     val remoteStorePort: RemoteStorePort = activeBackend as RemoteStorePort
@@ -75,7 +81,7 @@ class AppContainer(val appContext: Context) {
 
     val syncEngine = SyncEngine(
         remoteStore = remoteStorePort,
-        isCloudConfigured = SupabaseConfig.isConfigured,
+        isCloudConfigured = !forceLocalBackend && SupabaseConfig.isConfigured,
         outboxStore = RoomSyncOutboxStore { _database.value?.syncDao() }
     )
 

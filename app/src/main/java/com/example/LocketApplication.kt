@@ -8,6 +8,11 @@ class LocketApplication : Application() {
     lateinit var container: AppContainer
         private set
 
+    /** Test seam: swap in a container backed by the local mock backend. */
+    fun overrideContainerForTests(testContainer: AppContainer) {
+        container = testContainer
+    }
+
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
