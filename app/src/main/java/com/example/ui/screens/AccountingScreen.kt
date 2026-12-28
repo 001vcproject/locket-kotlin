@@ -652,7 +652,7 @@ private fun MonthlyReportTab(
                     IconButton(onClick = {
                         val p = JalaliCalendar.addMonths(JalaliDate(viewYear, viewMonth, 1), -1)
                         viewYear = p.year; viewMonth = p.month
-                    }) { Icon(Icons.Rounded.KeyboardArrowRight, "ماه قبل") // H-11: non-mirrored, RTL prev points right }
+                    }) { Icon(Icons.Rounded.KeyboardArrowRight, "ماه قبل") } // H-11: non-mirrored, RTL prev points right
                     AnimatedContent(
                         targetState = "${JalaliCalendar.monthName(viewMonth)} ${PersianFormat.toPersianDigits(viewYear.toString())}",
                         transitionSpec = { fadeIn(LocketMotion.smoothTween(180)) togetherWith fadeOut(LocketMotion.smoothTween(120)) },
@@ -663,7 +663,7 @@ private fun MonthlyReportTab(
                     IconButton(onClick = {
                         val n = JalaliCalendar.addMonths(JalaliDate(viewYear, viewMonth, 1), 1)
                         viewYear = n.year; viewMonth = n.month
-                    }) { Icon(Icons.Rounded.KeyboardArrowLeft, "ماه بعد") // H-11: non-mirrored, RTL next points left }
+                    }) { Icon(Icons.Rounded.KeyboardArrowLeft, "ماه بعد") } // H-11: non-mirrored, RTL next points left
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -93,6 +93,14 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
     }
     var showRoundingInfo by remember { mutableStateOf(false) }
 
+    // H-12: per-day total of latest balances across included accounts
+    // (never raw resulting balances mixed between accounts).
+    val trendPoints = remember(transactions, accounts) {
+        com.example.modules.accounting.BalanceSeries
+            .perDayTotalLatestBalances(transactions, accounts)
+            .takeLast(16)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
@@ -347,13 +355,6 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
             }
         }
 
-        // H-12: per-day total of latest balances across included accounts
-        // (never raw resulting balances mixed between accounts).
-        val trendPoints = remember(transactions, accounts) {
-            com.example.modules.accounting.BalanceSeries
-                .perDayTotalLatestBalances(transactions, accounts)
-                .takeLast(16)
-        }
         if (trendPoints.size >= 2 && !settings.hideAmounts) {
             item {
                 AnimatedEntrance(delayMs = 130) {

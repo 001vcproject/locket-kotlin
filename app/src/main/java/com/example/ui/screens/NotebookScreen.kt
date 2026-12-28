@@ -869,7 +869,7 @@ private fun NoteEditorDialog(
     val dirty = title != initialTitle || body != initialBody || items != initialChecklist
 
     AlertDialog(
-        onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
+        onDismissRequest = { if (dirty && !decryptFailed) confirmDiscard = true else onDismiss() },
         shape = LocketDialogShape,
         title = { Text(if (noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", fontWeight = FontWeight.Bold) },
         text = {
@@ -983,16 +983,7 @@ private fun AddReminderDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (decryptFailed) {
-                    // H-05: saving is disabled so the stored ciphertext is
-                    // never overwritten with an empty fallback.
-                    Text(
-                        "این یادداشت قابل رمزگشایی نیست؛ ذخیره غیرفعال است تا متن اصلی از بین نرود.",
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان") }, singleLine = true, enabled = !decryptFailed, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ReminderKind.entries.forEach { k ->
                         FilterChip(selected = kind == k, onClick = { kind = k }, label = { Text(k.labelFa) }, modifier = Modifier.heightIn(min = 48.dp))
