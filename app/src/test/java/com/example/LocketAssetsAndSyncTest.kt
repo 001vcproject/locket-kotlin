@@ -586,7 +586,7 @@ class LocketAssetsAndSyncTest {
                 }
             }
         }
-        composeRule.onNodeWithTag("accounts_deck_pager").assertIsDisplayed()
+        composeRule.onNodeWithTag("accounts_wallet_stack").assertIsDisplayed()
         composeRule.onNodeWithTag("wallet_ribbon_stack").assertDoesNotExist()
         composeRule.onNodeWithTag("accounts_mode_LIST").assertDoesNotExist()
         composeRule.onNodeWithText("همه تراکنش‌ها").assertIsDisplayed()

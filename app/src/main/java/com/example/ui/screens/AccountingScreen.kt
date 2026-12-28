@@ -3,7 +3,13 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -39,11 +45,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +77,7 @@ import com.example.ui.theme.LocketMotion
  * Sender Review (with badge count), Monthly Report, and SMS Import stay naturally
  * reachable from header actions instead of four separate top tabs.
  */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun AccountingScreen(vm: LocketViewModel) {
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -86,6 +95,9 @@ fun AccountingScreen(vm: LocketViewModel) {
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val section = uiState.accountingSubTab.coerceIn(0, 1)
     val focusedAccount = accounts.firstOrNull { it.id == uiState.focusedBankAccountId }
+
+    // Keeps scroll position and the unfolded wallet when coming back from an account.
+    val contentStates = rememberSaveableStateHolder()
 
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
     var showReviewSheet by rememberSaveable { mutableStateOf(false) }
@@ -194,168 +206,171 @@ fun AccountingScreen(vm: LocketViewModel) {
                 }
             }
             else -> {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    LocketHeaderBar(
-                        title = "حسابداری",
-                        subtitle = if (section == 0) {
-                            if (transactions.isNotEmpty()) "${PersianFormat.formatInt(transactions.size)} تراکنش بانکی"
-                            else "بر اساس پیامک‌های بانکی تأییدشده"
-                        } else {
-                            if (otherAssets.isNotEmpty()) "${PersianFormat.formatInt(otherAssets.size)} دارایی غیربانکی"
-                            else "طلا، سکه، ارز و دارایی‌های خارج از بانک"
-                        },
-                        trailingContent = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                IconButton(
-                                    onClick = { showReviewSheet = true },
-                                    modifier = Modifier.testTag("open_accounting_review")
-                                ) {
-                                    BadgedBox(badge = {
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = reviewBadge > 0,
-                                            enter = fadeIn(LocketMotion.smoothTween(140, animationsEnabled)) +
-                                                scaleIn(initialScale = 0.5f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
-                                            exit = fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
-                                                scaleOut(targetScale = 0.5f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
+                SharedTransitionLayout(modifier = Modifier.fillMaxSize()) {
+                    val sharedScope = this
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // The account view has its own top bar; fold the hub chrome away.
+                        AnimatedVisibility(
+                            visible = section != 0 || focusedAccount == null,
+                            enter = if (animationsEnabled) {
+                                expandVertically(LocketMotion.fluidSpring(true)) + fadeIn(LocketMotion.smoothTween(200, true))
+                            } else fadeIn(snap()),
+                            exit = if (animationsEnabled) {
+                                shrinkVertically(LocketMotion.fluidSpring(true)) + fadeOut(LocketMotion.exitTween(100, true))
+                            } else fadeOut(snap())
+                        ) {
+                            Column {
+                                LocketHeaderBar(
+                                    title = "حسابداری",
+                                    subtitle = if (section == 0) {
+                                        if (transactions.isNotEmpty()) "${PersianFormat.formatInt(transactions.size)} تراکنش بانکی"
+                                        else "بر اساس پیامک‌های بانکی تأییدشده"
+                                    } else {
+                                        if (otherAssets.isNotEmpty()) "${PersianFormat.formatInt(otherAssets.size)} دارایی غیربانکی"
+                                        else "طلا، سکه، ارز و دارایی‌های خارج از بانک"
+                                    },
+                                    trailingContent = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            Badge { Text(PersianFormat.formatInt(reviewBadge)) }
+                                            IconButton(
+                                                onClick = { showReviewSheet = true },
+                                                modifier = Modifier.testTag("open_accounting_review")
+                                            ) {
+                                                BadgedBox(badge = {
+                                                    androidx.compose.animation.AnimatedVisibility(
+                                                        visible = reviewBadge > 0,
+                                                        enter = fadeIn(LocketMotion.smoothTween(140, animationsEnabled)) +
+                                                            scaleIn(initialScale = 0.5f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+                                                        exit = fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                                                            scaleOut(targetScale = 0.5f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
+                                                    ) {
+                                                        Badge { Text(PersianFormat.formatInt(reviewBadge)) }
+                                                    }
+                                                }) {
+                                                    Icon(Icons.Rounded.VerifiedUser, contentDescription = "بررسی فرستنده‌ها")
+                                                }
+                                            }
+                                        IconButton(
+                                            onClick = { showReportSheet = true },
+                                            modifier = Modifier.testTag("open_accounting_report")
+                                        ) {
+                                            Icon(Icons.Rounded.Assessment, contentDescription = "گزارش ماهانه")
                                         }
-                                    }) {
-                                        Icon(Icons.Rounded.VerifiedUser, contentDescription = "بررسی فرستنده‌ها")
+                                        FilledTonalButton(
+                                            onClick = { showImportSheet = true },
+                                            shape = RoundedCornerShape(14.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag("open_sms_import")
+                                        ) {
+                                            Icon(Icons.Rounded.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("پیامک")
+                                        }
                                     }
                                 }
-                            IconButton(
-                                onClick = { showReportSheet = true },
-                                modifier = Modifier.testTag("open_accounting_report")
-                            ) {
-                                Icon(Icons.Rounded.Assessment, contentDescription = "گزارش ماهانه")
-                            }
-                            FilledTonalButton(
-                                onClick = { showImportSheet = true },
-                                shape = RoundedCornerShape(14.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("open_sms_import")
-                            ) {
-                                Icon(Icons.Rounded.AddComment, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("پیامک")
-                            }
-                        }
-                    }
-                )
-
-                // Exactly two clearly separate sections: Bank accounts | Other assets
-                LiquidSegmentedControl(
-                    options = listOf("حساب‌های بانکی", "سایر دارایی‌ها"),
-                    selectedIndex = section,
-                    onSelect = { idx ->
-                        vm.updateUiState {
-                            it.copy(
-                                accountingSubTab = idx,
-                                focusedBankAccountId = if (idx == 0) it.focusedBankAccountId else null
                             )
-                        }
-                    },
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp)
-                        .testTag("accounting_section_switcher")
-                )
-                Spacer(Modifier.height(10.dp))
 
-                AnimatedContent(
-                    targetState = section to (focusedAccount?.id),
-                    transitionSpec = {
-                        if (!animationsEnabled) {
-                            fadeIn(snap()) togetherWith fadeOut(snap())
-                        } else {
-                            val sectionChanged = targetState.first != initialState.first
-                            val enteringCardDetail = !sectionChanged && targetState.second != null && initialState.second == null
-                            val leavingCardDetail = !sectionChanged && targetState.second == null && initialState.second != null
-                            when {
-                                // Expanding a tapped bank card feels like zooming into the card itself
-                                enteringCardDetail -> (fadeIn(LocketMotion.smoothTween(220, true)) +
-                                    scaleIn(initialScale = 0.93f, animationSpec = LocketMotion.deckSpring(true)) +
-                                    slideInVertically(LocketMotion.deckSpring(true)) { it / 18 })
-                                    .togetherWith(
-                                        fadeOut(LocketMotion.exitTween(130, true)) +
-                                            scaleOut(targetScale = 0.96f, animationSpec = LocketMotion.exitTween(130, true))
-                                    )
-                                // Returning from detail gently collapses back to the deck
-                                leavingCardDetail -> (fadeIn(LocketMotion.smoothTween(190, true)) +
-                                    scaleIn(initialScale = 0.96f, animationSpec = LocketMotion.fluidSpring(true)))
-                                    .togetherWith(
-                                        fadeOut(LocketMotion.exitTween(140, true)) +
-                                            scaleOut(targetScale = 0.93f, animationSpec = LocketMotion.exitTween(140, true)) +
-                                            slideOutVertically(LocketMotion.exitTween(140, true)) { it / 18 }
-                                    )
-                                else -> {
+                            // Exactly two clearly separate sections: Bank accounts | Other assets
+                            LiquidSegmentedControl(
+                                options = listOf("حساب‌های بانکی", "سایر دارایی‌ها"),
+                                selectedIndex = section,
+                                onSelect = { idx ->
+                                    vm.updateUiState {
+                                        it.copy(
+                                            accountingSubTab = idx,
+                                            focusedBankAccountId = if (idx == 0) it.focusedBankAccountId else null
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("accounting_section_switcher")
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            }
+                        }
+
+                        AnimatedContent(
+                            targetState = section to (focusedAccount?.id),
+                            transitionSpec = {
+                                if (!animationsEnabled) {
+                                    fadeIn(snap()) togetherWith fadeOut(snap())
+                                } else if (targetState.first == initialState.first) {
+                                    // Only the tapped card travels (shared element); the rest cross-fades.
+                                    (fadeIn(tween(durationMillis = 220, delayMillis = 80)) togetherWith
+                                        fadeOut(tween(durationMillis = 110)))
+                                        .using(SizeTransform(clip = false))
+                                } else {
                                     val forward = targetState.first > initialState.first
                                     (fadeIn(LocketMotion.smoothTween(200, true)) +
-                                        slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) -it / 6 else it / 6 } +
-                                        scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true)))
-                                        .togetherWith(
-                                            fadeOut(LocketMotion.exitTween(140, true)) +
-                                                slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) it / 6 else -it / 6 }
+                                        slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) -it / 6 else it / 6 }) togetherWith
+                                        (fadeOut(LocketMotion.exitTween(140, true)) +
+                                            slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) it / 6 else -it / 6 })
+                                }
+                            },
+                            label = "accounting_section",
+                            modifier = Modifier.weight(1f)
+                        ) { (activeSection, detailId) ->
+                            val visibilityScope = this
+                            CompositionLocalProvider(
+                                LocalCardSharedScope provides sharedScope,
+                                LocalCardVisibilityScope provides visibilityScope
+                            ) {
+                                contentStates.SaveableStateProvider("$activeSection/${detailId.orEmpty()}") {
+                                    when (activeSection) {
+                                        0 -> {
+                                            val detail = accounts.firstOrNull { it.id == detailId }
+                                            if (detail != null) {
+                                                BankAccountDetailView(
+                                                    account = detail,
+                                                    allAccounts = accounts,
+                                                    transactions = transactions,
+                                                    categories = categories,
+                                                    hideAmounts = settings.hideAmounts,
+                                                    onBack = { vm.updateUiState { it.copy(focusedBankAccountId = null) } },
+                                                    onEdit = { editingAccount = it },
+                                                    onSelectTransaction = { selectedTxId = it.id }
+                                                )
+                                            } else {
+                                                BankAccountsOverviewSection(
+                                                    accounts = accounts,
+                                                    transactions = transactions,
+                                                    categories = categories,
+                                                    hideAmounts = settings.hideAmounts,
+                                                    query = uiState.accountingQuery,
+                                                    dirFilter = uiState.accountingDirFilter,
+                                                    selectedAccountId = uiState.selectedAccountId,
+                                                    onQueryChange = { q -> vm.updateUiState { it.copy(accountingQuery = q) } },
+                                                    onDirFilterChange = { d -> vm.updateUiState { it.copy(accountingDirFilter = d) } },
+                                                    onSelectAccountInDeck = { id -> vm.updateUiState { it.copy(selectedAccountId = id) } },
+                                                    onOpenAccountDetail = { acc -> vm.updateUiState { it.copy(focusedBankAccountId = acc.id, selectedAccountId = acc.id) } },
+                                                    onSelectTransaction = { selectedTxId = it.id },
+                                                    onEditAccount = { editingAccount = it }
+                                                )
+                                            }
+                                        }
+                                        else -> OtherAssetsSection(
+                                            assets = otherAssets,
+                                            rates = marketRates,
+                                            status = ratesStatus,
+                                            hideAmounts = settings.hideAmounts,
+                                            onRefreshRates = { vm.refreshMarketRates(force = true) },
+                                            onSaveAsset = { key, name, unit, qty, manualRial, note, existing, onDone ->
+                                                vm.saveOtherAsset(key, name, unit, qty, manualRial, note, existing, onDone)
+                                            },
+                                            onDeleteAsset = { vm.deleteOtherAsset(it) }
                                         )
+                                    }
                                 }
                             }
                         }
-                    },
-                    label = "accounting_section",
-                    modifier = Modifier.weight(1f)
-                ) { (activeSection, detailId) ->
-                    when (activeSection) {
-                        0 -> {
-                            val detail = accounts.firstOrNull { it.id == detailId }
-                            if (detail != null) {
-                                BankAccountDetailView(
-                                    account = detail,
-                                    allAccounts = accounts,
-                                    transactions = transactions,
-                                    categories = categories,
-                                    hideAmounts = settings.hideAmounts,
-                                    onBack = { vm.updateUiState { it.copy(focusedBankAccountId = null) } },
-                                    onEdit = { editingAccount = it },
-                                    onSelectTransaction = { selectedTxId = it.id }
-                                )
-                            } else {
-                                BankAccountsOverviewSection(
-                                    accounts = accounts,
-                                    transactions = transactions,
-                                    categories = categories,
-                                    hideAmounts = settings.hideAmounts,
-                                    query = uiState.accountingQuery,
-                                    dirFilter = uiState.accountingDirFilter,
-                                    selectedAccountId = uiState.selectedAccountId,
-                                    onQueryChange = { q -> vm.updateUiState { it.copy(accountingQuery = q) } },
-                                    onDirFilterChange = { d -> vm.updateUiState { it.copy(accountingDirFilter = d) } },
-                                    onSelectAccountInDeck = { id -> vm.updateUiState { it.copy(selectedAccountId = id) } },
-                                    onOpenAccountDetail = { acc -> vm.updateUiState { it.copy(focusedBankAccountId = acc.id, selectedAccountId = acc.id) } },
-                                    onSelectTransaction = { selectedTxId = it.id },
-                                    onEditAccount = { editingAccount = it }
-                                )
-                            }
-                        }
-                        else -> OtherAssetsSection(
-                            assets = otherAssets,
-                            rates = marketRates,
-                            status = ratesStatus,
-                            hideAmounts = settings.hideAmounts,
-                            onRefreshRates = { vm.refreshMarketRates(force = true) },
-                            onSaveAsset = { key, name, unit, qty, manualRial, note, existing, onDone ->
-                                vm.saveOtherAsset(key, name, unit, qty, manualRial, note, existing, onDone)
-                            },
-                            onDeleteAsset = { vm.deleteOtherAsset(it) }
-                        )
                     }
                 }
             }
         }
-    }
     }
 
     if (showImportSheet) {

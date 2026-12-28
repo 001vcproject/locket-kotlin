@@ -1,14 +1,9 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,9 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
@@ -43,7 +35,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -53,22 +44,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.core.data.BankAccountEntity
 import com.example.core.data.BankTransactionEntity
 import com.example.core.data.CategoryEntity
@@ -77,7 +57,6 @@ import com.example.core.util.PersianFormat
 import com.example.modules.accounting.AccountingRepository
 import com.example.modules.accounting.IranianBanks
 import com.example.ui.components.FilterMenuButton
-import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
 import com.example.ui.components.GroupedListRowCard
@@ -88,13 +67,10 @@ import com.example.ui.components.LocketDialogShape
 import com.example.ui.components.LocketListDivider
 import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketMonogramTile
-import com.example.ui.components.LtrText
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
-import com.example.ui.theme.VazirmatnFamily
-import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
 /**
@@ -135,8 +111,8 @@ private fun buildDayTxGroups(transactions: List<BankTransactionEntity>): List<Da
 
 /**
  * Unified "حساب‌های بانکی" section:
- * - Bank accounts appear in EXACTLY ONE place: a swipe-only spatial card deck.
- * - Zero duplicate ribbon, list, or Deck/List mode switch.
+ * - Bank accounts appear in EXACTLY ONE place: the wallet stack.
+ * - Zero duplicate ribbon, list, or mode switch.
  * - Directly beneath the deck: ALL transactions (grouped by Jalali day).
  * - Tapping a card opens [BankAccountDetailView] showing only that account and its transactions.
  */
@@ -169,21 +145,6 @@ internal fun BankAccountsOverviewSection(
     var searchExpanded by remember { mutableStateOf(query.isNotEmpty()) }
     LaunchedEffect(query) {
         if (query.isNotEmpty()) searchExpanded = true
-    }
-
-    val initialPage = remember(visibleAccounts, selectedAccountId) {
-        val idx = if (selectedAccountId != null) visibleAccounts.indexOfFirst { it.id == selectedAccountId } else -1
-        if (idx >= 0) idx else 0
-    }
-    val pagerState = rememberPagerState(
-        initialPage = initialPage.coerceIn(0, (visibleAccounts.size - 1).coerceAtLeast(0)),
-        pageCount = { visibleAccounts.size.coerceAtLeast(1) }
-    )
-
-    LaunchedEffect(pagerState.currentPage, visibleAccounts) {
-        visibleAccounts.getOrNull(pagerState.currentPage)?.let { active ->
-            if (active.id != selectedAccountId) onSelectAccountInDeck(active.id)
-        }
     }
 
     val catMap = remember(categories) { categories.associateBy { it.id } }
@@ -224,7 +185,7 @@ internal fun BankAccountsOverviewSection(
                         rial = totalIncludedRial,
                         hideAmounts = hideAmounts,
                         color = MaterialTheme.colorScheme.onSurface,
-                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "pnum")
                     )
                 }
                 if (hiddenAccounts.isNotEmpty()) {
@@ -304,81 +265,17 @@ internal fun BankAccountsOverviewSection(
             }
         } else {
             item(key = "spatial_bank_deck") {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("accounts_deck_section"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (visibleAccounts.size == 1) {
-                        val only = visibleAccounts.first()
-                        SpatialBankCard(
-                            account = only,
-                            sharePercent = shares[only.id],
-                            hideAmounts = hideAmounts,
-                            isFocused = true,
-                            onCardClick = { onOpenAccountDetail(only) },
-                            onEdit = { onEditAccount(only) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("bank_deck_card_${only.id}")
-                        )
-                    } else {
-                        HorizontalPager(
-                            state = pagerState,
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            pageSpacing = 12.dp,
-                            beyondViewportPageCount = 1,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("accounts_deck_pager")
-                        ) { pageIdx ->
-                            val acc = visibleAccounts[pageIdx]
-                            val isFocused = pageIdx == pagerState.currentPage
-                            SpatialBankCard(
-                                account = acc,
-                                sharePercent = shares[acc.id],
-                                hideAmounts = hideAmounts,
-                                isFocused = isFocused,
-                                onCardClick = { onOpenAccountDetail(acc) },
-                                onEdit = { onEditAccount(acc) },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer {
-                                        if (!animationsEnabled) return@graphicsLayer
-                                        val pageOffset = ((pagerState.currentPage - pageIdx) +
-                                            pagerState.currentPageOffsetFraction).coerceIn(-1.5f, 1.5f)
-                                        val absOff = pageOffset.absoluteValue.coerceIn(0f, 1f)
-                                        val s = 1f - (0.075f * absOff)
-                                        scaleX = s
-                                        scaleY = s
-                                        alpha = 1f - (0.28f * absOff)
-                                        rotationY = (-pageOffset * 8f).coerceIn(-10f, 10f)
-                                        cameraDistance = 14f * density
-                                    }
-                                    .testTag("bank_deck_card_${acc.id}")
-                            )
-                        }
-
-                        // Purely visual swipe indicator dots (swipe only — no tap jumps)
-                        SwipeOnlyPageDots(
-                            count = visibleAccounts.size,
-                            currentIndex = pagerState.currentPage,
-                            colors = visibleAccounts.map { IranianBanks.byId(it.bankId).color }
-                        )
-                    }
-                    Text(
-                        text = if (visibleAccounts.size > 1) {
-                            "برای جابه‌جایی کارت‌ها ورق بزنید • برای جزئیات و تراکنش‌های هر کارت ضربه بزنید"
-                        } else {
-                            "برای مشاهده جزئیات و تراکنش‌های این کارت ضربه بزنید"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 4.dp)
-                    )
-                }
-                Spacer(Modifier.height(18.dp))
+                AccountWalletStack(
+                    accounts = visibleAccounts,
+                    shares = shares,
+                    hideAmounts = hideAmounts,
+                    onOpen = { acc ->
+                        onSelectAccountInDeck(acc.id)
+                        onOpenAccountDetail(acc)
+                    },
+                    modifier = Modifier.testTag("accounts_deck_section")
+                )
+                Spacer(Modifier.height(24.dp))
             }
         }
 
@@ -398,13 +295,6 @@ internal fun BankAccountsOverviewSection(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .width(4.dp)
-                            .height(16.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
                     Text(
                         text = "همه تراکنش‌ها",
                         style = MaterialTheme.typography.titleMedium,
@@ -658,14 +548,10 @@ internal fun BankAccountDetailView(
         }
 
         item(key = "detail_card") {
-            SpatialBankCard(
+            BankCard(
                 account = account,
                 sharePercent = shares[account.id],
-                hideAmounts = hideAmounts,
-                isFocused = true,
-                onCardClick = { onEdit(account) },
-                onEdit = { onEdit(account) },
-                modifier = Modifier.fillMaxWidth()
+                hideAmounts = hideAmounts
             )
             Spacer(Modifier.height(12.dp))
             Row(
@@ -829,321 +715,5 @@ private fun TransactionGroupedRow(
             },
             onClick = onClick
         )
-    }
-}
-
-/** Tactile obsidian-metallic physical glass bank card shared by Deck and Dedicated Detail view. */
-@Composable
-internal fun SpatialBankCard(
-    account: BankAccountEntity,
-    sharePercent: Int?,
-    hideAmounts: Boolean,
-    isFocused: Boolean,
-    onCardClick: () -> Unit,
-    onEdit: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val bank = IranianBanks.byId(account.bankId)
-    val cardShape = RoundedCornerShape(28.dp)
-
-    val deepStart = remember(bank.color) { lerp(bank.color, Color(0xFF0A1020), 0.44f) }
-    val deepMid = remember(bank.color) { lerp(bank.color, Color(0xFF060A14), 0.68f) }
-    val deepEnd = remember(bank.color) { lerp(bank.color, Color(0xFF0D1426), 0.80f) }
-    val glowAccent = remember(bank.color) { lerp(bank.color, Color.White, 0.28f) }
-
-    val statusText = when {
-        account.hidden -> "مخفی"
-        account.includeInTotal -> "در کل"
-        else -> "جدا از کل"
-    }
-    val updatedLabel = remember(account.latestBalanceAt) {
-        if (account.latestBalanceAt > 0L) JalaliCalendar.relativeDayLabel(account.latestBalanceAt) else "جدید"
-    }
-
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val animationsEnabled = LocalAnimationsEnabled.current
-    val pressScaleState = animateFloatAsState(
-        targetValue = if (pressed) 0.982f else 1f,
-        animationSpec = LocketMotion.pressSpring(animationsEnabled),
-        label = "deck_card_press"
-    )
-
-    Box(
-        modifier = modifier
-            .heightIn(min = 212.dp)
-            .graphicsLayer {
-                val s = pressScaleState.value
-                scaleX = s
-                scaleY = s
-            }
-            .clip(cardShape)
-            .drawWithCache {
-                val baseBrush = Brush.linearGradient(
-                    colors = listOf(deepStart, deepMid, deepEnd),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height)
-                )
-                val sheenBrush = Brush.radialGradient(
-                    colors = listOf(glowAccent.copy(alpha = 0.34f), Color.Transparent),
-                    center = Offset(size.width * 0.16f, size.height * 0.12f),
-                    radius = size.maxDimension * 0.72f
-                )
-                val diagonalSheen = Brush.linearGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        Color.White.copy(alpha = 0.08f),
-                        Color.Transparent
-                    ),
-                    start = Offset(size.width * 0.25f, 0f),
-                    end = Offset(size.width * 0.78f, size.height)
-                )
-                val rimBrush = Brush.verticalGradient(
-                    listOf(
-                        Color.White.copy(alpha = if (isFocused) 0.48f else 0.26f),
-                        glowAccent.copy(alpha = if (isFocused) 0.28f else 0.10f),
-                        Color.White.copy(alpha = 0.08f)
-                    )
-                )
-                val chipBrush = Brush.linearGradient(
-                    colors = listOf(Color(0xFFF3DFA2), Color(0xFFC8A95B), Color(0xFFE7CE85)),
-                    start = Offset.Zero,
-                    end = Offset(34.dp.toPx(), 24.dp.toPx())
-                )
-                val strokeThin = Stroke(width = 1.dp.toPx())
-                onDrawBehind {
-                    drawRect(baseBrush)
-                    drawRect(sheenBrush)
-                    drawRect(diagonalSheen)
-                    val arcCenter = Offset(size.width * 0.08f, size.height * 0.92f)
-                    for (i in 1..4) {
-                        drawCircle(
-                            color = Color.White.copy(alpha = 0.055f - (i * 0.009f)),
-                            radius = size.maxDimension * (0.18f + i * 0.095f),
-                            center = arcCenter,
-                            style = strokeThin
-                        )
-                    }
-                    val chipW = 34.dp.toPx()
-                    val chipH = 24.dp.toPx()
-                    val chipX = 22.dp.toPx()
-                    val chipY = 68.dp.toPx()
-                    drawRoundRect(
-                        brush = chipBrush,
-                        topLeft = Offset(chipX, chipY),
-                        size = Size(chipW, chipH),
-                        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                        alpha = 0.82f
-                    )
-                    drawRoundRect(
-                        color = Color(0x554E3B10),
-                        topLeft = Offset(chipX + 9.dp.toPx(), chipY + 5.dp.toPx()),
-                        size = Size(chipW - 18.dp.toPx(), chipH - 10.dp.toPx()),
-                        cornerRadius = CornerRadius(3.dp.toPx(), 3.dp.toPx()),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                    drawRoundRect(
-                        brush = rimBrush,
-                        cornerRadius = CornerRadius(28.dp.toPx(), 28.dp.toPx()),
-                        style = Stroke(width = 1.2.dp.toPx())
-                    )
-                }
-            }
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(color = Color.White.copy(alpha = 0.18f)),
-                onClick = onCardClick
-            )
-            .padding(20.dp)
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(1.dp, Color.White.copy(alpha = 0.30f), RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = bank.shortNameFa.take(1).ifBlank { "ب" },
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        text = account.displayName,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = bank.nameFa,
-                        color = Color.White.copy(alpha = 0.78f),
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
-                        .padding(horizontal = 9.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = statusText,
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                }
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "آخرین مانده اعلامی",
-                        color = Color.White.copy(alpha = 0.72f),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                    if (!hideAmounts && sharePercent != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(glowAccent.copy(alpha = 0.24f))
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "${PersianFormat.formatInt(sharePercent)}٪ از کل",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                PrivacyAmountText(
-                    rial = account.latestBalanceRial,
-                    hideAmounts = hideAmounts,
-                    color = Color.White,
-                    style = MaterialTheme.typography.displaySmall.copy(
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LtrText(
-                        text = PersianFormat.formatMaskedCardTail(account.maskedTail),
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontFamily = VazirmatnFamily,
-                            fontFeatureSettings = "tnum",
-                            letterSpacing = 1.2.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = Color.White.copy(alpha = 0.92f)
-                    )
-                    Text(
-                        text = "• $updatedLabel",
-                        color = Color.White.copy(alpha = 0.68f),
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White.copy(alpha = 0.14f))
-                        .border(0.75.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
-                        .clickable(onClick = onEdit)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = "ویرایش ${account.displayName}",
-                        tint = Color.White,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Text(
-                        text = "ویرایش",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** Purely visual capsule page dots indicating swipe position (non-interactive by design). */
-@Composable
-private fun SwipeOnlyPageDots(
-    count: Int,
-    currentIndex: Int,
-    colors: List<Color>
-) {
-    val animationsEnabled = LocalAnimationsEnabled.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 2.dp)
-            .semantics {
-                contentDescription = "کارت ${PersianFormat.formatInt(currentIndex + 1)} از ${PersianFormat.formatInt(count)}"
-            },
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        for (i in 0 until count) {
-            val active = i == currentIndex
-            val width by animateDpAsState(
-                targetValue = if (active) 24.dp else 7.dp,
-                animationSpec = LocketMotion.pillSlideSpring(animationsEnabled),
-                label = "deck_dot_w_$i"
-            )
-            val tint by animateColorAsState(
-                targetValue = if (active) colors.getOrElse(i) { MaterialTheme.colorScheme.primary }
-                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.34f),
-                animationSpec = LocketMotion.snappySpring(animationsEnabled),
-                label = "deck_dot_c_$i"
-            )
-            Box(
-                modifier = Modifier
-                    .padding(horizontal = 3.dp)
-                    .height(6.dp)
-                    .width(width)
-                    .clip(CircleShape)
-                    .background(tint)
-            )
-        }
     }
 }

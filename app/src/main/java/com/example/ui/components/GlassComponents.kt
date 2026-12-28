@@ -656,7 +656,7 @@ private fun FitAmountLine(
         color = color,
         style = style.copy(
             fontSize = effectiveSize,
-            fontFeatureSettings = "tnum"
+            fontFeatureSettings = style.fontFeatureSettings ?: "tnum"
         ),
         maxLines = 1,
         softWrap = false,
