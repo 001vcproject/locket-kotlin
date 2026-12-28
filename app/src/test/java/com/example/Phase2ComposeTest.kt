@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -72,11 +73,13 @@ class Phase2ComposeTest {
         }
         composeRule.onNodeWithTag("secret_input").performTextInput("MySecret99")
         composeRule.waitForIdle()
-        // Masked: the plain secret is not displayed.
-        composeRule.onNodeWithText("MySecret99").assertDoesNotExist()
+        // Masked: editable text semantics show bullets, not the plain secret.
+        fun editableText() = composeRule.onNodeWithTag("secret_input")
+            .fetchSemanticsNode().config[SemanticsProperties.EditableText].text
+        assertEquals("••••••••••", editableText())
         composeRule.onNodeWithContentDescription("نمایش").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("MySecret99").assertExists()
+        assertEquals("MySecret99", editableText())
     }
 
     @Test
