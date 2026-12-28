@@ -363,10 +363,20 @@ class Phase2HighFixesTest {
                 assertEquals(1, payload.getJSONArray("suggestionRules").length())
                 assertEquals(1, payload.getJSONArray("rejectedLinks").length())
 
+                // Restore into a fresh database (the real device-migration case):
+                // same ids under the old account must not block application.
+                val db2 = newDb()
+                try {
+                db2.accountingDao().upsertCategories(
+                    DefaultCategories.createDefaults(newAcc, 2_000L)
+                )
+                val notebook2 = NotebookRepository(
+                    db2.notebookDao(), db2.accountingDao(), db2.alertsDao()
+                )
                 val enqueued = mutableListOf<String>()
                 var afterRestoreRan = false
                 val summary = EncryptedBackupManager.restoreFullDatabasePayload(
-                    db, newAcc, dek, payload,
+                    db2, newAcc, dek, payload,
                     onRecordChanged = { enqueued.add(it.recordType) },
                     afterRestore = { afterRestoreRan = true }
                 )
@@ -375,30 +385,33 @@ class Phase2HighFixesTest {
                 assertEquals(1, summary.restoredSuggestionRules)
                 assertEquals(1, summary.restoredRejectedLinks)
 
-                val newCategories = db.accountingDao().getCategoriesOnce(newAcc)
+                val newCategories = db2.accountingDao().getCategoriesOnce(newAcc)
                 assertEquals(
                     "no duplicate defaults under the old account prefix",
                     DefaultCategories.createDefaults(newAcc, 0L).size, newCategories.size
                 )
                 assertTrue(newCategories.all { it.id.startsWith("${newAcc}_") })
-                val restoredTx = db.accountingDao().getTransactionsOnce(newAcc).single()
+                val restoredTx = db2.accountingDao().getTransactionsOnce(newAcc).single()
                 assertEquals("${newAcc}_exp_food", restoredTx.categoryId)
                 assertEquals("${newAcc}_exp_transport", restoredTx.suggestedCategoryId)
-                val rule = db.accountingDao().getSuggestionRules(newAcc).single()
+                val rule = db2.accountingDao().getSuggestionRules(newAcc).single()
                 assertEquals("${newAcc}_exp_food", rule.categoryId)
-                assertEquals(1, db.notebookDao().getRejectedLinks(newAcc).size)
+                assertEquals(1, db2.notebookDao().getRejectedLinks(newAcc).size)
 
                 // Newer local edit must survive a second restore of the old backup.
-                val localNote = db.notebookDao().getNotesOnce(newAcc).single()
-                val edited = notebook.saveNote(
+                val localNote = db2.notebookDao().getNotesOnce(newAcc).single()
+                val edited = notebook2.saveNote(
                     newAcc, dek, localNote, "ویرایش جدیدتر", "NOTE", "متن جدیدتر"
                 )
                 val second = EncryptedBackupManager.restoreFullDatabasePayload(
-                    db, newAcc, dek, payload
+                    db2, newAcc, dek, payload
                 )
-                val after = db.notebookDao().findNoteById(edited.id)!!
+                val after = db2.notebookDao().findNoteById(edited.id)!!
                 assertEquals("ویرایش جدیدتر", after.title)
                 assertTrue(second.skippedNewerLocal > 0)
+                } finally {
+                    db2.close()
+                }
             } finally {
                 db.close()
             }

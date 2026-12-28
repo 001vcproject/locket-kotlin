@@ -61,7 +61,7 @@ class Phase2ComposeTest {
     fun `H-07 secret field masks input until reveal toggle`() {
         composeRule.setContent {
             MaterialTheme {
-                var value by mutableStateOf("")
+                var value by androidx.compose.runtime.remember { mutableStateOf("") }
                 SecretTextField(
                     value = value,
                     onValueChange = { value = it },
