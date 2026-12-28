@@ -240,7 +240,7 @@ object IranianBankSmsParser {
         }
 
         // Priority 4: Legacy Bank Mellat signature wording (no bank name, compact "مانده:" / "حساب:" / "برداشت")
-        if (Regex("حساب\\s*[:]?\\s*\\d{5,}").containsMatchIn(body) &&
+        if (Regex("حساب\\s*[:]?[\\s\\*]*\\d{4,}").containsMatchIn(body) &&
             Regex("مانده\\s*[:]?\\s*[\\d,٬]").containsMatchIn(body) &&
             Regex("\\d{2}/\\d{2}(?:/\\d{2})?\\s*-?\\s*\\d{2}:\\d{2}").containsMatchIn(body)
         ) {
