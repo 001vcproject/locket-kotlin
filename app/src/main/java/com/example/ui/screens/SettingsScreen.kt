@@ -4,6 +4,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -60,8 +70,10 @@ import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.LtrText
 import com.example.ui.components.SecretTextField
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
+import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.VazirmatnFamily
 
 @Composable
@@ -75,6 +87,7 @@ fun SettingsScreen(vm: LocketViewModel) {
     val categories by vm.categories.collectAsStateWithLifecycle()
     val pendingLink by vm.pendingDeepLink.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val animationsEnabled = LocalAnimationsEnabled.current
 
     // M-07: settings deep links land on the right section (categories
     // section header is LazyColumn item 12).
@@ -219,16 +232,36 @@ fun SettingsScreen(vm: LocketViewModel) {
                 }
                 GlassCard {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        LocketIconTile(
-                            icon = modeIcon,
-                            tint = MaterialTheme.colorScheme.primary,
-                            size = 38.dp,
-                            iconSize = 19.dp,
-                            cornerRadius = 12.dp
-                        )
+                        AnimatedContent(
+                            targetState = modeIcon,
+                            transitionSpec = {
+                                (fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) +
+                                    scaleIn(initialScale = 0.88f, animationSpec = LocketMotion.snappySpring(animationsEnabled))) togetherWith
+                                    (fadeOut(LocketMotion.exitTween(110, animationsEnabled)) +
+                                        scaleOut(targetScale = 0.88f, animationSpec = LocketMotion.exitTween(110, animationsEnabled)))
+                            },
+                            label = "appearance_mode_icon"
+                        ) { icon ->
+                            LocketIconTile(
+                                icon = icon,
+                                tint = MaterialTheme.colorScheme.primary,
+                                size = 38.dp,
+                                iconSize = 19.dp,
+                                cornerRadius = 12.dp
+                            )
+                        }
                         Column {
                             Text("ظاهر و پوسته", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(modeHint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            AnimatedContent(
+                                targetState = modeHint,
+                                transitionSpec = {
+                                    fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) togetherWith
+                                        fadeOut(LocketMotion.exitTween(110, animationsEnabled))
+                                },
+                                label = "appearance_mode_hint"
+                            ) { hint ->
+                                Text(hint, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                     Spacer(Modifier.height(12.dp))
@@ -601,8 +634,8 @@ fun SettingsScreen(vm: LocketViewModel) {
                     modifier = Modifier.fillMaxWidth()
                 )
             },
-            confirmButton = { Button(onClick = { vm.updateProfileName(newName); showEditName = false }) { Text("ذخیره") } },
-            dismissButton = { TextButton(onClick = { showEditName = false }) { Text("انصراف") } }
+            confirmButton = { Button(onClick = { vm.updateProfileName(newName); showEditName = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("ذخیره") } },
+            dismissButton = { TextButton(onClick = { showEditName = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
         )
     }
 
@@ -686,7 +719,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { showInviteDialog = false }) { Text("بستن") } }
+            confirmButton = { TextButton(onClick = { showInviteDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
         )
     }
 
@@ -729,11 +762,12 @@ fun SettingsScreen(vm: LocketViewModel) {
                             vm.revokeDevice(target.id)
                             confirmRevoke = null
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) { Text("لغو دسترسی") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { confirmRevoke = null }) { Text("انصراف") }
+                    TextButton(onClick = { confirmRevoke = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
                 }
             )
         }
@@ -939,62 +973,95 @@ fun SettingsScreen(vm: LocketViewModel) {
                     )
                     Text("فایل پشتیبان (نسخه ۲) با رمز جداگانه رمزنگاری می‌شود و شامل تمام حساب‌ها، تراکنش‌ها، یادداشت‌ها، یادآورها، بدهی‌ها، پرداخت‌ها و گاوصندوق است (بدون پین، کلید دستگاه یا پیامک خام).", style = MaterialTheme.typography.bodySmall)
                     SecretTextField(value = pass, onValueChange = { pass = it; err = null }, label = "رمز فایل پشتیبان (حداقل ۶ نویسه)", modifier = Modifier.fillMaxWidth())
-                    if (mode == 0) {
-                        if (exportedText != null) {
-                            Text("پشتیبان رمزنگاری‌شده آماده است (${PersianFormat.formatInt(exportedText!!.length)} نویسه).", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                            Button(
-                                onClick = {
-                                    val today = JalaliCalendar.today()
-                                    vm.markExternalActivityLaunched(com.example.ui.ExternalActivityKind.FILE_PICKER)
-                                    createFileLauncher.launch("locket-backup-${today.year}-${today.month}-${today.day}.locketbak")
-                                },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            ) {
-                                Icon(Icons.Rounded.Save, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("ذخیره به‌عنوان فایل پشتیبان")
-                            }
-                            TextButton(onClick = { vm.copySecret("پشتیبان لاکت", exportedText!!) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("کپی متن رمزنگاری‌شده (گزینه اضافی)") }
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = {
-                                vm.markExternalActivityLaunched(com.example.ui.ExternalActivityKind.FILE_PICKER)
-                                openFileLauncher.launch(arrayOf("*/*"))
-                            },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        ) {
-                            Icon(Icons.Rounded.FileOpen, null, Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("انتخاب فایل پشتیبان (.locketbak)")
-                        }
-                        OutlinedTextField(
-                            value = restoreInput,
-                            onValueChange = { restoreInput = it; preview = null; err = null },
-                            label = { Text("یا جای‌گذاری متن رمزنگاری‌شده") },
-                            shape = com.example.ui.components.LocketFieldShape,
-                            colors = com.example.ui.components.locketTextFieldColors(),
-                            minLines = 2,
-                            maxLines = 5,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        preview?.let { p ->
-                            val totalItems = p.senderCount + p.bankAccountCount + p.categoryCount +
-                                p.transactionCount + p.noteCount + p.reminderCount + p.debtCount +
-                                p.debtPaymentCount + p.vaultCount + p.otherAssetCount
-                            GlassCard(padding = 10.dp) {
-                                Text("پیش‌نمایش پشتیبان (${p.accountDisplayName.ifBlank { "لاکت" }})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
-                                Text(
-                                    "تعداد کل: ${PersianFormat.formatInt(totalItems)} مورد\n" +
-                                        "فرستنده: ${PersianFormat.formatInt(p.senderCount)} • حساب: ${PersianFormat.formatInt(p.bankAccountCount)} • دسته: ${PersianFormat.formatInt(p.categoryCount)}\n" +
-                                        "تراکنش: ${PersianFormat.formatInt(p.transactionCount)} • یادداشت: ${PersianFormat.formatInt(p.noteCount)} • یادآور: ${PersianFormat.formatInt(p.reminderCount)}\n" +
-                                        "بدهی/چک: ${PersianFormat.formatInt(p.debtCount)} • پرداخت: ${PersianFormat.formatInt(p.debtPaymentCount)} • گاوصندوق: ${PersianFormat.formatInt(p.vaultCount)} • سایر دارایی‌ها: ${PersianFormat.formatInt(p.otherAssetCount)}",
-                                    style = MaterialTheme.typography.bodySmall
+                    AnimatedContent(
+                        targetState = mode,
+                        transitionSpec = {
+                            (fadeIn(LocketMotion.smoothTween(190, animationsEnabled)) +
+                                expandVertically(LocketMotion.fluidSpring(animationsEnabled))) togetherWith
+                                (fadeOut(LocketMotion.exitTween(110, animationsEnabled)) +
+                                    shrinkVertically(LocketMotion.exitTween(130, animationsEnabled))) using
+                                SizeTransform(clip = false)
+                        },
+                        label = "backup_dialog_mode"
+                    ) { activeMode ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (activeMode == 0) {
+                                AnimatedVisibility(
+                                    visible = exportedText != null,
+                                    enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) + fadeIn(LocketMotion.smoothTween(180, animationsEnabled)),
+                                    exit = shrinkVertically(LocketMotion.exitTween(130, animationsEnabled)) + fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        val readyLen = exportedText?.length ?: 0
+                                        Text("پشتیبان رمزنگاری‌شده آماده است (${PersianFormat.formatInt(readyLen)} نویسه).", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                                        Button(
+                                            onClick = {
+                                                val today = JalaliCalendar.today()
+                                                vm.markExternalActivityLaunched(com.example.ui.ExternalActivityKind.FILE_PICKER)
+                                                createFileLauncher.launch("locket-backup-${today.year}-${today.month}-${today.day}.locketbak")
+                                            },
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        ) {
+                                            Icon(Icons.Rounded.Save, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("ذخیره به‌عنوان فایل پشتیبان")
+                                        }
+                                        TextButton(onClick = { exportedText?.let { vm.copySecret("پشتیبان لاکت", it) } }, modifier = Modifier.heightIn(min = 48.dp)) { Text("کپی متن رمزنگاری‌شده (گزینه اضافی)") }
+                                    }
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = {
+                                        vm.markExternalActivityLaunched(com.example.ui.ExternalActivityKind.FILE_PICKER)
+                                        openFileLauncher.launch(arrayOf("*/*"))
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FileOpen, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("انتخاب فایل پشتیبان (.locketbak)")
+                                }
+                                OutlinedTextField(
+                                    value = restoreInput,
+                                    onValueChange = { restoreInput = it; preview = null; err = null },
+                                    label = { Text("یا جای‌گذاری متن رمزنگاری‌شده") },
+                                    shape = com.example.ui.components.LocketFieldShape,
+                                    colors = com.example.ui.components.locketTextFieldColors(),
+                                    minLines = 2,
+                                    maxLines = 5,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
+                                AnimatedVisibility(
+                                    visible = preview != null,
+                                    enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) + fadeIn(LocketMotion.smoothTween(190, animationsEnabled)),
+                                    exit = shrinkVertically(LocketMotion.exitTween(130, animationsEnabled)) + fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                                ) {
+                                    preview?.let { p ->
+                                        val totalItems = p.senderCount + p.bankAccountCount + p.categoryCount +
+                                            p.transactionCount + p.noteCount + p.reminderCount + p.debtCount +
+                                            p.debtPaymentCount + p.vaultCount + p.otherAssetCount
+                                        GlassCard(padding = 10.dp) {
+                                            Text("پیش‌نمایش پشتیبان (${p.accountDisplayName.ifBlank { "لاکت" }})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
+                                            Text(
+                                                "تعداد کل: ${PersianFormat.formatInt(totalItems)} مورد\n" +
+                                                    "فرستنده: ${PersianFormat.formatInt(p.senderCount)} • حساب: ${PersianFormat.formatInt(p.bankAccountCount)} • دسته: ${PersianFormat.formatInt(p.categoryCount)}\n" +
+                                                    "تراکنش: ${PersianFormat.formatInt(p.transactionCount)} • یادداشت: ${PersianFormat.formatInt(p.noteCount)} • یادآور: ${PersianFormat.formatInt(p.reminderCount)}\n" +
+                                                    "بدهی/چک: ${PersianFormat.formatInt(p.debtCount)} • پرداخت: ${PersianFormat.formatInt(p.debtPaymentCount)} • گاوصندوق: ${PersianFormat.formatInt(p.vaultCount)} • سایر دارایی‌ها: ${PersianFormat.formatInt(p.otherAssetCount)}",
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-                    if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    AnimatedVisibility(
+                        visible = busy,
+                        enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) + fadeIn(LocketMotion.smoothTween(150, animationsEnabled)),
+                        exit = shrinkVertically(LocketMotion.exitTween(120, animationsEnabled)) + fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                    ) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
@@ -1105,10 +1172,11 @@ fun SettingsScreen(vm: LocketViewModel) {
                         showSignOutConfirm = false
                         vm.signOut()
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("خروج") }
             },
-            dismissButton = { TextButton(onClick = { showSignOutConfirm = false }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showSignOutConfirm = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
         )
     }
     if (showWipeConfirmStep > 0) {
@@ -1116,18 +1184,37 @@ fun SettingsScreen(vm: LocketViewModel) {
             onDismissRequest = { showWipeConfirmStep = 0 },
             shape = LocketDialogShape,
             title = {
-                Text(
-                    if (showWipeConfirmStep == 1) "پاک‌سازی کامل داده‌ها" else "تأیید نهایی حذف",
-                    fontWeight = FontWeight.Bold
-                )
+                AnimatedContent(
+                    targetState = showWipeConfirmStep,
+                    transitionSpec = {
+                        fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) togetherWith
+                            fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                    },
+                    label = "wipe_step_title"
+                ) { step ->
+                    Text(
+                        if (step == 1) "پاک‌سازی کامل داده‌ها" else "تأیید نهایی حذف",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             },
             text = {
-                Text(
-                    if (showWipeConfirmStep == 1)
-                        "این عملیات پایگاه‌داده رمزنگاری‌شده، پین و تمام کلیدهای این حساب روی این گوشی را پاک می‌کند. مطمئنید ابتدا پشتیبان گرفته‌اید؟"
-                    else
-                        "هشدار نهایی: این عمل غیرقابل بازگشت است و تمام داده‌های محلی پاک می‌شوند."
-                )
+                AnimatedContent(
+                    targetState = showWipeConfirmStep,
+                    transitionSpec = {
+                        fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) togetherWith
+                            fadeOut(LocketMotion.exitTween(100, animationsEnabled)) using
+                            SizeTransform(clip = false)
+                    },
+                    label = "wipe_step_body"
+                ) { step ->
+                    Text(
+                        if (step == 1)
+                            "این عملیات پایگاه‌داده رمزنگاری‌شده، پین و تمام کلیدهای این حساب روی این گوشی را پاک می‌کند. مطمئنید ابتدا پشتیبان گرفته‌اید؟"
+                        else
+                            "هشدار نهایی: این عمل غیرقابل بازگشت است و تمام داده‌های محلی پاک می‌شوند."
+                    )
+                }
             },
             confirmButton = {
                 Button(
@@ -1139,10 +1226,11 @@ fun SettingsScreen(vm: LocketViewModel) {
                             vm.wipeLocalAccountAndReset()
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text(if (showWipeConfirmStep == 1) "ادامه" else "حذف کامل") }
             },
-            dismissButton = { TextButton(onClick = { showWipeConfirmStep = 0 }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { showWipeConfirmStep = 0 }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
         )
     }
 }

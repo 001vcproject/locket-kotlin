@@ -114,18 +114,33 @@ internal fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
             }
         )
         Spacer(Modifier.height(12.dp))
-        Text(
-            if (!hasAnyAccount && !isSignInMode)
-                "اولین حساب «مدیر اصلی» می‌شود. داده‌ها روی گوشی رمزنگاری می‌شوند و فقط نسخه رمزنگاری‌شده‌شان همگام‌سازی می‌شود."
-            else if (!isSignInMode)
-                "برای ساخت حساب جدید، کد دعوت یک‌بارمصرف ۳۰ روزه از مدیر اصلی لازم است."
-            else
-                "با ایمیل و رمز عبور حساب لاکت خود وارد شوید.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
+        AnimatedContent(
+            targetState = when {
+                !hasAnyAccount && !isSignInMode -> "اولین حساب «مدیر اصلی» می‌شود. داده‌ها روی گوشی رمزنگاری می‌شوند و فقط نسخه رمزنگاری‌شده‌شان همگام‌سازی می‌شود."
+                !isSignInMode -> "برای ساخت حساب جدید، کد دعوت یک‌بارمصرف ۳۰ روزه از مدیر اصلی لازم است."
+                else -> "با ایمیل و رمز عبور حساب لاکت خود وارد شوید."
+            },
+            transitionSpec = {
+                fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) togetherWith
+                    fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+            },
+            label = "setup_account_hint"
+        ) { hint ->
+            Text(
+                hint,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         Spacer(Modifier.height(14.dp))
-        AnimatedVisibility(visible = !isSignInMode) {
+        AnimatedVisibility(
+            visible = !isSignInMode,
+            enter = androidx.compose.animation.expandVertically(LocketMotion.fluidSpring(animationsEnabled)) +
+                fadeIn(LocketMotion.smoothTween(170, animationsEnabled)),
+            exit = androidx.compose.animation.shrinkVertically(LocketMotion.exitTween(130, animationsEnabled)) +
+                fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+        ) {
             Column {
                 OutlinedTextField(
                     value = displayName,
@@ -165,7 +180,13 @@ internal fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
             modifier = Modifier.fillMaxWidth(),
             testTag = "setup_password"
         )
-        AnimatedVisibility(visible = !isSignInMode && hasAnyAccount) {
+        AnimatedVisibility(
+            visible = !isSignInMode && hasAnyAccount,
+            enter = androidx.compose.animation.expandVertically(LocketMotion.fluidSpring(animationsEnabled)) +
+                fadeIn(LocketMotion.smoothTween(170, animationsEnabled)),
+            exit = androidx.compose.animation.shrinkVertically(LocketMotion.exitTween(130, animationsEnabled)) +
+                fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+        ) {
             Column {
                 Spacer(Modifier.height(10.dp))
                 androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {

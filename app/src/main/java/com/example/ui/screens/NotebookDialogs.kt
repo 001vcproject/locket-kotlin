@@ -68,9 +68,13 @@ import com.example.ui.components.LocketDateField
 import com.example.ui.components.LocketTextField
 import com.example.ui.components.LocketTimeField
 import com.example.ui.components.locketTextFieldColors
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 
 
 @Composable
@@ -246,7 +250,12 @@ internal fun AddReminderDialog(
                         FilterChip(selected = recurrence == id, onClick = { recurrence = id }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }
-                if (recurrence == "CUSTOM_DAYS") {
+                val animsOn = LocalAnimationsEnabled.current
+                AnimatedVisibility(
+                    visible = recurrence == "CUSTOM_DAYS",
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
                     LocketCodeField(
                         value = customDaysText,
                         onValueChange = { customDaysText = it },
@@ -272,7 +281,11 @@ internal fun AddReminderDialog(
                         )
                     }
                 }
-                if (kind == ReminderKind.BIRTHDAY) {
+                AnimatedVisibility(
+                    visible = kind == ReminderKind.BIRTHDAY,
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
                     LocketCodeField(
                         value = birthYearText,
                         onValueChange = { birthYearText = it },
@@ -281,7 +294,11 @@ internal fun AddReminderDialog(
                         maxLength = 4
                     )
                 }
-                if (kind == ReminderKind.BILL_RENT) {
+                AnimatedVisibility(
+                    visible = kind == ReminderKind.BILL_RENT,
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
                     LocketAmountField(
                         value = amountText,
                         onValueChange = { amountText = it },
@@ -423,7 +440,12 @@ internal fun AddDebtDialog(
                 LocketTextField(value = person, onValueChange = { person = it }, label = "نام شخص یا طرف حساب", singleLine = true)
                 LocketTextField(value = title, onValueChange = { title = it }, label = "عنوان", singleLine = true)
                 LocketAmountField(value = amountText, onValueChange = { amountText = it }, label = "مبلغ کل")
-                if (kind == "INSTALLMENT_PLAN") {
+                val animsOn = LocalAnimationsEnabled.current
+                AnimatedVisibility(
+                    visible = kind == "INSTALLMENT_PLAN",
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
                     LocketCodeField(
                         value = instCountText,
                         onValueChange = { instCountText = it },
@@ -433,7 +455,11 @@ internal fun AddDebtDialog(
                         maxLength = 3
                     )
                 }
-                if (kind == "CHECK") {
+                AnimatedVisibility(
+                    visible = kind == "CHECK",
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
                     LocketCodeField(
                         value = checkTail,
                         onValueChange = { checkTail = it },

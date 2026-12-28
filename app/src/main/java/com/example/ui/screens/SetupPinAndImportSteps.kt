@@ -140,137 +140,150 @@ internal fun SetupPinStep(vm: LocketViewModel) {
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
     }
 
-    if (showBiometricOffer) {
-        GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    Icons.Rounded.Fingerprint,
-                    contentDescription = "اثر انگشت",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(56.dp)
-                )
-                Text("ورود با اثر انگشت؟", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(
-                    "کلید رمزنگاری پایگاه‌داده با اثر انگشت سخت‌افزاری دستگاه محافظت می‌شود تا سریع‌تر وارد شوید.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                LocketPrimaryButton(
-                    text = "فعال‌سازی اثر انگشت",
-                    onClick = { launchBiometricEnroll() },
-                    modifier = Modifier.testTag("setup_biometric_enroll")
-                )
-                TextButton(
-                    onClick = { vm.advanceSetupStep(4) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
+    AnimatedContent(
+        targetState = showBiometricOffer,
+        transitionSpec = {
+            (fadeIn(LocketMotion.smoothTween(200, animationsEnabled)) +
+                scaleIn(initialScale = 0.96f, animationSpec = LocketMotion.fluidSpring(animationsEnabled))) togetherWith
+                fadeOut(LocketMotion.exitTween(120, animationsEnabled))
+        },
+        label = "setup_pin_biometric_offer"
+    ) { offeringBiometric ->
+        if (offeringBiometric) {
+            GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("فعلاً با پین ادامه می‌دهم", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(
+                        Icons.Rounded.Fingerprint,
+                        contentDescription = "اثر انگشت",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(56.dp)
+                    )
+                    Text("ورود با اثر انگشت؟", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        "کلید رمزنگاری پایگاه‌داده با اثر انگشت سخت‌افزاری دستگاه محافظت می‌شود تا سریع‌تر وارد شوید.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    LocketPrimaryButton(
+                        text = "فعال‌سازی اثر انگشت",
+                        onClick = { launchBiometricEnroll() },
+                        modifier = Modifier.testTag("setup_biometric_enroll")
+                    )
+                    TextButton(
+                        onClick = { vm.advanceSetupStep(4) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    ) {
+                        Text("فعلاً با پین ادامه می‌دهم", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
-        }
-        return
-    }
-
-    GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
-        Text("تنظیم پین ورود روزانه", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "برای ورود سریع روزانه یک پین ۴ یا ۶ رقمی انتخاب کنید.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(14.dp))
-        LiquidSegmentedControl(
-            options = listOf("پین ۴ رقمی", "پین ۶ رقمی"),
-            selectedIndex = if (pinLen == 6) 1 else 0,
-            onSelect = { idx ->
-                pinLen = if (idx == 1) 6 else 4
-                firstPin = ""
-                confirmPin = ""
-                isConfirming = false
-                errorText = null
-            }
-        )
-        Spacer(Modifier.height(22.dp))
-        val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            for (i in 0 until pinLen) {
-                val filled = i < currentValue.length
-                val scale by animateFloatAsState(
-                    targetValue = if (filled) 1.25f else 1f,
-                    animationSpec = LocketMotion.bouncySpring(animationsEnabled),
-                    label = "setup_pin_dot_$i"
+        } else {
+            GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
+                Text("تنظیم پین ورود روزانه", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "برای ورود سریع روزانه یک پین ۴ یا ۶ رقمی انتخاب کنید.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                val bg by animateColorAsState(
-                    targetValue = if (filled) MaterialTheme.colorScheme.primary else Color.Transparent,
-                    animationSpec = LocketMotion.snappySpring(animationsEnabled),
-                    label = "setup_pin_dot_bg_$i"
-                )
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .scale(scale)
-                        .clip(CircleShape)
-                        .background(bg)
-                        .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), CircleShape)
-                )
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        OutlinedTextField(
-            value = currentValue,
-            onValueChange = { v ->
-                val digits = PersianFormat.toLatinDigits(v).filter(Char::isDigit).take(pinLen)
-                if (isConfirming) confirmPin = digits else firstPin = digits
-                errorText = null
-            },
-            label = { Text(if (isConfirming) "تکرار پین" else "پین جدید (${PersianFormat.formatInt(pinLen)} رقم)") },
-            singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = locketTextFieldColors(),
-            visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-            modifier = Modifier.fillMaxWidth().testTag("setup_pin_input")
-        )
-        if (errorText != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(errorText.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-        Spacer(Modifier.height(18.dp))
-        LocketPrimaryButton(
-            text = if (isConfirming) "ثبت پین و ادامه" else "مرحله بعد (تکرار پین)",
-            onClick = {
-                if (!isConfirming) {
-                    if (firstPin.length != pinLen) {
-                        errorText = "پین باید دقیقاً ${PersianFormat.formatInt(pinLen)} رقم باشد."
-                    } else {
-                        isConfirming = true
-                    }
-                } else {
-                    if (confirmPin != firstPin) {
-                        errorText = "پین و تکرار آن یکسان نیستند."
+                Spacer(Modifier.height(14.dp))
+                LiquidSegmentedControl(
+                    options = listOf("پین ۴ رقمی", "پین ۶ رقمی"),
+                    selectedIndex = if (pinLen == 6) 1 else 0,
+                    onSelect = { idx ->
+                        pinLen = if (idx == 1) 6 else 4
+                        firstPin = ""
                         confirmPin = ""
-                    } else {
-                        vm.setupPin(firstPin, advanceStep = !biometricAvailable) { err ->
-                            if (err != null) {
-                                errorText = err.userMessageFa
-                            } else if (biometricAvailable) {
-                                showBiometricOffer = true
+                        isConfirming = false
+                        errorText = null
+                    }
+                )
+                Spacer(Modifier.height(22.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterHorizontally),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    for (i in 0 until pinLen) {
+                        val filled = i < currentValue.length
+                        val scaleState = animateFloatAsState(
+                            targetValue = if (filled) 1.20f else 1f,
+                            animationSpec = LocketMotion.snappySpring(animationsEnabled),
+                            label = "setup_pin_dot_$i"
+                        )
+                        val bg by animateColorAsState(
+                            targetValue = if (filled) MaterialTheme.colorScheme.primary else Color.Transparent,
+                            animationSpec = LocketMotion.snappySpring(animationsEnabled),
+                            label = "setup_pin_dot_bg_$i"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(16.dp)
+                                .graphicsLayer {
+                                    val s = scaleState.value
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(CircleShape)
+                                .background(bg)
+                                .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f), CircleShape)
+                        )
+                    }
+                }
+                Spacer(Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = currentValue,
+                    onValueChange = { v ->
+                        val digits = PersianFormat.toLatinDigits(v).filter(Char::isDigit).take(pinLen)
+                        if (isConfirming) confirmPin = digits else firstPin = digits
+                        errorText = null
+                    },
+                    label = { Text(if (isConfirming) "تکرار پین" else "پین جدید (${PersianFormat.formatInt(pinLen)} رقم)") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = locketTextFieldColors(),
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    modifier = Modifier.fillMaxWidth().testTag("setup_pin_input")
+                )
+                if (errorText != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(errorText.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                Spacer(Modifier.height(18.dp))
+                LocketPrimaryButton(
+                    text = if (isConfirming) "ثبت پین و ادامه" else "مرحله بعد (تکرار پین)",
+                    onClick = {
+                        if (!isConfirming) {
+                            if (firstPin.length != pinLen) {
+                                errorText = "پین باید دقیقاً ${PersianFormat.formatInt(pinLen)} رقم باشد."
+                            } else {
+                                isConfirming = true
+                            }
+                        } else {
+                            if (confirmPin != firstPin) {
+                                errorText = "پین و تکرار آن یکسان نیستند."
+                                confirmPin = ""
+                            } else {
+                                vm.setupPin(firstPin, advanceStep = !biometricAvailable) { err ->
+                                    if (err != null) {
+                                        errorText = err.userMessageFa
+                                    } else if (biometricAvailable) {
+                                        showBiometricOffer = true
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-            },
-            modifier = Modifier.testTag("setup_pin_submit")
-        )
+                    },
+                    modifier = Modifier.testTag("setup_pin_submit")
+                )
+            }
+        }
     }
 }
 
@@ -336,17 +349,31 @@ internal fun SetupImportStep(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(10.dp))
-            if (progress.active || progress.finished || progress.cancelled) {
-                LinearProgressIndicator(
-                    progress = { progress.percent / 100f },
-                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape)
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "پردازش‌شده: ${PersianFormat.formatInt(progress.processed)} از ${PersianFormat.formatInt(progress.total)} • تراکنش جدید: ${PersianFormat.formatInt(progress.addedTransactions)}",
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Spacer(Modifier.height(6.dp))
+            val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
+            val animatedImportProgress by animateFloatAsState(
+                targetValue = (progress.percent / 100f).coerceIn(0f, 1f),
+                animationSpec = LocketMotion.fluidSpring(animationsEnabled),
+                label = "setup_import_progress"
+            )
+            AnimatedVisibility(
+                visible = progress.active || progress.finished || progress.cancelled,
+                enter = androidx.compose.animation.expandVertically(LocketMotion.fluidSpring(animationsEnabled)) +
+                    fadeIn(LocketMotion.smoothTween(170, animationsEnabled)),
+                exit = androidx.compose.animation.shrinkVertically(LocketMotion.exitTween(130, animationsEnabled)) +
+                    fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+            ) {
+                Column {
+                    LinearProgressIndicator(
+                        progress = { animatedImportProgress },
+                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape)
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "پردازش‌شده: ${PersianFormat.formatInt(progress.processed)} از ${PersianFormat.formatInt(progress.total)} • تراکنش جدید: ${PersianFormat.formatInt(progress.addedTransactions)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Spacer(Modifier.height(6.dp))
+                }
             }
             if (progress.active) {
                 OutlinedButton(

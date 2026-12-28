@@ -174,11 +174,11 @@ fun LiquidPillNavBar(
                     )
                     val iconScaleState = animateFloatAsState(
                         targetValue = when {
-                            pressed -> 0.88f
-                            selected -> 1.12f
-                            else -> 0.96f
+                            pressed -> 0.90f
+                            selected -> 1.07f
+                            else -> 1.0f
                         },
-                        animationSpec = LocketMotion.bouncySpring(animationsEnabled),
+                        animationSpec = LocketMotion.fluidSpring(animationsEnabled),
                         label = "nav_icon_scale"
                     )
                     val a11yDesc = if (item.badgeCount > 0) {
@@ -221,12 +221,19 @@ fun LiquidPillNavBar(
                                             scaleY = s
                                         }
                                 )
-                                if (item.badgeCount > 0) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = item.badgeCount > 0,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = 2.dp, y = (-2).dp),
+                                    enter = fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) +
+                                        scaleIn(initialScale = 0.5f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+                                    exit = fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                                        scaleOut(targetScale = 0.5f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
+                                ) {
                                     Box(
                                         modifier = Modifier
                                             .size(8.dp)
-                                            .align(Alignment.TopEnd)
-                                            .offset(x = 2.dp, y = (-2).dp)
                                             .clip(CircleShape)
                                             .background(MaterialTheme.colorScheme.error)
                                     )

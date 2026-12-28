@@ -161,12 +161,29 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        HeaderGlassIconButton(
-                            icon = if (settings.hideAmounts) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                            contentDescription = if (settings.hideAmounts) "نمایش مبالغ" else "مخفی کردن مبالغ",
+                        val animationsEnabled = LocalAnimationsEnabled.current
+                        IconButton(
                             onClick = { vm.settingsStore.update { it.copy(hideAmounts = !it.hideAmounts) } },
                             modifier = Modifier.testTag("toggle_privacy")
-                        )
+                        ) {
+                            androidx.compose.animation.AnimatedContent(
+                                targetState = settings.hideAmounts,
+                                transitionSpec = {
+                                    androidx.compose.animation.ContentTransform(
+                                        targetContentEnter = androidx.compose.animation.fadeIn(LocketMotion.smoothTween(140, animationsEnabled)) +
+                                            androidx.compose.animation.scaleIn(initialScale = 0.8f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+                                        initialContentExit = androidx.compose.animation.fadeOut(LocketMotion.exitTween(90, animationsEnabled)) +
+                                            androidx.compose.animation.scaleOut(targetScale = 0.8f, animationSpec = LocketMotion.exitTween(90, animationsEnabled))
+                                    )
+                                },
+                                label = "home_privacy_icon"
+                            ) { hidden ->
+                                Icon(
+                                    if (hidden) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (hidden) "نمایش مبالغ" else "مخفی کردن مبالغ"
+                                )
+                            }
+                        }
                         HeaderGlassIconButton(
                             icon = Icons.Rounded.Search,
                             contentDescription = "جستجوی سراسری",
@@ -174,7 +191,17 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                             modifier = Modifier.testTag("open_search")
                         )
                         IconButton(onClick = onOpenAlerts, modifier = Modifier.testTag("open_alerts")) {
-                            BadgedBox(badge = { if (unreadAlerts > 0) Badge { Text(PersianFormat.formatInt(unreadAlerts)) } }) {
+                            BadgedBox(badge = {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = unreadAlerts > 0,
+                                    enter = androidx.compose.animation.fadeIn(LocketMotion.smoothTween(140, animationsEnabled)) +
+                                        androidx.compose.animation.scaleIn(initialScale = 0.5f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+                                    exit = androidx.compose.animation.fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                                        androidx.compose.animation.scaleOut(targetScale = 0.5f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
+                                ) {
+                                    Badge { Text(PersianFormat.formatInt(unreadAlerts)) }
+                                }
+                            }) {
                                 Icon(Icons.Rounded.Notifications, contentDescription = "مرکز اعلان‌ها")
                             }
                         }
@@ -281,19 +308,32 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    if (!settings.hideAmounts && (monthInRial > 0L || monthOutRial > 0L)) {
-                        LocketRatioBar(
-                            primaryValue = monthInRial,
-                            secondaryValue = monthOutRial,
-                            primaryColor = Color.White.copy(alpha = 0.90f),
-                            secondaryColor = Color.White.copy(alpha = 0.36f),
-                            height = 5.dp,
-                            trackColor = Color.White.copy(alpha = 0.14f)
-                        )
-                        Spacer(Modifier.height(10.dp))
-                    } else {
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-                        Spacer(Modifier.height(10.dp))
+                    val heroAnimEnabled = LocalAnimationsEnabled.current
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = !settings.hideAmounts && (monthInRial > 0L || monthOutRial > 0L),
+                        transitionSpec = {
+                            androidx.compose.animation.ContentTransform(
+                                targetContentEnter = androidx.compose.animation.fadeIn(LocketMotion.smoothTween(180, heroAnimEnabled)),
+                                initialContentExit = androidx.compose.animation.fadeOut(LocketMotion.exitTween(110, heroAnimEnabled))
+                            )
+                        },
+                        label = "hero_ratio_bar_swap"
+                    ) { showRatio ->
+                        Column {
+                            if (showRatio) {
+                                LocketRatioBar(
+                                    primaryValue = monthInRial,
+                                    secondaryValue = monthOutRial,
+                                    primaryColor = Color.White.copy(alpha = 0.90f),
+                                    secondaryColor = Color.White.copy(alpha = 0.36f),
+                                    height = 5.dp,
+                                    trackColor = Color.White.copy(alpha = 0.14f)
+                                )
+                            } else {
+                                HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+                            }
+                            Spacer(Modifier.height(10.dp))
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),

@@ -1,11 +1,17 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -124,7 +130,12 @@ internal fun AddVaultItemDialog(
                         FilterChip(selected = kind == id, onClick = { kind = id; errorText = null }, label = { Text(lbl) }, modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }
-                if (kind == "TOTP") {
+                val animsOn = LocalAnimationsEnabled.current
+                AnimatedVisibility(
+                    visible = kind == "TOTP",
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
                     SecretTextField(
                         value = otpAuthUri,
                         onValueChange = {
@@ -156,7 +167,11 @@ internal fun AddVaultItemDialog(
                     label = if (kind == "TOKEN") "برچسب توکن" else "نام کاربری",
                     keyboardType = KeyboardType.Email
                 )
-                if (kind == "LOGIN") {
+                AnimatedVisibility(
+                    visible = kind == "LOGIN",
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
                     LocketCodeField(
                         value = site,
                         onValueChange = { site = it },
@@ -173,29 +188,35 @@ internal fun AddVaultItemDialog(
                     modifier = Modifier.fillMaxWidth(),
                     testTag = "vault_secret_input"
                 )
-                if (kind == "TOTP") {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(TotpAlgorithm.SHA1, TotpAlgorithm.SHA256, TotpAlgorithm.SHA512).forEach { a ->
-                            FilterChip(selected = algo == a, onClick = { algo = a }, label = { Text(a.name) }, modifier = Modifier.heightIn(min = 48.dp))
+                AnimatedVisibility(
+                    visible = kind == "TOTP",
+                    enter = expandVertically(LocketMotion.fluidSpring(animsOn)) + fadeIn(LocketMotion.smoothTween(160, animsOn)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animsOn)) + fadeOut(LocketMotion.exitTween(100, animsOn))
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(TotpAlgorithm.SHA1, TotpAlgorithm.SHA256, TotpAlgorithm.SHA512).forEach { a ->
+                                FilterChip(selected = algo == a, onClick = { algo = a }, label = { Text(a.name) }, modifier = Modifier.heightIn(min = 48.dp))
+                            }
                         }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(6, 8).forEach { d ->
-                            FilterChip(selected = digits == d, onClick = { digits = d }, label = { Text("${PersianFormat.formatInt(d)} رقم") }, modifier = Modifier.heightIn(min = 48.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(6, 8).forEach { d ->
+                                FilterChip(selected = digits == d, onClick = { digits = d }, label = { Text("${PersianFormat.formatInt(d)} رقم") }, modifier = Modifier.heightIn(min = 48.dp))
+                            }
                         }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val periodChoices = buildList {
-                            add(15); add(30); add(60)
-                            if (period !in this) add(period)
-                        }
-                        periodChoices.forEach { p ->
-                            FilterChip(
-                                selected = period == p,
-                                onClick = { period = p },
-                                label = { Text("${PersianFormat.formatInt(p)} ثانیه") },
-                                modifier = Modifier.heightIn(min = 48.dp).testTag("totp_period_$p")
-                            )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val periodChoices = buildList {
+                                add(15); add(30); add(60)
+                                if (period !in this) add(period)
+                            }
+                            periodChoices.forEach { p ->
+                                FilterChip(
+                                    selected = period == p,
+                                    onClick = { period = p },
+                                    label = { Text("${PersianFormat.formatInt(p)} ثانیه") },
+                                    modifier = Modifier.heightIn(min = 48.dp).testTag("totp_period_$p")
+                                )
+                            }
                         }
                     }
                 }
@@ -249,12 +270,17 @@ internal fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> 
     }
 
     val strengthScore = (strength.score.coerceIn(0, 4) / 4f).coerceAtLeast(0.12f)
-    val strengthColor = when (strength.score) {
+    val rawStrengthColor = when (strength.score) {
         4, 3 -> LocalLocketGlass.current.mintText
         2 -> LocalLocketGlass.current.amberText
         else -> MaterialTheme.colorScheme.error
     }
     val animationsEnabled = LocalAnimationsEnabled.current
+    val strengthColor by animateColorAsState(
+        targetValue = rawStrengthColor,
+        animationSpec = LocketMotion.smoothTween(200, animationsEnabled),
+        label = "pwd_strength_color"
+    )
     val animStrength by animateFloatAsState(
         targetValue = strengthScore,
         animationSpec = LocketMotion.fluidSpring(animationsEnabled),
@@ -294,7 +320,16 @@ internal fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> 
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text("قدرت رمز", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        LocketBadgePill(strength.labelFa, strengthColor)
+                        AnimatedContent(
+                            targetState = strength.labelFa,
+                            transitionSpec = {
+                                fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) togetherWith
+                                    fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                            },
+                            label = "pwd_strength_label"
+                        ) { label ->
+                            LocketBadgePill(label, strengthColor)
+                        }
                     }
                 }
                 Text("طول رمز: ${PersianFormat.formatInt(length.toInt())}")
@@ -377,18 +412,36 @@ internal fun VaultItemDetailDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val animsOn = LocalAnimationsEnabled.current
                         Column(modifier = Modifier.weight(1f)) {
                             Text("رمز / توکن", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            LtrText(
-                                if (revealed) secret else "••••••••••••",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
+                            AnimatedContent(
+                                targetState = if (revealed) secret else "••••••••••••",
+                                transitionSpec = {
+                                    fadeIn(LocketMotion.smoothTween(160, animsOn)) togetherWith
+                                        fadeOut(LocketMotion.exitTween(100, animsOn))
+                                },
+                                label = "vault_detail_secret"
+                            ) { shownText ->
+                                LtrText(shownText, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                         IconButton(onClick = { revealed = !revealed }) {
-                            Icon(
-                                if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                if (revealed) "مخفی کردن" else "نمایش"
-                            )
+                            AnimatedContent(
+                                targetState = revealed,
+                                transitionSpec = {
+                                    (fadeIn(LocketMotion.smoothTween(140, animsOn)) +
+                                        scaleIn(initialScale = 0.8f, animationSpec = LocketMotion.snappySpring(animsOn))) togetherWith
+                                        (fadeOut(LocketMotion.exitTween(90, animsOn)) +
+                                            scaleOut(targetScale = 0.8f, animationSpec = LocketMotion.exitTween(90, animsOn)))
+                                },
+                                label = "vault_detail_eye"
+                            ) { isShown ->
+                                Icon(
+                                    if (isShown) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    if (isShown) "مخفی کردن" else "نمایش"
+                                )
+                            }
                         }
                         IconButton(onClick = onCopySecret) {
                             Icon(Icons.Rounded.ContentCopy, "کپی رمز")

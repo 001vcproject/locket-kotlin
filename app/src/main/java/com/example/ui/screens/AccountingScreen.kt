@@ -2,11 +2,16 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -138,50 +143,90 @@ fun AccountingScreen(vm: LocketViewModel) {
         }
     }
 
-    // Secondary full-screen sheets for Review and Monthly Report keep them reachable without cluttering tabs
-    when {
-        showReviewSheet -> {
-            AccountingSubSheetScaffold(
-                title = "بررسی و تأیید فرستنده‌ها",
-                onBack = { showReviewSheet = false }
-            ) {
-                SendersAndReviewTab(vm, senders, reviewQueue, discrepancies, settings.hideAmounts)
+    val animationsEnabled = LocalAnimationsEnabled.current
+    val activeViewKey = when {
+        showReviewSheet -> "review"
+        showReportSheet -> "report"
+        else -> "main"
+    }
+
+    // Secondary full-screen sheets for Review and Monthly Report transition with smooth push/pop motion
+    AnimatedContent(
+        targetState = activeViewKey,
+        transitionSpec = {
+            if (!animationsEnabled) {
+                fadeIn(snap()) togetherWith fadeOut(snap())
+            } else {
+                val enteringSheet = targetState != "main" && initialState == "main"
+                val leavingSheet = targetState == "main" && initialState != "main"
+                when {
+                    enteringSheet -> (fadeIn(LocketMotion.smoothTween(220, true)) +
+                        slideInVertically(LocketMotion.fluidSpring(true)) { it / 14 } +
+                        scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true))) togetherWith
+                        (fadeOut(LocketMotion.exitTween(140, true)) +
+                            scaleOut(targetScale = 0.97f, animationSpec = LocketMotion.exitTween(140, true)))
+                    leavingSheet -> (fadeIn(LocketMotion.smoothTween(190, true)) +
+                        scaleIn(initialScale = 0.97f, animationSpec = LocketMotion.fluidSpring(true))) togetherWith
+                        (fadeOut(LocketMotion.exitTween(140, true)) +
+                            slideOutVertically(LocketMotion.exitTween(150, true)) { it / 16 })
+                    else -> fadeIn(LocketMotion.smoothTween(180, true)) togetherWith
+                        fadeOut(LocketMotion.exitTween(120, true))
+                }
             }
-        }
-        showReportSheet -> {
-            AccountingSubSheetScaffold(
-                title = "گزارش ماهانه",
-                onBack = { showReportSheet = false }
-            ) {
-                MonthlyReportTab(vm, transactions, accounts, categories, settings.hideAmounts)
+        },
+        label = "accounting_subsheet_transition"
+    ) { viewKey ->
+        when (viewKey) {
+            "review" -> {
+                AccountingSubSheetScaffold(
+                    title = "بررسی و تأیید فرستنده‌ها",
+                    onBack = { showReviewSheet = false }
+                ) {
+                    SendersAndReviewTab(vm, senders, reviewQueue, discrepancies, settings.hideAmounts)
+                }
             }
-        }
-        else -> {
-            Column(modifier = Modifier.fillMaxSize()) {
-                LocketHeaderBar(
-                    title = "حسابداری",
-                    subtitle = if (section == 0) {
-                        if (transactions.isNotEmpty()) "${PersianFormat.formatInt(transactions.size)} تراکنش بانکی"
-                        else "بر اساس پیامک‌های بانکی تأییدشده"
-                    } else {
-                        if (otherAssets.isNotEmpty()) "${PersianFormat.formatInt(otherAssets.size)} دارایی غیربانکی"
-                        else "طلا، سکه، ارز و دارایی‌های خارج از بانک"
-                    },
-                    trailingContent = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            IconButton(
-                                onClick = { showReviewSheet = true },
-                                modifier = Modifier.testTag("open_accounting_review")
+            "report" -> {
+                AccountingSubSheetScaffold(
+                    title = "گزارش ماهانه",
+                    onBack = { showReportSheet = false }
+                ) {
+                    MonthlyReportTab(vm, transactions, accounts, categories, settings.hideAmounts)
+                }
+            }
+            else -> {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    LocketHeaderBar(
+                        title = "حسابداری",
+                        subtitle = if (section == 0) {
+                            if (transactions.isNotEmpty()) "${PersianFormat.formatInt(transactions.size)} تراکنش بانکی"
+                            else "بر اساس پیامک‌های بانکی تأییدشده"
+                        } else {
+                            if (otherAssets.isNotEmpty()) "${PersianFormat.formatInt(otherAssets.size)} دارایی غیربانکی"
+                            else "طلا، سکه، ارز و دارایی‌های خارج از بانک"
+                        },
+                        trailingContent = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                BadgedBox(badge = {
-                                    if (reviewBadge > 0) Badge { Text(PersianFormat.formatInt(reviewBadge)) }
-                                }) {
-                                    Icon(Icons.Rounded.VerifiedUser, contentDescription = "بررسی فرستنده‌ها")
+                                IconButton(
+                                    onClick = { showReviewSheet = true },
+                                    modifier = Modifier.testTag("open_accounting_review")
+                                ) {
+                                    BadgedBox(badge = {
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = reviewBadge > 0,
+                                            enter = fadeIn(LocketMotion.smoothTween(140, animationsEnabled)) +
+                                                scaleIn(initialScale = 0.5f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+                                            exit = fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                                                scaleOut(targetScale = 0.5f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
+                                        ) {
+                                            Badge { Text(PersianFormat.formatInt(reviewBadge)) }
+                                        }
+                                    }) {
+                                        Icon(Icons.Rounded.VerifiedUser, contentDescription = "بررسی فرستنده‌ها")
+                                    }
                                 }
-                            }
                             IconButton(
                                 onClick = { showReportSheet = true },
                                 modifier = Modifier.testTag("open_accounting_report")
@@ -221,31 +266,51 @@ fun AccountingScreen(vm: LocketViewModel) {
                 )
                 Spacer(Modifier.height(10.dp))
 
-                val animationsEnabled = LocalAnimationsEnabled.current
                 AnimatedContent(
                     targetState = section to (focusedAccount?.id),
                     transitionSpec = {
                         if (!animationsEnabled) {
-                            fadeIn(androidx.compose.animation.core.snap()) togetherWith
-                                fadeOut(androidx.compose.animation.core.snap())
+                            fadeIn(snap()) togetherWith fadeOut(snap())
                         } else {
-                            val forward = targetState.first > initialState.first ||
-                                (targetState.second != null && initialState.second == null)
-                            (fadeIn(LocketMotion.smoothTween(200, true)) +
-                                slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) -it / 6 else it / 6 } +
-                                scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true)))
-                                .togetherWith(
-                                    fadeOut(LocketMotion.exitTween(140, true)) +
-                                        slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) it / 6 else -it / 6 }
-                                )
+                            val sectionChanged = targetState.first != initialState.first
+                            val enteringCardDetail = !sectionChanged && targetState.second != null && initialState.second == null
+                            val leavingCardDetail = !sectionChanged && targetState.second == null && initialState.second != null
+                            when {
+                                // Expanding a tapped bank card feels like zooming into the card itself
+                                enteringCardDetail -> (fadeIn(LocketMotion.smoothTween(220, true)) +
+                                    scaleIn(initialScale = 0.93f, animationSpec = LocketMotion.deckSpring(true)) +
+                                    slideInVertically(LocketMotion.deckSpring(true)) { it / 18 })
+                                    .togetherWith(
+                                        fadeOut(LocketMotion.exitTween(130, true)) +
+                                            scaleOut(targetScale = 0.96f, animationSpec = LocketMotion.exitTween(130, true))
+                                    )
+                                // Returning from detail gently collapses back to the deck
+                                leavingCardDetail -> (fadeIn(LocketMotion.smoothTween(190, true)) +
+                                    scaleIn(initialScale = 0.96f, animationSpec = LocketMotion.fluidSpring(true)))
+                                    .togetherWith(
+                                        fadeOut(LocketMotion.exitTween(140, true)) +
+                                            scaleOut(targetScale = 0.93f, animationSpec = LocketMotion.exitTween(140, true)) +
+                                            slideOutVertically(LocketMotion.exitTween(140, true)) { it / 18 }
+                                    )
+                                else -> {
+                                    val forward = targetState.first > initialState.first
+                                    (fadeIn(LocketMotion.smoothTween(200, true)) +
+                                        slideInHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) -it / 6 else it / 6 } +
+                                        scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true)))
+                                        .togetherWith(
+                                            fadeOut(LocketMotion.exitTween(140, true)) +
+                                                slideOutHorizontally(LocketMotion.slideOffsetSpring(true)) { if (forward) it / 6 else -it / 6 }
+                                        )
+                                }
+                            }
                         }
                     },
                     label = "accounting_section",
                     modifier = Modifier.weight(1f)
-                ) { (activeSection, _) ->
+                ) { (activeSection, detailId) ->
                     when (activeSection) {
                         0 -> {
-                            val detail = focusedAccount
+                            val detail = accounts.firstOrNull { it.id == detailId }
                             if (detail != null) {
                                 BankAccountDetailView(
                                     account = detail,
@@ -290,6 +355,7 @@ fun AccountingScreen(vm: LocketViewModel) {
                 }
             }
         }
+    }
     }
 
     if (showImportSheet) {

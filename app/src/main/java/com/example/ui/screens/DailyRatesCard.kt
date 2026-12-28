@@ -1,11 +1,20 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -64,6 +73,7 @@ import com.example.ui.components.LtrText
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.VazirmatnFamily
 import kotlin.math.abs
 
@@ -152,11 +162,28 @@ internal fun DailyRatesCard(
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
-                    when {
-                        status.isOfflineOrError && hasRates -> LocketBadgePill("آفلاین", glass.warningColor)
-                        isStale -> LocketBadgePill("قدیمی", glass.warningColor)
-                        hasRates -> LocketBadgePill("TGJU", glass.depositColor)
-                        else -> LocketBadgePill("در انتظار", MaterialTheme.colorScheme.onSurfaceVariant)
+                    val badgeState = when {
+                        status.isOfflineOrError && hasRates -> "offline"
+                        isStale -> "stale"
+                        hasRates -> "live"
+                        else -> "waiting"
+                    }
+                    AnimatedContent(
+                        targetState = badgeState,
+                        transitionSpec = {
+                            (fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) +
+                                scaleIn(initialScale = 0.92f, animationSpec = LocketMotion.snappySpring(animationsEnabled))) togetherWith
+                                (fadeOut(LocketMotion.exitTween(110, animationsEnabled)) +
+                                    scaleOut(targetScale = 0.92f, animationSpec = LocketMotion.exitTween(110, animationsEnabled)))
+                        },
+                        label = "rates_status_badge"
+                    ) { state ->
+                        when (state) {
+                            "offline" -> LocketBadgePill("آفلاین", glass.warningColor)
+                            "stale" -> LocketBadgePill("قدیمی", glass.warningColor)
+                            "live" -> LocketBadgePill("TGJU", glass.depositColor)
+                            else -> LocketBadgePill("در انتظار", MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                 }
                 Row(
@@ -194,13 +221,19 @@ internal fun DailyRatesCard(
             }
         }
 
-        if (status.isOfflineOrError && !hasRates && !status.errorFa.isNullOrBlank()) {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = status.errorFa,
-                style = MaterialTheme.typography.labelSmall,
-                color = glass.warningColor
-            )
+        AnimatedVisibility(
+            visible = status.isOfflineOrError && !hasRates && !status.errorFa.isNullOrBlank(),
+            enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) + fadeIn(LocketMotion.smoothTween(180, animationsEnabled)),
+            exit = shrinkVertically(LocketMotion.exitTween(140, animationsEnabled)) + fadeOut(LocketMotion.exitTween(110, animationsEnabled))
+        ) {
+            Column {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = status.errorFa.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = glass.warningColor
+                )
+            }
         }
 
         Spacer(Modifier.height(12.dp))

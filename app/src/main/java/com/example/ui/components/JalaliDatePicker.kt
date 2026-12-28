@@ -88,6 +88,7 @@ fun JalaliDatePickerDialog(
     var slideForward by remember { mutableStateOf(true) }
     var selected by remember { mutableStateOf(initialDate) }
     val today = remember { JalaliCalendar.today() }
+    val animsOn = com.example.ui.theme.LocalAnimationsEnabled.current
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -118,11 +119,20 @@ fun JalaliDatePickerDialog(
                         contentDescription = "ماه قبل"
                     )
                 }
-                Text(
-                    text = "${JalaliCalendar.monthName(displayMonth)} ${PersianFormat.toPersianDigits(displayYear.toString())}",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                AnimatedContent(
+                    targetState = displayYear to displayMonth,
+                    transitionSpec = {
+                        fadeIn(LocketMotion.smoothTween(160, animsOn)) togetherWith
+                            fadeOut(LocketMotion.exitTween(100, animsOn))
+                    },
+                    label = "jalali_month_title"
+                ) { (y, m) ->
+                    Text(
+                        text = "${JalaliCalendar.monthName(m)} ${PersianFormat.toPersianDigits(y.toString())}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
                 IconButton(onClick = {
                     slideForward = true
                     val next = JalaliCalendar.addMonths(JalaliDate(displayYear, displayMonth, 1), 1)
@@ -154,8 +164,12 @@ fun JalaliDatePickerDialog(
                 targetState = displayYear to displayMonth,
                 transitionSpec = {
                     val dir = if (slideForward) -1 else 1
-                    (fadeIn(tween(180)) + slideInHorizontally { dir * it / 4 }) togetherWith
-                        (fadeOut(tween(140)) + slideOutHorizontally { -dir * it / 4 })
+                    val spec = LocketMotion.smoothTween<androidx.compose.ui.unit.IntOffset>(200, animsOn)
+                    ((fadeIn(LocketMotion.smoothTween(180, animsOn)) +
+                        slideInHorizontally(animationSpec = spec) { dir * it / 4 }) togetherWith
+                        (fadeOut(LocketMotion.exitTween(120, animsOn)) +
+                            slideOutHorizontally(animationSpec = LocketMotion.exitTween(120, animsOn)) { -dir * it / 4 }))
+                        .using(SizeTransform(clip = false))
                 },
                 label = "jalali_month_slide"
             ) { (y, m) ->
@@ -172,10 +186,9 @@ fun JalaliDatePickerDialog(
                                 } else {
                                     val isSelected = date == selected
                                     val isToday = date == today
-                                    val animsOn = com.example.ui.theme.LocalAnimationsEnabled.current
-                                    val circleScale by animateFloatAsState(
-                                        if (isSelected) 1f else 0.92f,
-                                        animationSpec = LocketMotion.bouncySpring(animsOn),
+                                    val circleScaleState = animateFloatAsState(
+                                        targetValue = if (isSelected) 1f else 0.92f,
+                                        animationSpec = LocketMotion.snappySpring(animsOn),
                                         label = "jalali_day_scale"
                                     )
                                     Box(
@@ -189,7 +202,11 @@ fun JalaliDatePickerDialog(
                                         Box(
                                             modifier = Modifier
                                                 .size(38.dp)
-                                                .scale(circleScale)
+                                                .graphicsLayer {
+                                                    val s = circleScaleState.value
+                                                    scaleX = s
+                                                    scaleY = s
+                                                }
                                                 .clip(CircleShape)
                                                 .background(
                                                     when {
@@ -225,6 +242,9 @@ fun JalaliDatePickerDialog(
             ) {
                 TextButton(
                     onClick = {
+                        val currentYm = displayYear * 12 + displayMonth
+                        val todayYm = today.year * 12 + today.month
+                        slideForward = todayYm >= currentYm
                         displayYear = today.year
                         displayMonth = today.month
                         selected = today

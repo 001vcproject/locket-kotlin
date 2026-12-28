@@ -92,6 +92,7 @@ internal fun MonthlyReportTab(
     val today = remember { JalaliCalendar.today() }
     var viewYear by remember { mutableIntStateOf(today.year) }
     var viewMonth by remember { mutableIntStateOf(today.month) }
+    var slideForward by remember { mutableStateOf(true) }
     val report = remember(viewYear, viewMonth, transactions, categories) {
         vm.computeMonthlyReport(viewYear, viewMonth, transactions, categories)
     }
@@ -117,20 +118,25 @@ internal fun MonthlyReportTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = {
+                        slideForward = false
                         val p = JalaliCalendar.addMonths(JalaliDate(viewYear, viewMonth, 1), -1)
                         viewYear = p.year; viewMonth = p.month
                     }) { Icon(Icons.Rounded.KeyboardArrowRight, "ماه قبل") } // H-11: non-mirrored, RTL prev points right
                     AnimatedContent(
                         targetState = "${JalaliCalendar.monthName(viewMonth)} ${PersianFormat.toPersianDigits(viewYear.toString())}",
                         transitionSpec = {
-                            fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) togetherWith
-                                fadeOut(LocketMotion.exitTween(120, animationsEnabled))
+                            val dir = if (slideForward) -1 else 1
+                            (fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) +
+                                slideInHorizontally(LocketMotion.smoothTween(200, animationsEnabled)) { dir * it / 4 }) togetherWith
+                                (fadeOut(LocketMotion.exitTween(120, animationsEnabled)) +
+                                    slideOutHorizontally(LocketMotion.exitTween(120, animationsEnabled)) { -dir * it / 4 })
                         },
                         label = "report_month"
                     ) { label ->
                         Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     }
                     IconButton(onClick = {
+                        slideForward = true
                         val n = JalaliCalendar.addMonths(JalaliDate(viewYear, viewMonth, 1), 1)
                         viewYear = n.year; viewMonth = n.month
                     }) { Icon(Icons.Rounded.KeyboardArrowLeft, "ماه بعد") } // H-11: non-mirrored, RTL next points left
@@ -408,12 +414,26 @@ internal fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss
                     Spacer(Modifier.width(6.dp))
                     Text("انتخاب فایل متنی")
                 }
-                if (progress.active || progress.finished || progress.cancelled) {
-                    LinearProgressIndicator(progress = { progress.percent / 100f }, modifier = Modifier.fillMaxWidth())
-                    Text(
-                        "جدید: ${PersianFormat.formatInt(progress.addedTransactions)} • بررسی: ${PersianFormat.formatInt(progress.queuedForReview)} • تکراری: ${PersianFormat.formatInt(progress.skippedDuplicates)}",
-                        style = MaterialTheme.typography.labelSmall
-                    )
+                val animationsEnabled = LocalAnimationsEnabled.current
+                val animatedProgress by animateFloatAsState(
+                    targetValue = (progress.percent / 100f).coerceIn(0f, 1f),
+                    animationSpec = LocketMotion.fluidSpring(animationsEnabled),
+                    label = "sms_import_progress"
+                )
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = progress.active || progress.finished || progress.cancelled,
+                    enter = androidx.compose.animation.expandVertically(LocketMotion.fluidSpring(animationsEnabled)) +
+                        fadeIn(LocketMotion.smoothTween(180, animationsEnabled)),
+                    exit = androidx.compose.animation.shrinkVertically(LocketMotion.exitTween(130, animationsEnabled)) +
+                        fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        LinearProgressIndicator(progress = { animatedProgress }, modifier = Modifier.fillMaxWidth())
+                        Text(
+                            "جدید: ${PersianFormat.formatInt(progress.addedTransactions)} • بررسی: ${PersianFormat.formatInt(progress.queuedForReview)} • تکراری: ${PersianFormat.formatInt(progress.skippedDuplicates)}",
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                 }
             }
         },
@@ -510,8 +530,8 @@ internal fun TransactionDetailDialog(
                 }
             }
         },
-        confirmButton = { Button(onClick = { onSave(selectedCat, reason) }) { Text("ذخیره") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("بستن") } }
+        confirmButton = { Button(onClick = { onSave(selectedCat, reason) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("ذخیره") } },
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
     )
 }
 
@@ -548,10 +568,13 @@ internal fun EditBankAccountDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(account.copy(displayName = name.trim().ifBlank { account.displayName }, includeInTotal = includeInTotal, hidden = hidden)) }) {
+            Button(
+                onClick = { onSave(account.copy(displayName = name.trim().ifBlank { account.displayName }, includeInTotal = includeInTotal, hidden = hidden)) },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
                 Text("ذخیره")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("انصراف") } }
+        dismissButton = { TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
     )
 }

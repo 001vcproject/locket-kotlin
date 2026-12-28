@@ -1,11 +1,19 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -87,6 +95,7 @@ import com.example.ui.components.LocketTextField
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketMotion
 
 /**
  * Separate "سایر دارایی‌ها" section inside Accounting for non-bank holdings
@@ -540,6 +549,7 @@ private fun OtherAssetEditorDialog(
     }
     var errorText by remember { mutableStateOf<String?>(null) }
 
+    val animationsEnabled = LocalAnimationsEnabled.current
     val spec = AssetCatalog.byKey(selectedKey)
     val liveRateRial = if (selectedKey == AssetCatalog.CUSTOM_KEY) {
         Money.parseTomanInput(manualPriceToman)?.times(10L)
@@ -578,35 +588,49 @@ private fun OtherAssetEditorDialog(
                     }
                 }
 
-                if (selectedKey == AssetCatalog.CUSTOM_KEY) {
-                    LocketTextField(
-                        value = customName,
-                        onValueChange = { customName = it; errorText = null },
-                        label = "نام دارایی",
-                        placeholder = "مثلاً صندوق طلا یا شمش نقره",
-                        singleLine = true,
-                        testTag = "asset_custom_name_input"
-                    )
-                    LocketTextField(
-                        value = unitFa,
-                        onValueChange = { unitFa = it },
-                        label = "واحد اندازه‌گیری",
-                        placeholder = "گرم، عدد، سهم...",
-                        singleLine = true
-                    )
-                    LocketAmountField(
-                        value = manualPriceToman,
-                        onValueChange = { manualPriceToman = it; errorText = null },
-                        label = "قیمت هر واحد (اختیاری)"
-                    )
-                } else {
-                    LocketTextField(
-                        value = customName,
-                        onValueChange = { customName = it },
-                        label = "برچسب دلخواه (اختیاری)",
-                        placeholder = spec.titleFa,
-                        singleLine = true
-                    )
+                AnimatedContent(
+                    targetState = selectedKey == AssetCatalog.CUSTOM_KEY,
+                    transitionSpec = {
+                        (fadeIn(LocketMotion.smoothTween(190, animationsEnabled)) +
+                            expandVertically(LocketMotion.fluidSpring(animationsEnabled))) togetherWith
+                            (fadeOut(LocketMotion.exitTween(110, animationsEnabled)) +
+                                shrinkVertically(LocketMotion.exitTween(130, animationsEnabled))) using
+                            SizeTransform(clip = false)
+                    },
+                    label = "asset_custom_fields"
+                ) { isCustom ->
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (isCustom) {
+                            LocketTextField(
+                                value = customName,
+                                onValueChange = { customName = it; errorText = null },
+                                label = "نام دارایی",
+                                placeholder = "مثلاً صندوق طلا یا شمش نقره",
+                                singleLine = true,
+                                testTag = "asset_custom_name_input"
+                            )
+                            LocketTextField(
+                                value = unitFa,
+                                onValueChange = { unitFa = it },
+                                label = "واحد اندازه‌گیری",
+                                placeholder = "گرم، عدد، سهم...",
+                                singleLine = true
+                            )
+                            LocketAmountField(
+                                value = manualPriceToman,
+                                onValueChange = { manualPriceToman = it; errorText = null },
+                                label = "قیمت هر واحد (اختیاری)"
+                            )
+                        } else {
+                            LocketTextField(
+                                value = customName,
+                                onValueChange = { customName = it },
+                                label = "برچسب دلخواه (اختیاری)",
+                                placeholder = spec.titleFa,
+                                singleLine = true
+                            )
+                        }
+                    }
                 }
 
                 LocketCodeField(
@@ -619,26 +643,46 @@ private fun OtherAssetEditorDialog(
                     testTag = "asset_quantity_input"
                 )
 
-                if (previewValueRial != null) {
-                    GlassCard(padding = 12.dp, accentTint = spec.accentColor) {
-                        Text(
-                            text = "ارزش تقریبی بر اساس نرخ فعلی:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = Money.formatTomanFromRial(previewValueRial, hideAmounts = false),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                val previewMode = when {
+                    previewValueRial != null -> 1
+                    selectedKey != AssetCatalog.CUSTOM_KEY && liveRateRial == null -> 2
+                    else -> 0
+                }
+                AnimatedVisibility(
+                    visible = previewMode != 0,
+                    enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) + fadeIn(LocketMotion.smoothTween(180, animationsEnabled)),
+                    exit = shrinkVertically(LocketMotion.exitTween(130, animationsEnabled)) + fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                ) {
+                    AnimatedContent(
+                        targetState = previewMode,
+                        transitionSpec = {
+                            fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) togetherWith
+                                fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                        },
+                        label = "asset_valuation_preview"
+                    ) { mode ->
+                        if (mode == 1 && previewValueRial != null) {
+                            GlassCard(padding = 12.dp, accentTint = spec.accentColor) {
+                                Text(
+                                    text = "ارزش تقریبی بر اساس نرخ فعلی:",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = Money.formatTomanFromRial(previewValueRial, hideAmounts = false),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else if (mode == 2) {
+                            Text(
+                                text = "نرخ روز این دارایی هنوز دریافت نشده است؛ پس از اتصال اینترنت، ارزش آن به‌صورت خودکار محاسبه می‌شود.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                } else if (selectedKey != AssetCatalog.CUSTOM_KEY && liveRateRial == null) {
-                    Text(
-                        text = "نرخ روز این دارایی هنوز دریافت نشده است؛ پس از اتصال اینترنت، ارزش آن به‌صورت خودکار محاسبه می‌شود.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
 
                 LocketTextField(

@@ -18,6 +18,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -242,15 +244,58 @@ fun LocketTheme(
 
     // Ensure system status & navigation bar icons stay crisp in both dark and light themes
     val view = LocalView.current
-    val animationsEnabled = androidx.compose.runtime.remember(view) {
-        if (view.isInEditMode) true
-        else runCatching {
-            android.provider.Settings.Global.getFloat(
-                view.context.contentResolver,
-                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) > 0f
-        }.getOrDefault(true)
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var animationsEnabled by androidx.compose.runtime.remember(view) {
+        androidx.compose.runtime.mutableStateOf(
+            if (view.isInEditMode) true
+            else runCatching {
+                android.provider.Settings.Global.getFloat(
+                    view.context.contentResolver,
+                    android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f
+                ) > 0f
+            }.getOrDefault(true)
+        )
+    }
+    if (!view.isInEditMode) {
+        androidx.compose.runtime.DisposableEffect(view, lifecycleOwner) {
+            val resolver = view.context.contentResolver
+            val readScale = {
+                runCatching {
+                    android.provider.Settings.Global.getFloat(
+                        resolver,
+                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                        1f
+                    ) > 0f
+                }.getOrDefault(true)
+            }
+            val observer = object : android.database.ContentObserver(
+                android.os.Handler(android.os.Looper.getMainLooper())
+            ) {
+                override fun onChange(selfChange: Boolean) {
+                    animationsEnabled = readScale()
+                }
+            }
+            val lifecycleObserver = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                    animationsEnabled = readScale()
+                }
+            }
+            runCatching {
+                resolver.registerContentObserver(
+                    android.provider.Settings.Global.getUriFor(
+                        android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+                    ),
+                    false,
+                    observer
+                )
+            }
+            lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+            onDispose {
+                runCatching { resolver.unregisterContentObserver(observer) }
+                lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            }
+        }
     }
     if (!view.isInEditMode) {
         SideEffect {

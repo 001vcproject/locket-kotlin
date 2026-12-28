@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -128,7 +129,14 @@ internal fun RemindersTab(
                     LocketSectionHeader(title = sectionTitle, count = sectionItems.size, accentColor = sectionAccent)
                 }
                 item(key = "rem_group_$sectionTitle") {
-                    GroupedListCard {
+                    val animationsEnabled = LocalAnimationsEnabled.current
+                    GroupedListCard(
+                        modifier = if (animationsEnabled) {
+                            Modifier.animateContentSize(animationSpec = LocketMotion.fluidSpring(true))
+                        } else {
+                            Modifier
+                        }
+                    ) {
                         sectionItems.forEachIndexed { idx, r ->
                             val kind = ReminderKind.fromId(r.reminderType)
                             val rel = JalaliCalendar.relativeDayLabel(
@@ -274,10 +282,11 @@ internal fun RemindersTab(
                             if (snapshot != null) onDeletedWithUndo(snapshot)
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("حذف") }
             },
-            dismissButton = { TextButton(onClick = { reminderToDelete = null }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { reminderToDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
         )
     }
 }
@@ -597,7 +606,7 @@ internal fun DebtsTab(
                         activePays.take(2).forEach { pay ->
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 Text("${if (pay.sourceKind == "CASH") "نقدی" else "بانکی"}: ${Money.formatTomanFromRial(pay.amountRial, hideAmounts)}", style = MaterialTheme.typography.labelSmall)
-                                TextButton(onClick = { vm.undoDebtPayment(pay.id) }) { Text("لغو پرداخت") }
+                                TextButton(onClick = { vm.undoDebtPayment(pay.id) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو پرداخت") }
                             }
                         }
                     }
@@ -615,10 +624,11 @@ internal fun DebtsTab(
             confirmButton = {
                 Button(
                     onClick = { vm.deleteDebt(target); debtToDelete = null },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("حذف") }
             },
-            dismissButton = { TextButton(onClick = { debtToDelete = null }) { Text("انصراف") } }
+            dismissButton = { TextButton(onClick = { debtToDelete = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") } }
         )
     }
 }

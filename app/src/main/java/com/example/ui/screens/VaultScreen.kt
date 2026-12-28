@@ -1,11 +1,16 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -171,54 +176,66 @@ fun VaultScreen(vm: LocketViewModel) {
         )
         Spacer(Modifier.height(8.dp))
 
-        if (isTrashView) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "سطل زباله (${PersianFormat.formatInt(trashCount)})",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.error
-                )
-                TextButton(
-                    onClick = { vm.updateUiState { it.copy(vaultFilterTab = "ALL") } },
-                    modifier = Modifier.heightIn(min = 48.dp)
+        val headerAnimEnabled = LocalAnimationsEnabled.current
+        AnimatedContent(
+            targetState = isTrashView,
+            transitionSpec = {
+                (fadeIn(LocketMotion.smoothTween(180, headerAnimEnabled)) +
+                    expandVertically(LocketMotion.fluidSpring(headerAnimEnabled))) togetherWith
+                    (fadeOut(LocketMotion.exitTween(120, headerAnimEnabled)) +
+                        shrinkVertically(LocketMotion.exitTween(120, headerAnimEnabled)))
+            },
+            label = "vault_header_mode"
+        ) { trashMode ->
+            if (trashMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("بازگشت")
-                }
-            }
-        } else {
-            val primaryTabs = listOf(
-                "ALL" to "همه",
-                "LOGIN" to "ورود",
-                "TOTP" to "TOTP",
-                "TOKEN" to "توکن"
-            )
-            val selectedTabIndex = primaryTabs.indexOfFirst { it.first == filterTab }.coerceAtLeast(0)
-            SecondaryTabRow(
-                selectedTabIndex = selectedTabIndex,
-                containerColor = androidx.compose.ui.graphics.Color.Transparent,
-                divider = { HorizontalDivider(color = LocalLocketGlass.current.glassBorderSubtle) },
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                primaryTabs.forEachIndexed { idx, (id, lbl) ->
-                    Tab(
-                        selected = idx == selectedTabIndex,
-                        onClick = { vm.updateUiState { it.copy(vaultFilterTab = id) } },
-                        text = {
-                            Text(
-                                text = lbl,
-                                fontWeight = if (idx == selectedTabIndex) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
-                            )
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp)
+                    Text(
+                        text = "سطل زباله (${PersianFormat.formatInt(trashCount)})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
                     )
+                    TextButton(
+                        onClick = { vm.updateUiState { it.copy(vaultFilterTab = "ALL") } },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("بازگشت")
+                    }
+                }
+            } else {
+                val primaryTabs = listOf(
+                    "ALL" to "همه",
+                    "LOGIN" to "ورود",
+                    "TOTP" to "TOTP",
+                    "TOKEN" to "توکن"
+                )
+                val selectedTabIndex = primaryTabs.indexOfFirst { it.first == filterTab }.coerceAtLeast(0)
+                SecondaryTabRow(
+                    selectedTabIndex = selectedTabIndex,
+                    containerColor = androidx.compose.ui.graphics.Color.Transparent,
+                    divider = { HorizontalDivider(color = LocalLocketGlass.current.glassBorderSubtle) },
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    primaryTabs.forEachIndexed { idx, (id, lbl) ->
+                        Tab(
+                            selected = idx == selectedTabIndex,
+                            onClick = { vm.updateUiState { it.copy(vaultFilterTab = id) } },
+                            text = {
+                                Text(
+                                    text = lbl,
+                                    fontWeight = if (idx == selectedTabIndex) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
                 }
             }
         }
@@ -491,11 +508,22 @@ internal fun VaultItemCard(
                     TextButton(onClick = { confirmDeleteForever = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("حذف دائم", color = MaterialTheme.colorScheme.error) }
                 } else {
                     IconButton(onClick = { vm.toggleVaultFav(item) }) {
-                        Icon(
-                            if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                            "علاقه‌مندی",
-                            tint = if (item.favorite) glass.amberText else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        AnimatedContent(
+                            targetState = item.favorite,
+                            transitionSpec = {
+                                (fadeIn(LocketMotion.smoothTween(140, animationsEnabled)) +
+                                    scaleIn(initialScale = 0.7f, animationSpec = LocketMotion.snappySpring(animationsEnabled))) togetherWith
+                                    (fadeOut(LocketMotion.exitTween(90, animationsEnabled)) +
+                                        scaleOut(targetScale = 0.7f, animationSpec = LocketMotion.exitTween(90, animationsEnabled)))
+                            },
+                            label = "vault_fav_star"
+                        ) { fav ->
+                            Icon(
+                                if (fav) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                "علاقه‌مندی",
+                                tint = if (fav) glass.amberText else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     IconButton(onClick = { vm.trashVaultItem(item) }) {
                         Icon(Icons.Rounded.DeleteOutline, "انتقال به سطل زباله", tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -546,7 +574,13 @@ internal fun VaultItemCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (revealed) {
+                        AnimatedVisibility(
+                            visible = revealed,
+                            enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) +
+                                fadeIn(LocketMotion.smoothTween(160, animationsEnabled)),
+                            exit = shrinkVertically(LocketMotion.exitTween(120, animationsEnabled)) +
+                                fadeOut(LocketMotion.exitTween(90, animationsEnabled))
+                        ) {
                             Text(
                                 "مخفی‌سازی خودکار: ${PersianFormat.formatInt(revealRemaining)} ثانیه",
                                 style = MaterialTheme.typography.labelSmall,
@@ -556,7 +590,21 @@ internal fun VaultItemCard(
                     }
                     Row {
                         IconButton(onClick = { revealed = !revealed }) {
-                            Icon(if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (revealed) "مخفی کردن" else "نمایش")
+                            AnimatedContent(
+                                targetState = revealed,
+                                transitionSpec = {
+                                    (fadeIn(LocketMotion.smoothTween(140, animationsEnabled)) +
+                                        scaleIn(initialScale = 0.8f, animationSpec = LocketMotion.snappySpring(animationsEnabled))) togetherWith
+                                        (fadeOut(LocketMotion.exitTween(90, animationsEnabled)) +
+                                            scaleOut(targetScale = 0.8f, animationSpec = LocketMotion.exitTween(90, animationsEnabled)))
+                                },
+                                label = "vault_reveal_icon"
+                            ) { shown ->
+                                Icon(
+                                    if (shown) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    if (shown) "مخفی کردن" else "نمایش"
+                                )
+                            }
                         }
                         IconButton(onClick = {
                             scope.launch(Dispatchers.Default) {
@@ -650,16 +698,25 @@ private fun TotpCodeBanner(
             }
             val codeText = codeRes?.getOrNull()?.let { PersianFormat.formatSecretCodeLatin(it) }
             if (codeText != null) {
-                LtrText(
-                    codeText,
-                    style = MaterialTheme.typography.headlineSmall.copy(
-                        fontFamily = VazirmatnFamily,
-                        fontFeatureSettings = "tnum",
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = 2.sp
-                    ),
-                    color = ringColor
-                )
+                AnimatedContent(
+                    targetState = codeText,
+                    transitionSpec = {
+                        fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) togetherWith
+                            fadeOut(LocketMotion.exitTween(120, animationsEnabled))
+                    },
+                    label = "totp_code_rollover"
+                ) { displayedCode ->
+                    LtrText(
+                        displayedCode,
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontFamily = VazirmatnFamily,
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 2.sp
+                        ),
+                        color = ringColor
+                    )
+                }
             } else {
                 Text("تنظیمات TOTP نامعتبر است", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }

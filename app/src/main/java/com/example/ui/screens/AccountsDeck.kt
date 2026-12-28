@@ -430,11 +430,24 @@ internal fun BankAccountsOverviewSection(
                         },
                         modifier = Modifier.testTag("toggle_tx_search")
                     ) {
-                        Icon(
-                            imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                            contentDescription = if (searchExpanded) "بستن جستجو" else "جستجو در تراکنش‌ها",
-                            tint = if (searchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        androidx.compose.animation.AnimatedContent(
+                            targetState = searchExpanded,
+                            transitionSpec = {
+                                androidx.compose.animation.ContentTransform(
+                                    targetContentEnter = androidx.compose.animation.fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) +
+                                        androidx.compose.animation.scaleIn(initialScale = 0.8f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+                                    initialContentExit = androidx.compose.animation.fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                                        androidx.compose.animation.scaleOut(targetScale = 0.8f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
+                                )
+                            },
+                            label = "tx_search_icon"
+                        ) { expanded ->
+                            Icon(
+                                imageVector = if (expanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                contentDescription = if (expanded) "بستن جستجو" else "جستجو در تراکنش‌ها",
+                                tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     FilterMenuButton(
                         label = activeDirLabel,
@@ -447,7 +460,13 @@ internal fun BankAccountsOverviewSection(
                     )
                 }
             }
-            androidx.compose.animation.AnimatedVisibility(visible = searchExpanded) {
+            androidx.compose.animation.AnimatedVisibility(
+                visible = searchExpanded,
+                enter = androidx.compose.animation.expandVertically(LocketMotion.fluidSpring(animationsEnabled)) +
+                    androidx.compose.animation.fadeIn(LocketMotion.smoothTween(180, animationsEnabled)),
+                exit = androidx.compose.animation.shrinkVertically(LocketMotion.exitTween(150, animationsEnabled)) +
+                    androidx.compose.animation.fadeOut(LocketMotion.exitTween(110, animationsEnabled))
+            ) {
                 Column {
                     Spacer(Modifier.height(8.dp))
                     GlassSearchBar(

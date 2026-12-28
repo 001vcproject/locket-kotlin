@@ -228,9 +228,9 @@ fun LockScreen(vm: LocketViewModel) {
                 ) {
                     for (i in 0 until pinLen) {
                         val filled = i < entered.length
-                        val scale by animateFloatAsState(
-                            targetValue = if (filled) 1.24f else 1f,
-                            animationSpec = LocketMotion.bouncySpring(animationsEnabled),
+                        val dotScaleState = animateFloatAsState(
+                            targetValue = if (filled) 1.20f else 1f,
+                            animationSpec = LocketMotion.snappySpring(animationsEnabled),
                             label = "pin_dot_$i"
                         )
                         val dotColor by animateColorAsState(
@@ -242,14 +242,22 @@ fun LockScreen(vm: LocketViewModel) {
                             animationSpec = LocketMotion.snappySpring(animationsEnabled),
                             label = "pin_dot_color_$i"
                         )
-                        val borderColor = if (errorMsg != null && entered.isEmpty())
-                            MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
-                        else
-                            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                        val borderColor by animateColorAsState(
+                            targetValue = if (errorMsg != null && entered.isEmpty())
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.7f)
+                            else
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f),
+                            animationSpec = LocketMotion.snappySpring(animationsEnabled),
+                            label = "pin_dot_border_$i"
+                        )
                         Box(
                             modifier = Modifier
                                 .size(15.dp)
-                                .scale(scale)
+                                .graphicsLayer {
+                                    val s = dotScaleState.value
+                                    scaleX = s
+                                    scaleY = s
+                                }
                                 .clip(CircleShape)
                                 .background(dotColor)
                                 .border(1.5.dp, borderColor, CircleShape)
@@ -257,7 +265,12 @@ fun LockScreen(vm: LocketViewModel) {
                     }
                 }
                 Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.Center) {
-                    if (lockoutSecs > 0 || errorMsg != null) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = lockoutSecs > 0 || errorMsg != null,
+                        enter = fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) +
+                            androidx.compose.animation.slideInVertically(LocketMotion.smoothTween(170, animationsEnabled)) { it / 3 },
+                        exit = fadeOut(LocketMotion.exitTween(110, animationsEnabled))
+                    ) {
                         Text(
                             text = if (lockoutSecs > 0)
                                 "قفل موقت: ${PersianFormat.formatInt(lockoutSecs)} ثانیه دیگر"
@@ -317,67 +330,78 @@ fun LockScreen(vm: LocketViewModel) {
                         selectedIndex = mode,
                         onSelect = { mode = it; err = null; wipeStepConfirm = false }
                     )
-                    if (mode == 0) {
-                        Text(
-                            if (hasRecovery)
-                                "کلید بازیابی یک‌بارنمایش را وارد کنید و یک پین ۴ یا ۶ رقمی جدید بسازید. تمام داده‌های رمزنگاری‌شده حفظ می‌شوند."
-                            else
-                                "برای این حساب کلید بازیابی محلی ذخیره نشده است؛ برای حفظ اطلاعات می‌توانید پس از نصب مجدد از پشتیبان رمزنگاری‌شده استفاده کنید.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (hasRecovery) {
-                            SecretTextField(
-                                value = recoveryInput,
-                                onValueChange = { recoveryInput = it; err = null },
-                                label = "کلید بازیابی",
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "lock_recovery_key_input"
-                            )
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    OutlinedTextField(
-                                        value = newPin,
-                                        onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
-                                        label = {
-                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                                                Text("پین جدید (۴ یا ۶ رقم)")
-                                            }
-                                        },
-                                        shape = com.example.ui.components.LocketFieldShape,
-                                        colors = locketTextFieldColors(),
-                                        singleLine = true,
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                        modifier = Modifier.fillMaxWidth()
+                    AnimatedContent(
+                        targetState = mode,
+                        transitionSpec = {
+                            fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) togetherWith
+                                fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                        },
+                        label = "lock_forgot_mode"
+                    ) { activeMode ->
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (activeMode == 0) {
+                                Text(
+                                    if (hasRecovery)
+                                        "کلید بازیابی یک‌بارنمایش را وارد کنید و یک پین ۴ یا ۶ رقمی جدید بسازید. تمام داده‌های رمزنگاری‌شده حفظ می‌شوند."
+                                    else
+                                        "برای این حساب کلید بازیابی محلی ذخیره نشده است؛ برای حفظ اطلاعات می‌توانید پس از نصب مجدد از پشتیبان رمزنگاری‌شده استفاده کنید.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (hasRecovery) {
+                                    SecretTextField(
+                                        value = recoveryInput,
+                                        onValueChange = { recoveryInput = it; err = null },
+                                        label = "کلید بازیابی",
+                                        modifier = Modifier.fillMaxWidth(),
+                                        testTag = "lock_recovery_key_input"
                                     )
-                                    OutlinedTextField(
-                                        value = confirmNewPin,
-                                        onValueChange = { confirmNewPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
-                                        label = {
-                                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                                                Text("تکرار پین جدید")
-                                            }
-                                        },
-                                        shape = com.example.ui.components.LocketFieldShape,
-                                        colors = locketTextFieldColors(),
-                                        singleLine = true,
-                                        visualTransformation = PasswordVisualTransformation(),
-                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OutlinedTextField(
+                                                value = newPin,
+                                                onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                                label = {
+                                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                                        Text("پین جدید (۴ یا ۶ رقم)")
+                                                    }
+                                                },
+                                                shape = com.example.ui.components.LocketFieldShape,
+                                                colors = locketTextFieldColors(),
+                                                singleLine = true,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            OutlinedTextField(
+                                                value = confirmNewPin,
+                                                onValueChange = { confirmNewPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                                label = {
+                                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                                        Text("تکرار پین جدید")
+                                                    }
+                                                },
+                                                shape = com.example.ui.components.LocketFieldShape,
+                                                colors = locketTextFieldColors(),
+                                                singleLine = true,
+                                                visualTransformation = PasswordVisualTransformation(),
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        }
+                                    }
                                 }
+                            } else {
+                                Text(
+                                    if (!wipeStepConfirm)
+                                        "اگر هم پین و هم کلید بازیابی را فراموش کرده‌اید، تنها راه استفاده مجدد پاک‌سازی کامل داده‌های محلی این دستگاه است. این عمل قابل بازگشت نیست."
+                                    else
+                                        "تأیید نهایی: تمام تراکنش‌ها، یادداشت‌ها، یادآورها و کلیدهای این گوشی برای همیشه حذف می‌شوند.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
                             }
                         }
-                    } else {
-                        Text(
-                            if (!wipeStepConfirm)
-                                "اگر هم پین و هم کلید بازیابی را فراموش کرده‌اید، تنها راه استفاده مجدد پاک‌سازی کامل داده‌های محلی این دستگاه است. این عمل قابل بازگشت نیست."
-                            else
-                                "تأیید نهایی: تمام تراکنش‌ها، یادداشت‌ها، یادآورها و کلیدهای این گوشی برای همیشه حذف می‌شوند.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
                     }
                     err?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -495,23 +519,28 @@ internal fun KeypadCircleButton(label: String, testTag: String? = null, onClick:
     val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = LocketMotion.bouncySpring(animationsEnabled),
+        animationSpec = LocketMotion.pressSpring(animationsEnabled),
         label = "keypad_circle_scale"
     )
-    val keyBg = if (pressed) {
-        MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.24f else 0.14f)
-    } else {
-        if (glass.isDark) Color(0xFF1A2232) else Color.White
-    }
+    val keyBg by animateColorAsState(
+        targetValue = if (pressed) {
+            MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.24f else 0.14f)
+        } else {
+            if (glass.isDark) Color(0xFF1A2232) else Color.White
+        },
+        animationSpec = LocketMotion.snappySpring(animationsEnabled),
+        label = "keypad_circle_bg"
+    )
     Box(
         modifier = Modifier
             .size(74.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+                val s = scaleState.value
+                scaleX = s
+                scaleY = s
             }
             .clip(CircleShape)
             .background(keyBg)

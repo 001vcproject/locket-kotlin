@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -60,8 +61,10 @@ import com.example.ui.components.LocketListRow
 import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.LtrText
 import com.example.ui.components.SecretTextField
+import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
+import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.VazirmatnFamily
 
 
@@ -123,7 +126,14 @@ internal fun CategoryManagementSection(
     var renamingId by remember { mutableStateOf<String?>(null) }
     var renameText by remember { mutableStateOf("") }
 
-    GlassCard {
+    val animationsEnabled = LocalAnimationsEnabled.current
+    GlassCard(
+        modifier = if (animationsEnabled) {
+            Modifier.animateContentSize(animationSpec = LocketMotion.fluidSpring(true))
+        } else {
+            Modifier
+        }
+    ) {
         Text(
             "دسته‌بندی جدید",
             style = MaterialTheme.typography.titleSmall,
@@ -237,11 +247,12 @@ internal fun CategoryManagementSection(
                         if (renameText.isNotBlank()) onRename(renaming, renameText.trim())
                         renamingId = null
                     },
-                    enabled = renameText.isNotBlank()
+                    enabled = renameText.isNotBlank(),
+                    modifier = Modifier.heightIn(min = 48.dp)
                 ) { Text("ذخیره") }
             },
             dismissButton = {
-                TextButton(onClick = { renamingId = null }) { Text("انصراف") }
+                TextButton(onClick = { renamingId = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
             }
         )
     }

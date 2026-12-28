@@ -406,6 +406,7 @@ internal fun NotesTab(
                             Spacer(Modifier.width(4.dp))
                             Text("چک‌لیست")
                         }
+                        val animationsEnabled = LocalAnimationsEnabled.current
                         IconButton(
                             onClick = {
                                 if (searchExpanded && query.isNotEmpty()) {
@@ -414,15 +415,35 @@ internal fun NotesTab(
                                 searchExpanded = !searchExpanded
                             }
                         ) {
-                            Icon(
-                                imageVector = if (searchExpanded) Icons.Rounded.Close else Icons.Rounded.Search,
-                                contentDescription = if (searchExpanded) "بستن جستجو" else "جستجو در یادداشت‌ها",
-                                tint = if (searchExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            AnimatedContent(
+                                targetState = searchExpanded,
+                                transitionSpec = {
+                                    androidx.compose.animation.ContentTransform(
+                                        targetContentEnter = fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) +
+                                            scaleIn(initialScale = 0.8f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+                                        initialContentExit = fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                                            androidx.compose.animation.scaleOut(targetScale = 0.8f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
+                                    )
+                                },
+                                label = "notes_search_icon"
+                            ) { expanded ->
+                                Icon(
+                                    imageVector = if (expanded) Icons.Rounded.Close else Icons.Rounded.Search,
+                                    contentDescription = if (expanded) "بستن جستجو" else "جستجو در یادداشت‌ها",
+                                    tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
-                androidx.compose.animation.AnimatedVisibility(visible = searchExpanded) {
+                val searchAnimEnabled = LocalAnimationsEnabled.current
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = searchExpanded,
+                    enter = androidx.compose.animation.expandVertically(LocketMotion.fluidSpring(searchAnimEnabled)) +
+                        fadeIn(LocketMotion.smoothTween(180, searchAnimEnabled)),
+                    exit = androidx.compose.animation.shrinkVertically(LocketMotion.exitTween(150, searchAnimEnabled)) +
+                        fadeOut(LocketMotion.exitTween(110, searchAnimEnabled))
+                ) {
                     GlassSearchBar(
                         query = query,
                         onQueryChange = { q -> vm.updateUiState { it.copy(notesQuery = q) } },

@@ -201,6 +201,7 @@ fun AnimatedEntrance(
         Box(modifier = modifier) { content() }
         return
     }
+    val offsetPx = with(LocalDensity.current) { 12.dp.toPx() }
     val progress = remember { Animatable(0f) }
     val cappedDelay = delayMs.coerceIn(0, 90)
     LaunchedEffect(Unit) {
@@ -214,7 +215,7 @@ fun AnimatedEntrance(
         modifier = modifier.graphicsLayer {
             val p = progress.value
             alpha = (0.35f + 0.65f * p).coerceIn(0f, 1f)
-            translationY = (1f - p) * 12f
+            translationY = (1f - p) * offsetPx
         }
     ) {
         content()
@@ -234,8 +235,8 @@ fun LocketPrimaryButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled && !busy) 0.974f else 1f,
-        animationSpec = LocketMotion.bouncySpring(animationsEnabled),
+        targetValue = if (pressed && enabled && !busy) 0.976f else 1f,
+        animationSpec = LocketMotion.pressSpring(animationsEnabled),
         label = "primary_cta_scale"
     )
     val shape = RoundedCornerShape(16.dp)
@@ -274,19 +275,30 @@ fun LocketPrimaryButton(
             .padding(horizontal = 20.dp, vertical = 13.dp),
         contentAlignment = Alignment.Center
     ) {
-        if (busy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(22.dp),
-                color = contentColor,
-                strokeWidth = 2.4.dp
-            )
-        } else {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = contentColor
-            )
+        AnimatedContent(
+            targetState = busy,
+            transitionSpec = {
+                (fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) +
+                    scaleIn(initialScale = 0.92f, animationSpec = LocketMotion.smoothTween(180, animationsEnabled))) togetherWith
+                    (fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                        scaleOut(targetScale = 0.92f, animationSpec = LocketMotion.exitTween(100, animationsEnabled)))
+            },
+            label = "primary_cta_content"
+        ) { isBusy ->
+            if (isBusy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = contentColor,
+                    strokeWidth = 2.4.dp
+                )
+            } else {
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = contentColor
+                )
+            }
         }
     }
 }
@@ -421,10 +433,13 @@ fun GlassSearchBar(
                 modifier = Modifier.fillMaxWidth()
             )
         }
+        val animationsEnabled = LocalAnimationsEnabled.current
         AnimatedVisibility(
             visible = query.isNotEmpty(),
-            enter = fadeIn() + scaleIn(),
-            exit = fadeOut() + scaleOut()
+            enter = fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) +
+                scaleIn(initialScale = 0.82f, animationSpec = LocketMotion.snappySpring(animationsEnabled)),
+            exit = fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                scaleOut(targetScale = 0.82f, animationSpec = LocketMotion.exitTween(100, animationsEnabled))
         ) {
             IconButton(onClick = { onQueryChange("") }) {
                 Icon(

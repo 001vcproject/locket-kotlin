@@ -135,15 +135,23 @@ fun SetupWizardScreen(vm: LocketViewModel) {
                 textAlign = TextAlign.Center
             )
             Spacer(Modifier.height(4.dp))
-            Text(
-                text = "گام ${PersianFormat.formatInt(step + 1)} از ۵ • ${stepTitles[step]}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(18.dp))
-
             val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
+            AnimatedContent(
+                targetState = "گام ${PersianFormat.formatInt(step + 1)} از ۵ • ${stepTitles[step]}",
+                transitionSpec = {
+                    fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) togetherWith
+                        fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                },
+                label = "setup_step_subtitle"
+            ) { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(Modifier.height(18.dp))
             // Sleek centered pill step tracker
             Row(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -189,7 +197,7 @@ fun SetupWizardScreen(vm: LocketViewModel) {
                             if (forward) it / 5 else -it / 5
                         }
                         (fadeIn(LocketMotion.smoothTween(220, true)) + slideIn + scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring(true)))
-                            .togetherWith(fadeOut(LocketMotion.smoothTween(150, true)) + slideOut + scaleOut(targetScale = 0.98f))
+                            .togetherWith(fadeOut(LocketMotion.exitTween(130, true)) + slideOut + scaleOut(targetScale = 0.98f, animationSpec = LocketMotion.exitTween(130, true)))
                     }
                 },
                 label = "setup_step",

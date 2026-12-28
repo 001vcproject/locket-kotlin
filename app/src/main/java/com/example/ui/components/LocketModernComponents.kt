@@ -167,13 +167,28 @@ fun LocketHeaderBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val animationsEnabled = LocalAnimationsEnabled.current
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = subtitle,
+                        transitionSpec = {
+                            androidx.compose.animation.fadeIn(LocketMotion.smoothTween(160, animationsEnabled))
+                                .let { enter ->
+                                    androidx.compose.animation.ContentTransform(
+                                        targetContentEnter = enter,
+                                        initialContentExit = androidx.compose.animation.fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                                    )
+                                }
+                        },
+                        label = "header_subtitle"
+                    ) { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
@@ -526,7 +541,13 @@ fun FilterMenuButton(
     testTag: String? = null
 ) {
     val glass = LocalLocketGlass.current
+    val animationsEnabled = LocalAnimationsEnabled.current
     var expanded by remember { mutableStateOf(false) }
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 90f else -90f,
+        animationSpec = LocketMotion.snappySpring(animationsEnabled),
+        label = "filter_menu_chevron"
+    )
     val tint = if (isActiveFilter) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
     val bg = if (isActiveFilter) {
         MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.16f else 0.10f)
@@ -567,7 +588,7 @@ fun FilterMenuButton(
                 tint = tint,
                 modifier = Modifier
                     .size(16.dp)
-                    .graphicsLayer { rotationZ = if (expanded) 90f else -90f }
+                    .graphicsLayer { rotationZ = chevronRotation }
             )
         }
         DropdownMenu(
