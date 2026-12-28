@@ -66,7 +66,15 @@ class Phase3ComposeTest {
                 }
             }
         }
-        composeRule.onNodeWithText(explanation).assertIsDisplayed()
+        // The full explanation is present and laid out over multiple
+        // lines (not ellipsized to one line) at fontScale 1.5.
+        val node = composeRule.onNodeWithText(explanation).assertExists()
+            .fetchSemanticsNode()
+        org.junit.Assert.assertTrue(
+            "explanation should wrap to multiple lines, height=" +
+                node.boundsInRoot.height,
+            node.boundsInRoot.height > 60f
+        )
     }
 
     @Test

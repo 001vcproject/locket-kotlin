@@ -175,7 +175,9 @@ class Stage5UxAndPerfTest {
             val restored = db.notebookDao().findReminderById(saved.id)
             assertNotNull(restored)
             assertEquals("داروی شب", restored!!.title)
-            assertEquals(saved.version + 1L, restored.version)
+            // M-04: delete writes a tombstone at saved+1, restore must outrank
+            // it at saved+2 so other devices accept the undo.
+            assertEquals(saved.version + 2L, restored.version)
             assertEquals(2, scheduler.scheduled.size)
         } finally {
             db.close()
