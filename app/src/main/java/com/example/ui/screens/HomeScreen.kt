@@ -78,7 +78,15 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
     val debts by vm.debts.collectAsStateWithLifecycle()
     val linkSuggestions by vm.linkSuggestions.collectAsStateWithLifecycle()
     val syncStatus by vm.syncStatus.collectAsStateWithLifecycle()
+    val otherAssets by vm.otherAssets.collectAsStateWithLifecycle()
+    val marketRates by vm.marketRates.collectAsStateWithLifecycle()
+    val marketRatesStatus by vm.marketRatesStatus.collectAsStateWithLifecycle()
     val glass = LocalLocketGlass.current
+
+    val otherAssetsValuation = remember(otherAssets, marketRates) {
+        if (otherAssets.isEmpty()) null
+        else com.example.modules.assets.OtherAssetsRepository.computePortfolioValuation(otherAssets, marketRates)
+    }
 
     val today = remember { JalaliCalendar.today() }
     val (monthStart, monthEnd) = remember(today) { JalaliCalendar.monthBoundsMillis(today.year, today.month) }
@@ -362,6 +370,20 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         onClick = { vm.navigate(com.example.ui.LocketDeepLink.Vault()) }
                     )
                 }
+            }
+        }
+
+        // «نرخ روز» live market rates card (TGJU)
+        item(key = "home_daily_rates") {
+            AnimatedEntrance(delayMs = 115) {
+                DailyRatesCard(
+                    rates = marketRates,
+                    status = marketRatesStatus,
+                    otherAssetsValuation = otherAssetsValuation,
+                    hideAmounts = settings.hideAmounts,
+                    onRefresh = { vm.refreshMarketRates(force = true) },
+                    onOpenOtherAssets = { vm.navigate(com.example.ui.LocketDeepLink.AccountingOtherAssets) }
+                )
             }
         }
 

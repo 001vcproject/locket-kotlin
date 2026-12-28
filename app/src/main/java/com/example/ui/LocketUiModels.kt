@@ -37,11 +37,12 @@ data class SearchHit(
  * vault secret drafts stay in the editor's plain `remember` only.
  */
 data class LocketUiState(
-    val accountingSubTab: Int = 0,
+    val accountingSubTab: Int = 0, // 0 = Bank Accounts, 1 = Other Assets
     val accountingQuery: String = "",
     val accountingDirFilter: String = "ALL",
     val accountsViewMode: String = "DECK",
     val selectedAccountId: String? = null,
+    val focusedBankAccountId: String? = null,
     val notebookSubTab: Int = 0,
     val notesFilter: String = "ACTIVE",
     val notesQuery: String = "",

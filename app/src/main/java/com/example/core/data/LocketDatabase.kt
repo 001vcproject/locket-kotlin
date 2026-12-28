@@ -42,9 +42,11 @@ import java.io.File
         AppAlertEntity::class,
         SyncOutboxEntity::class,
         SyncQuarantineEntity::class,
-        SyncMetaEntity::class
+        SyncMetaEntity::class,
+        OtherAssetEntity::class,
+        MarketRateEntity::class
     ],
-    version = 4, // M-03/M-04: unique bank-account index + sync seen-seqs
+    version = 5, // Adds non-bank holdings (other_assets) and cached TGJU market_rates
     exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
@@ -53,6 +55,7 @@ abstract class LocketDatabase : RoomDatabase() {
     abstract fun vaultDao(): VaultDao
     abstract fun alertsDao(): AlertsDao
     abstract fun syncDao(): SyncDao
+    abstract fun assetsDao(): AssetsDao
 
     companion object {
         const val DB_NAME = "locket_local.db"
@@ -209,8 +212,54 @@ abstract class LocketDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit versioned migration 4 -> 5:
+         * Adds `other_assets` (gold, currency, coins, custom holdings outside bank accounts)
+         * and `market_rates` (cached live TGJU quotes in exact Rial).
+         * Non-destructive: all existing v4 tables remain untouched.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `other_assets` (
+                        `id` TEXT NOT NULL,
+                        `accountId` TEXT NOT NULL,
+                        `assetKey` TEXT NOT NULL,
+                        `customName` TEXT NOT NULL,
+                        `unitFa` TEXT NOT NULL,
+                        `quantity` REAL NOT NULL,
+                        `manualUnitPriceRial` INTEGER,
+                        `note` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `version` INTEGER NOT NULL,
+                        `deleted` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_other_assets_accountId` ON `other_assets` (`accountId`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `market_rates` (
+                        `assetKey` TEXT NOT NULL,
+                        `priceRial` INTEGER NOT NULL,
+                        `changePercent` REAL,
+                        `changeDirection` TEXT NOT NULL,
+                        `sourceTimeText` TEXT NOT NULL,
+                        `fetchedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`assetKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> =
-            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
         @Volatile private var instance: LocketDatabase? = null
         @Volatile private var activeDbName: String? = null

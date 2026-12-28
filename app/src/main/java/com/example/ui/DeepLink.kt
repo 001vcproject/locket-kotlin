@@ -43,6 +43,10 @@ sealed interface LocketDeepLink {
         override val tab: String = "accounting"
     }
 
+    data object AccountingOtherAssets : LocketDeepLink {
+        override val tab: String = "accounting"
+    }
+
     data class NotebookNotes(
         val noteId: String? = null,
         val createNew: Boolean = false
@@ -91,6 +95,7 @@ sealed interface LocketDeepLink {
                 "accounting_senders", "accounting_discrepancies",
                 "accounting_review" -> AccountingReview
                 "accounting_report" -> AccountingReport
+                "accounting_assets", "other_assets" -> AccountingOtherAssets
                 "notebook", "notebook_notes" -> NotebookNotes(noteId = targetId)
                 "notebook_note" -> NotebookNotes(noteId = targetId)
                 "notebook_reminders", "notebook_reminder" ->

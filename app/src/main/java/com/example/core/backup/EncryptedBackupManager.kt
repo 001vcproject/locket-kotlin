@@ -27,7 +27,8 @@ data class BackupPreview(
     val categoryCount: Int = 0,
     val debtPaymentCount: Int = 0,
     val suggestionRuleCount: Int = 0,
-    val rejectedLinkCount: Int = 0
+    val rejectedLinkCount: Int = 0,
+    val otherAssetCount: Int = 0
 )
 
 data class BackupRestoreSummary(
@@ -42,6 +43,7 @@ data class BackupRestoreSummary(
     val restoredVaultItems: Int = 0,
     val restoredSuggestionRules: Int = 0,
     val restoredRejectedLinks: Int = 0,
+    val restoredOtherAssets: Int = 0,
     /** Rows skipped because the local row is newer (H-06 merge). */
     val skippedNewerLocal: Int = 0
 ) {
@@ -49,7 +51,7 @@ data class BackupRestoreSummary(
         get() = restoredSenders + restoredBankAccounts + restoredCategories +
             restoredTransactions + restoredNotes + restoredReminders +
             restoredDebts + restoredDebtPayments + restoredVaultItems +
-            restoredSuggestionRules + restoredRejectedLinks
+            restoredSuggestionRules + restoredRejectedLinks + restoredOtherAssets
 }
 
 /** H-05: a stored payload could not be decrypted; export must fail loudly. */
@@ -100,6 +102,7 @@ object EncryptedBackupManager {
                 put("vault", sanitized.optJSONArray("vault")?.length() ?: 0)
                 put("suggestionRules", sanitized.optJSONArray("suggestionRules")?.length() ?: 0)
                 put("rejectedLinks", sanitized.optJSONArray("rejectedLinks")?.length() ?: 0)
+                put("otherAssets", sanitized.optJSONArray("otherAssets")?.length() ?: 0)
             })
             put("data", sanitized)
         }
@@ -154,7 +157,8 @@ object EncryptedBackupManager {
                 categoryCount = counts.optInt("categories", 0),
                 debtPaymentCount = counts.optInt("debtPayments", 0),
                 suggestionRuleCount = counts.optInt("suggestionRules", 0),
-                rejectedLinkCount = counts.optInt("rejectedLinks", 0)
+                rejectedLinkCount = counts.optInt("rejectedLinks", 0),
+                otherAssetCount = counts.optInt("otherAssets", 0)
             )
             val data = stripForbiddenKeys(envelope.optJSONObject("data") ?: JSONObject())
             AppResult.Ok(DecryptedBackup(preview, data))
@@ -185,6 +189,7 @@ object EncryptedBackupManager {
         val vaultItems = db.vaultDao().getVaultItemsOnce(accountId)
         val suggestionRules = db.accountingDao().getSuggestionRules(accountId)
         val rejectedLinks = db.notebookDao().getRejectedLinks(accountId)
+        val otherAssets = db.assetsDao().getOtherAssetsOnce(accountId)
 
         return JSONObject().apply {
             put("senders", JSONArray().apply {
@@ -270,6 +275,9 @@ object EncryptedBackupManager {
                         .put("rejectedAt", r.rejectedAt))
                 }
             })
+            put("otherAssets", JSONArray().apply {
+                otherAssets.forEach { put(JSONObject(SyncRecordSerializer.fromOtherAsset(it).jsonPayload)) }
+            })
         }
     }
 
@@ -339,6 +347,7 @@ object EncryptedBackupManager {
         var rVault = 0
         var rRules = 0
         var rRejected = 0
+        var rOtherAssets = 0
         var skipped = 0
         val now = System.currentTimeMillis()
         val appliedRecords = mutableListOf<PlainSyncRecord>()
@@ -713,6 +722,34 @@ object EncryptedBackupManager {
                     rRejected++
                 }
             }
+
+            data.optJSONArray("otherAssets")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").ifBlank { continue }
+                    val entity = OtherAssetEntity(
+                        id = id,
+                        accountId = accountId,
+                        assetKey = o.optString("assetKey", "custom"),
+                        customName = o.optString("customName", ""),
+                        unitFa = o.optString("unitFa", "عدد"),
+                        quantity = o.optDouble("quantity", 0.0).takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                        manualUnitPriceRial = o.optLongOrNull("manualUnitPriceRial"),
+                        note = o.optString("note", ""),
+                        createdAt = o.optLong("createdAt", now),
+                        updatedAt = o.optLong("updatedAt", now),
+                        version = o.optLong("version", 1L),
+                        deleted = o.optBoolean("deleted", false)
+                    )
+                    val existing = db.assetsDao().findOtherAssetById(id)
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
+                        skipped++; continue
+                    }
+                    db.assetsDao().upsertOtherAsset(entity)
+                    appliedRecords.add(SyncRecordSerializer.fromOtherAsset(entity))
+                    rOtherAssets++
+                }
+            }
         }
 
         // H-06: enqueue applied rows for sync and let the caller reschedule
@@ -734,6 +771,7 @@ object EncryptedBackupManager {
             restoredVaultItems = rVault,
             restoredSuggestionRules = rRules,
             restoredRejectedLinks = rRejected,
+            restoredOtherAssets = rOtherAssets,
             skippedNewerLocal = skipped
         )
     }

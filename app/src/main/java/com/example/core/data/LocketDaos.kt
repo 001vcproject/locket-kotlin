@@ -88,6 +88,12 @@ interface AccountingDao {
     @Query("SELECT * FROM bank_transactions WHERE id = :id LIMIT 1")
     suspend fun findTransactionById(id: String): BankTransactionEntity?
 
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND fingerprint = :fp LIMIT 1")
+    suspend fun findTransactionByFingerprint(accountId: String, fp: String): BankTransactionEntity?
+
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId")
+    suspend fun getTransactionsIncludingDeleted(accountId: String): List<BankTransactionEntity>
+
     @Query("SELECT EXISTS(SELECT 1 FROM bank_transactions WHERE accountId = :accountId AND fingerprint = :fp)")
     suspend fun hasFingerprint(accountId: String, fp: String): Boolean
 
@@ -154,6 +160,18 @@ interface AccountingDao {
     @Query("UPDATE bank_transactions SET bankAccountId = :toId, bankId = :bankId WHERE accountId = :accountId AND bankAccountId = :fromId")
     suspend fun reassignTransactions(accountId: String, fromId: String, toId: String, bankId: String)
 
+    @Query("UPDATE balance_discrepancies SET bankAccountId = :toId WHERE accountId = :accountId AND bankAccountId = :fromId")
+    suspend fun reassignDiscrepancies(accountId: String, fromId: String, toId: String)
+
+    @Query("DELETE FROM bank_accounts WHERE id = :id")
+    suspend fun deleteBankAccountById(id: String)
+
+    @Query("DELETE FROM bank_senders WHERE id = :id")
+    suspend fun deleteSenderById(id: String)
+
+    @Query("DELETE FROM bank_transactions WHERE id = :id")
+    suspend fun deleteTransactionById(id: String)
+
     @Query("DELETE FROM bank_accounts WHERE accountId = :accountId")
     suspend fun deleteBankAccountsForAccount(accountId: String)
 
@@ -169,6 +187,9 @@ interface NotebookDao {
     @Query("SELECT * FROM notes WHERE accountId = :accountId AND deleted = 0")
     suspend fun getNotesOnce(accountId: String): List<NoteEntity>
 
+    @Query("SELECT * FROM notes WHERE accountId = :accountId")
+    suspend fun getNotesIncludingDeleted(accountId: String): List<NoteEntity>
+
     @Query("SELECT * FROM notes WHERE id = :id LIMIT 1")
     suspend fun findNoteById(id: String): NoteEntity?
 
@@ -183,6 +204,9 @@ interface NotebookDao {
 
     @Query("SELECT * FROM reminders WHERE accountId = :accountId AND deleted = 0")
     suspend fun getRemindersOnce(accountId: String): List<ReminderEntity>
+
+    @Query("SELECT * FROM reminders WHERE accountId = :accountId")
+    suspend fun getRemindersIncludingDeleted(accountId: String): List<ReminderEntity>
 
     @Query("SELECT * FROM reminders WHERE completed = 0 AND deleted = 0")
     suspend fun getAllPendingRemindersAcrossAccounts(): List<ReminderEntity>
@@ -201,6 +225,9 @@ interface NotebookDao {
 
     @Query("SELECT * FROM debts WHERE accountId = :accountId AND deleted = 0")
     suspend fun getDebtsOnce(accountId: String): List<DebtEntity>
+
+    @Query("SELECT * FROM debts WHERE accountId = :accountId")
+    suspend fun getDebtsIncludingDeleted(accountId: String): List<DebtEntity>
 
     @Query("SELECT * FROM debts WHERE id = :id LIMIT 1")
     suspend fun findDebtById(id: String): DebtEntity?
@@ -241,6 +268,9 @@ interface VaultDao {
 
     @Query("SELECT * FROM vault_items WHERE accountId = :accountId AND deleted = 0")
     suspend fun getVaultItemsOnce(accountId: String): List<VaultItemEntity>
+
+    @Query("SELECT * FROM vault_items WHERE accountId = :accountId")
+    suspend fun getVaultItemsIncludingDeleted(accountId: String): List<VaultItemEntity>
 
     @Query("SELECT * FROM vault_items WHERE id = :id LIMIT 1")
     suspend fun findById(id: String): VaultItemEntity?
@@ -312,3 +342,29 @@ interface SyncDao {
     suspend fun upsertMeta(meta: SyncMetaEntity)
 }
 
+@Dao
+interface AssetsDao {
+    @Query("SELECT * FROM other_assets WHERE accountId = :accountId AND deleted = 0 ORDER BY updatedAt DESC")
+    fun observeOtherAssets(accountId: String): Flow<List<OtherAssetEntity>>
+
+    @Query("SELECT * FROM other_assets WHERE accountId = :accountId AND deleted = 0")
+    suspend fun getOtherAssetsOnce(accountId: String): List<OtherAssetEntity>
+
+    @Query("SELECT * FROM other_assets WHERE accountId = :accountId")
+    suspend fun getOtherAssetsIncludingDeleted(accountId: String): List<OtherAssetEntity>
+
+    @Query("SELECT * FROM other_assets WHERE id = :id LIMIT 1")
+    suspend fun findOtherAssetById(id: String): OtherAssetEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOtherAsset(asset: OtherAssetEntity)
+
+    @Query("SELECT * FROM market_rates")
+    fun observeMarketRates(): Flow<List<MarketRateEntity>>
+
+    @Query("SELECT * FROM market_rates")
+    suspend fun getMarketRatesOnce(): List<MarketRateEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMarketRates(rates: List<MarketRateEntity>)
+}

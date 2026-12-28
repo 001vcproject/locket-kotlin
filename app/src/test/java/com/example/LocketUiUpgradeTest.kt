@@ -17,6 +17,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.AnnotatedString
 import com.example.core.data.BankAccountEntity
+import com.example.core.data.BankTransactionEntity
 import com.example.core.util.JalaliCalendar
 import com.example.core.util.JalaliDate
 import com.example.core.util.Money
@@ -28,7 +29,8 @@ import com.example.ui.components.LocketDateField
 import com.example.ui.components.LocketListRow
 import com.example.ui.components.TomanGroupingVisualTransformation
 import com.example.ui.components.formatTomanMagnitudeFa
-import com.example.ui.screens.AccountsTab
+import com.example.ui.screens.BankAccountDetailView
+import com.example.ui.screens.BankAccountsOverviewSection
 import com.example.ui.screens.computeAccountShares
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocketMotion
@@ -163,84 +165,156 @@ class LocketUiUpgradeTest {
     // --- Compose UI tests ---
 
     @Test
-    fun `AccountsTab empty state shows flagship empty message`() {
+    fun `BankAccountsOverviewSection empty state shows flagship empty message`() {
         composeRule.setContent {
             LocketTheme {
                 CompositionLocalProvider(LocalAnimationsEnabled provides false) {
-                    AccountsTab(accounts = emptyList(), hideAmounts = false, onEdit = {})
+                    BankAccountsOverviewSection(
+                        accounts = emptyList(),
+                        transactions = emptyList(),
+                        categories = emptyList(),
+                        hideAmounts = false,
+                        query = "",
+                        dirFilter = "ALL",
+                        selectedAccountId = null,
+                        onQueryChange = {},
+                        onDirFilterChange = {},
+                        onSelectAccountInDeck = {},
+                        onOpenAccountDetail = {},
+                        onSelectTransaction = {},
+                        onEditAccount = {}
+                    )
                 }
             }
         }
         composeRule.onNodeWithText("حساب بانکی ثبت نشده است").assertIsDisplayed()
+        composeRule.onNodeWithText("همه تراکنش‌ها").assertIsDisplayed()
     }
 
     @Test
-    fun `AccountsTab single account renders spatial card without pager`() {
+    fun `BankAccountsOverviewSection single account renders spatial card without pager`() {
         val acc = sampleAccount("single", bankId = "mellat", name = "ملت جاری", tail = "4321", balanceRial = 25_000_000L)
         composeRule.setContent {
             LocketTheme {
                 CompositionLocalProvider(LocalAnimationsEnabled provides false) {
-                    AccountsTab(accounts = listOf(acc), hideAmounts = false, onEdit = {})
+                    BankAccountsOverviewSection(
+                        accounts = listOf(acc),
+                        transactions = emptyList(),
+                        categories = emptyList(),
+                        hideAmounts = false,
+                        query = "",
+                        dirFilter = "ALL",
+                        selectedAccountId = "single",
+                        onQueryChange = {},
+                        onDirFilterChange = {},
+                        onSelectAccountInDeck = {},
+                        onOpenAccountDetail = {},
+                        onSelectTransaction = {},
+                        onEditAccount = {}
+                    )
                 }
             }
         }
-        composeRule.onNodeWithTag("accounts_portfolio_card").assertIsDisplayed()
         composeRule.onNodeWithTag("bank_deck_card_single").assertIsDisplayed()
         composeRule.onNodeWithTag("accounts_deck_pager").assertDoesNotExist()
+        composeRule.onNodeWithTag("wallet_ribbon_stack").assertDoesNotExist()
     }
 
     @Test
-    fun `AccountsTab multi account deck switches mode and expands hidden drawer`() {
+    fun `BankAccountsOverviewSection has swipe-only deck opens card detail and shows hidden dialog`() {
         val a1 = sampleAccount("a1", bankId = "mellat", name = "ملت حقوق", tail = "1111", balanceRial = 80_000_000L)
         val a2 = sampleAccount("a2", bankId = "saman", name = "سامان پس‌انداز", tail = "2222", balanceRial = 20_000_000L)
         val h1 = sampleAccount("h1", bankId = "melli", name = "ملی مخفی", tail = "9999", balanceRial = 5_000_000L, hidden = true)
-        var mode = "DECK"
-        var selectedId: String? = "a1"
+        val txNow = System.currentTimeMillis()
+        val tx1 = BankTransactionEntity("t1", "acc-1", "a1", "mellat", "fp1", "OUT", 1_000_000L, 80_000_000L, merchantOrCounterparty = "خرید فروشگاه", occurredAt = txNow, arrivalAt = txNow, txType = "PURCHASE", channel = "POS", createdAt = txNow, updatedAt = txNow)
+        var openedId: String? = null
 
         composeRule.setContent {
             LocketTheme {
                 CompositionLocalProvider(LocalAnimationsEnabled provides false) {
-                    var viewMode by remember { mutableStateOf(mode) }
-                    var sel by remember { mutableStateOf(selectedId) }
-                    AccountsTab(
+                    BankAccountsOverviewSection(
                         accounts = listOf(a1, a2, h1),
+                        transactions = listOf(tx1),
+                        categories = emptyList(),
                         hideAmounts = false,
-                        viewMode = viewMode,
-                        selectedAccountId = sel,
-                        onViewModeChange = { viewMode = it; mode = it },
-                        onSelectAccount = { sel = it; selectedId = it },
-                        onEdit = {}
+                        query = "",
+                        dirFilter = "ALL",
+                        selectedAccountId = "a1",
+                        onQueryChange = {},
+                        onDirFilterChange = {},
+                        onSelectAccountInDeck = {},
+                        onOpenAccountDetail = { openedId = it.id },
+                        onSelectTransaction = {},
+                        onEditAccount = {}
                     )
                 }
             }
         }
         composeRule.onNodeWithTag("accounts_deck_pager").assertIsDisplayed()
-        composeRule.onNodeWithTag("wallet_ribbon_stack").assertIsDisplayed()
-        composeRule.onNodeWithTag("wallet_ribbon_a2").performClick()
-        composeRule.waitForIdle()
-        assertEquals("a2", selectedId)
+        composeRule.onNodeWithTag("wallet_ribbon_stack").assertDoesNotExist()
+        composeRule.onNodeWithTag("accounts_mode_LIST").assertDoesNotExist()
+        composeRule.onNodeWithText("خرید فروشگاه").assertIsDisplayed()
 
-        // Toggle to compact LIST ledger mode
-        composeRule.onNodeWithTag("accounts_mode_LIST").performClick()
-        composeRule.waitForIdle()
-        assertEquals("LIST", mode)
-        composeRule.onNodeWithTag("accounts_deck_pager").assertDoesNotExist()
+        composeRule.onNodeWithTag("bank_deck_card_a1").performClick()
+        assertEquals("a1", openedId)
 
-        // Expand hidden accounts drawer
-        composeRule.onNodeWithText("حساب‌های مخفی").performClick()
+        // Open hidden accounts dialog from compact trigger chip
+        composeRule.onNodeWithTag("open_hidden_accounts").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("ملی مخفی").assertIsDisplayed()
     }
 
     @Test
-    fun `AccountsTab hideAmounts masks balances and hides percentage share`() {
+    fun `BankAccountDetailView shows only tapped account transactions`() {
+        val now = System.currentTimeMillis()
+        val a1 = sampleAccount("a1", bankId = "mellat", name = "ملت", tail = "1234", balanceRial = 50_000_000L)
+        val a2 = sampleAccount("a2", bankId = "saman", name = "سامان", tail = "5678", balanceRial = 50_000_000L)
+        val tx1 = BankTransactionEntity("t1", "acc-1", "a1", "mellat", "fp1", "OUT", 1_000_000L, 50_000_000L, merchantOrCounterparty = "نانوایی سنگک", occurredAt = now, arrivalAt = now, txType = "PURCHASE", channel = "POS", createdAt = now, updatedAt = now)
+        val tx2 = BankTransactionEntity("t2", "acc-1", "a2", "saman", "fp2", "IN", 9_000_000L, 50_000_000L, merchantOrCounterparty = "تراکنش حساب دیگر", occurredAt = now, arrivalAt = now, txType = "TRANSFER", channel = "BANK", createdAt = now, updatedAt = now)
+        composeRule.setContent {
+            LocketTheme {
+                CompositionLocalProvider(LocalAnimationsEnabled provides false) {
+                    BankAccountDetailView(
+                        account = a1,
+                        allAccounts = listOf(a1, a2),
+                        transactions = listOf(tx1, tx2),
+                        categories = emptyList(),
+                        hideAmounts = false,
+                        onBack = {},
+                        onEdit = {},
+                        onSelectTransaction = {}
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("bank_account_detail_view").assertIsDisplayed()
+        composeRule.onNodeWithText("نانوایی سنگک").assertIsDisplayed()
+        composeRule.onNodeWithText("تراکنش حساب دیگر").assertDoesNotExist()
+    }
+
+    @Test
+    fun `BankAccountsOverviewSection hideAmounts masks balances and hides percentage share`() {
         val a1 = sampleAccount("a1", bankId = "mellat", name = "ملت", tail = "1234", balanceRial = 50_000_000L)
         val a2 = sampleAccount("a2", bankId = "saman", name = "سامان", tail = "5678", balanceRial = 50_000_000L)
         val realText = Money.formatTomanFromRial(50_000_000L, hideAmounts = false)
         composeRule.setContent {
             LocketTheme {
                 CompositionLocalProvider(LocalAnimationsEnabled provides false) {
-                    AccountsTab(accounts = listOf(a1, a2), hideAmounts = true, onEdit = {})
+                    BankAccountsOverviewSection(
+                        accounts = listOf(a1, a2),
+                        transactions = emptyList(),
+                        categories = emptyList(),
+                        hideAmounts = true,
+                        query = "",
+                        dirFilter = "ALL",
+                        selectedAccountId = "a1",
+                        onQueryChange = {},
+                        onDirFilterChange = {},
+                        onSelectAccountInDeck = {},
+                        onOpenAccountDetail = {},
+                        onSelectTransaction = {},
+                        onEditAccount = {}
+                    )
                 }
             }
         }

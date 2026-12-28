@@ -16,10 +16,12 @@ import com.example.core.modules.ModuleAttentionItem
 import com.example.core.notifications.LocketNotifications
 import com.example.core.util.*
 import com.example.modules.accounting.*
+import com.example.modules.assets.*
 import com.example.modules.notebook.*
 import com.example.modules.vault.*
 import com.example.ui.viewmodel.AccountAdminActions
 import com.example.ui.viewmodel.AccountingActions
+import com.example.ui.viewmodel.AssetsActions
 import com.example.ui.viewmodel.NotebookActions
 import com.example.ui.viewmodel.VaultActions
 import com.example.ui.viewmodel.VmActionHost
@@ -140,6 +142,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     private val accountingActions = AccountingActions(actionHost)
     private val notebookActions = NotebookActions(actionHost)
     private val vaultActions = VaultActions(actionHost)
+    private val assetsActions = AssetsActions(actionHost)
     private val accountAdminActions = AccountAdminActions(actionHost)
 
     private val dbAndAccountFlow = combine(
@@ -218,6 +221,26 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             if (db == null || id.isEmpty()) flowOf(emptyList()) else db.alertsDao().observeAlerts(id)
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val otherAssets: StateFlow<List<OtherAssetEntity>> = dbAndAccountFlow
+        .flatMapLatest { (db, id) ->
+            if (db == null || id.isEmpty()) flowOf(emptyList()) else db.assetsDao().observeOtherAssets(id)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val marketRates: StateFlow<Map<String, MarketRateEntity>> = container.databaseFlow
+        .flatMapLatest { db ->
+            if (db == null) flowOf(emptyList()) else db.assetsDao().observeMarketRates()
+        }
+        .map { list -> list.associateBy { it.assetKey } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val marketRatesStatus: StateFlow<MarketRatesStatus> = container.databaseFlow
+        .flatMapLatest { db ->
+            val repo = container.marketRatesRepository
+            if (db == null || repo == null) flowOf(MarketRatesStatus()) else repo.status
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MarketRatesStatus())
 
     init {
         // C-01: process death during setup leaves a persisted step >= 2 with
@@ -394,6 +417,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (s.setupCompleted && s.smsTrackingEnabled) {
             LocketNotifications.syncPersistentStatusNotification(getApplication(), true)
+        }
+        if (_gate.value == AppGateState.UNLOCKED) {
+            assetsActions.refreshMarketRates(force = false)
         }
         container.realtimePort.startForeground()
     }
@@ -732,6 +758,10 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             // until Supabase is connected; the status copy stays honest).
             if (settings.value.autoSyncEnabled) {
                 viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = false) }
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                container.marketRatesRepository?.hydrateLastFetchedFromDb()
+                container.marketRatesRepository?.refreshIfNeeded(force = false)
             }
             runCatching { LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db) }
             drainLockedSmsSpool(accountId)
@@ -1250,6 +1280,12 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         val devId = settings.value.activeDeviceId ?: "local"
         val dek = _activeDek.value ?: return
         run {
+            // If this device has never completed a pull for this account yet,
+            // seed all existing local rows into the encrypted outbox so signing
+            // in on a second phone merges local accounts/assets upward.
+            if (container.syncEngine.lastPulledSeq(accId) == 0L) {
+                container.enqueueAllLocalRecordsForSync(accId)
+            }
             val res = container.syncEngine.syncOnce(
                 accId, devId, dek,
                 isOnWifi = isOnWifi(),
@@ -1268,6 +1304,23 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             if (force) emitToast(msg)
         }
     }
+
+    fun refreshMarketRates(force: Boolean = true) =
+        assetsActions.refreshMarketRates(force = force)
+
+    fun saveOtherAsset(
+        assetKey: String,
+        customName: String,
+        unitFa: String,
+        quantity: Double,
+        manualUnitPriceRial: Long?,
+        note: String,
+        existing: OtherAssetEntity? = null,
+        onDone: (AppError?) -> Unit
+    ) = assetsActions.saveOtherAsset(assetKey, customName, unitFa, quantity, manualUnitPriceRial, note, existing, onDone)
+
+    fun deleteOtherAsset(asset: OtherAssetEntity) =
+        assetsActions.deleteOtherAsset(asset)
 
     private fun isOnWifi(): Boolean {
         val cm = getApplication<Application>()

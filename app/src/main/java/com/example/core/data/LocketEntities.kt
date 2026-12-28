@@ -379,3 +379,33 @@ data class SyncMetaEntity(
     val recentPulledSeqs: String = ""
 )
 
+/** Non-bank asset holding (gold, foreign currency, coins, etc.). Valued automatically via cached TGJU rates. */
+@Entity(
+    tableName = "other_assets",
+    indices = [Index(value = ["accountId"])]
+)
+data class OtherAssetEntity(
+    @PrimaryKey val id: String,
+    val accountId: String,
+    val assetKey: String, // TGJU key (e.g. geram18, sekee, price_dollar_rl) or "custom"
+    val customName: String = "",
+    val unitFa: String,
+    val quantity: Double,
+    val manualUnitPriceRial: Long? = null, // Optional user-entered price for custom assets without TGJU feed
+    val note: String = "",
+    val createdAt: Long,
+    val updatedAt: Long,
+    val version: Long = 1L,
+    val deleted: Boolean = false
+)
+
+/** Cached live market rate from TGJU (exact Rial internally; never invents prices). */
+@Entity(tableName = "market_rates")
+data class MarketRateEntity(
+    @PrimaryKey val assetKey: String,
+    val priceRial: Long,
+    val changePercent: Double? = null,
+    val changeDirection: String = "FLAT", // UP, DOWN, FLAT
+    val sourceTimeText: String = "",
+    val fetchedAt: Long
+)

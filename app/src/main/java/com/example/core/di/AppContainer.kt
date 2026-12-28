@@ -20,6 +20,8 @@ import com.example.core.sync.SyncRecordSerializer
 import com.example.modules.accounting.AccountingRepository
 import com.example.modules.accounting.DirectAndroidSmsSource
 import com.example.modules.accounting.LockedSmsSpool
+import com.example.modules.assets.MarketRatesRepository
+import com.example.modules.assets.OtherAssetsRepository
 import com.example.modules.notebook.NotebookRepository
 import com.example.modules.vault.VaultRepository
 import kotlinx.coroutines.CoroutineScope
@@ -94,6 +96,10 @@ class AppContainer(
         private set
     var vaultRepository: VaultRepository? = null
         private set
+    var otherAssetsRepository: OtherAssetsRepository? = null
+        private set
+    var marketRatesRepository: MarketRatesRepository? = null
+        private set
     var syncRecordApplier: SyncRecordApplier? = null
         private set
 
@@ -108,6 +114,51 @@ class AppContainer(
     private suspend fun enqueueIfUnlocked(record: PlainSyncRecord) {
         val dek = activeDekProvider() ?: return
         syncEngine.enqueueEncrypted(record, dek, activeDeviceIdProvider())
+    }
+
+    /**
+     * Seeds every local syncable row into the encrypted outbox (preserving its
+     * existing version, updatedAt and tombstone state) so a second device that
+     * signs into an existing account merges its local records upward instead of
+     * leaving them orphaned on-device.
+     */
+    suspend fun enqueueAllLocalRecordsForSync(accountId: String) {
+        val db = _database.value ?: return
+        val dek = activeDekProvider() ?: return
+        val deviceId = activeDeviceIdProvider()
+        val records = buildList {
+            db.accountingDao().getSendersIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromSender(it))
+            }
+            db.accountingDao().getCategoriesIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromCategory(it))
+            }
+            db.accountingDao().getBankAccountsIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromBankAccount(it))
+            }
+            db.accountingDao().getTransactionsIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromTransaction(it))
+            }
+            db.assetsDao().getOtherAssetsIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromOtherAsset(it))
+            }
+            db.notebookDao().getDebtsIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromDebt(it))
+            }
+            db.notebookDao().getPaymentsOnce(accountId).forEach {
+                add(SyncRecordSerializer.fromDebtPayment(it))
+            }
+            db.notebookDao().getRemindersIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromReminder(it))
+            }
+            db.notebookDao().getNotesIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromNote(it))
+            }
+            db.vaultDao().getVaultItemsIncludingDeleted(accountId).forEach {
+                add(SyncRecordSerializer.fromVaultItem(it))
+            }
+        }
+        records.forEach { syncEngine.enqueueEncrypted(it, dek, deviceId) }
     }
 
     /** Opens the SQLCipher database for [accountId] with [databaseKey] and constructs module repositories. */
@@ -152,6 +203,13 @@ class AppContainer(
                 appScope = appScope,
                 onRecordChanged = syncHook
             )
+            otherAssetsRepository = OtherAssetsRepository(
+                assetsDao = db.assetsDao(),
+                onRecordChanged = syncHook
+            )
+            marketRatesRepository = MarketRatesRepository(
+                assetsDao = db.assetsDao()
+            )
             syncRecordApplier = SyncRecordApplier(db)
         }
         return db
@@ -163,6 +221,8 @@ class AppContainer(
         accountingRepository = null
         notebookRepository = null
         vaultRepository = null
+        otherAssetsRepository = null
+        marketRatesRepository = null
         syncRecordApplier = null
         _database.value = null
         LocketDatabase.closeAndRelease()
@@ -188,9 +248,10 @@ class AppContainer(
                     SyncRecordSerializer.TYPE_BANK_SENDER,
                     SyncRecordSerializer.TYPE_BANK_ACCOUNT,
                     SyncRecordSerializer.TYPE_BANK_TRANSACTION,
-                    SyncRecordSerializer.TYPE_CATEGORY
+                    SyncRecordSerializer.TYPE_CATEGORY,
+                    SyncRecordSerializer.TYPE_OTHER_ASSET
                 )
-                override val backupSectionKeys = listOf("transactions")
+                override val backupSectionKeys = listOf("transactions", "otherAssets")
                 override val settingsSummaryFa = "دریافت مستقیم پیامک، تأیید فرستنده، آستانه کارمزد ۵٬۰۰۰ تومان"
             },
             object : LocketModuleDescriptor {

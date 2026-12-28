@@ -21,6 +21,7 @@ object SyncRecordSerializer {
     const val TYPE_DEBT = "debt"
     const val TYPE_DEBT_PAYMENT = "debt_payment"
     const val TYPE_VAULT_ITEM = "vault_item"
+    const val TYPE_OTHER_ASSET = "other_asset"
 
     fun fromSender(e: BankSenderEntity): PlainSyncRecord = PlainSyncRecord(
         accountId = e.accountId,
@@ -271,4 +272,26 @@ object SyncRecordSerializer {
                 put("deleted", deletedOverride)
             }.toString()
         )
+
+    fun fromOtherAsset(e: OtherAssetEntity): PlainSyncRecord = PlainSyncRecord(
+        accountId = e.accountId,
+        recordType = TYPE_OTHER_ASSET,
+        recordId = e.id,
+        version = e.version,
+        updatedAt = e.updatedAt,
+        deleted = e.deleted,
+        jsonPayload = JSONObject().apply {
+            put("id", e.id)
+            put("assetKey", e.assetKey)
+            put("customName", e.customName)
+            put("unitFa", e.unitFa)
+            put("quantity", e.quantity)
+            e.manualUnitPriceRial?.let { put("manualUnitPriceRial", it) }
+            put("note", e.note)
+            put("createdAt", e.createdAt)
+            put("updatedAt", e.updatedAt)
+            put("version", e.version)
+            put("deleted", e.deleted)
+        }.toString()
+    )
 }
