@@ -40,10 +40,17 @@ import com.example.modules.vault.TotpEngine
 import com.example.ui.LocketViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketHeaderBar
+import com.example.ui.components.LocketIconTile
 import com.example.ui.components.ScreenCaptureProtectionEffect
 import com.example.ui.components.SectionStatusView
-import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.components.locketTextFieldColors
+import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
+import com.example.ui.theme.VazirmatnFamily
 import kotlinx.coroutines.delay
 
 @Composable
@@ -68,6 +75,7 @@ fun VaultScreen(vm: LocketViewModel) {
     }
 
     val duplicateIds = remember(items) { vm.findDuplicateVaultIds(items) }
+    val activeCount = remember(items) { items.count { !it.trashed } }
     val filtered = remember(items, filterTab, query) {
         val byTab = items.filter { item ->
             when (filterTab) {
@@ -81,54 +89,36 @@ fun VaultScreen(vm: LocketViewModel) {
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f))
-                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.32f), RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center
+        LocketHeaderBar(
+            title = "گاوصندوق",
+            subtitle = "${PersianFormat.formatInt(activeCount)} مورد فعال • محافظت در برابر اسکرین‌شات",
+            leadingContent = {
+                LocketIconTile(
+                    icon = Icons.Rounded.Shield,
+                    tint = MaterialTheme.colorScheme.primary,
+                    size = 42.dp,
+                    iconSize = 22.dp,
+                    cornerRadius = 14.dp
+                )
+            },
+            trailingContent = {
+                IconButton(
+                    onClick = { showGenerator = true },
+                    modifier = Modifier.testTag("vault_open_generator")
                 ) {
-                    Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        "گاوصندوق",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        "اسکرین‌شات در این بخش مسدود است",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { showGenerator = true }, modifier = Modifier.testTag("vault_open_generator")) {
                     Icon(Icons.Rounded.Password, "ساخت رمز قوی")
                 }
-                FilledTonalButton(onClick = { showAddDialog = true }, shape = RoundedCornerShape(16.dp), modifier = Modifier.heightIn(min = 48.dp).testTag("vault_add_item")) {
+                FilledTonalButton(
+                    onClick = { showAddDialog = true },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("vault_add_item")
+                ) {
                     Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
                     Text("افزودن")
                 }
             }
-        }
+        )
 
         GlassSearchBar(
             query = query,
@@ -224,13 +214,41 @@ private fun VaultItemCard(
         }
     }
 
+    val glass = LocalLocketGlass.current
+    val kindIcon = when (item.itemKind) {
+        "TOTP" -> Icons.Rounded.Timer
+        "TOKEN" -> Icons.Rounded.VpnKey
+        else -> Icons.Rounded.Key
+    }
+    val kindLabel = when (item.itemKind) {
+        "TOTP" -> "کد یک‌بارمصرف"
+        "TOKEN" -> "توکن"
+        else -> "ورود"
+    }
+    val kindTint = when (item.itemKind) {
+        "TOTP" -> LocketColors.IrisViolet
+        "TOKEN" -> LocketColors.AuroraMint
+        else -> MaterialTheme.colorScheme.primary
+    }
+
     GlassCard(
         elevated = item.favorite,
         accentTint = if (item.favorite) MaterialTheme.colorScheme.primary else null,
         modifier = modifier
     ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            LocketIconTile(
+                icon = kindIcon,
+                tint = kindTint,
+                size = 42.dp,
+                iconSize = 20.dp,
+                cornerRadius = 13.dp
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         item.title,
@@ -241,23 +259,28 @@ private fun VaultItemCard(
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (isDuplicate) {
-                        Text("تکراری", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                        LocketBadgePill("تکراری", MaterialTheme.colorScheme.error)
                     }
                 }
-                if (item.usernameOrLabel.isNotBlank()) {
-                    Text(
-                        item.usernameOrLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    LocketBadgePill(kindLabel, kindTint)
+                    if (item.usernameOrLabel.isNotBlank()) {
+                        Text(
+                            item.usernameOrLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
                 if (item.websiteOrApp.isNotBlank()) {
                     Text(
                         item.websiteOrApp,
-                        fontFamily = JetBrainsMonoFamily,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = VazirmatnFamily,
+                            fontFeatureSettings = "tnum"
+                        ),
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -273,18 +296,18 @@ private fun VaultItemCard(
                         Icon(
                             if (item.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                             "علاقه‌مندی",
-                            tint = if (item.favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (item.favorite) LocketColors.SolarAmber else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     IconButton(onClick = { vm.trashVaultItem(item) }) {
-                        Icon(Icons.Rounded.DeleteOutline, "انتقال به سطل زباله")
+                        Icon(Icons.Rounded.DeleteOutline, "انتقال به سطل زباله", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
         }
 
         if (!item.trashed) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             if (item.itemKind == "TOTP") {
                 val cfg = decrypted?.totpConfig
                 val codeRes = cfg?.let { TotpEngine.generateCode(it, tickSec) }
@@ -295,29 +318,52 @@ private fun VaultItemCard(
                     animationSpec = tween(durationMillis = 850, easing = LinearEasing),
                     label = "totp_arc_${item.id}"
                 )
+                val ringColor = if (rem <= 5) MaterialTheme.colorScheme.error else kindTint
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(ringColor.copy(alpha = if (glass.isDark) 0.14f else 0.08f))
+                        .border(1.dp, ringColor.copy(alpha = if (glass.isDark) 0.28f else 0.18f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
-                            val ringColor = if (rem <= 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawArc(ringColor.copy(alpha = 0.2f), -90f, 360f, false, style = Stroke(5f))
-                                drawArc(ringColor, -90f, 360f * animatedProgress, false, style = Stroke(5f, cap = StrokeCap.Round))
+                                drawArc(ringColor.copy(alpha = 0.22f), -90f, 360f, false, style = Stroke(5.5f))
+                                drawArc(ringColor, -90f, 360f * animatedProgress, false, style = Stroke(5.5f, cap = StrokeCap.Round))
                             }
-                            Text(PersianFormat.formatInt(rem), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            Text(
+                                PersianFormat.formatInt(rem),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = ringColor
+                            )
                         }
                         val codeText = codeRes?.getOrNull()?.let { PersianFormat.formatSecretCodeLatin(it) }
                         if (codeText != null) {
-                            Text(codeText, fontFamily = JetBrainsMonoFamily, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                codeText,
+                                style = MaterialTheme.typography.headlineSmall.copy(
+                                    fontFamily = VazirmatnFamily,
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 2.sp
+                                ),
+                                color = ringColor
+                            )
                         } else {
                             Text("تنظیمات TOTP نامعتبر است", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                         }
                     }
                     codeRes?.getOrNull()?.let { liveCode ->
-                        FilledTonalButton(onClick = { vm.copySecret("TOTP", liveCode) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                        FilledTonalButton(
+                            onClick = { vm.copySecret("TOTP", liveCode) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
                             Icon(Icons.Rounded.ContentCopy, null, Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("کپی کد")
@@ -325,9 +371,14 @@ private fun VaultItemCard(
                     }
                 }
             } else {
-                // Login / Service Token: fixed dots unless revealed (auto-hides in 30s)
+                // Login / Service Token: sleek frosted reveal box (auto-hides in 30s)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = if (glass.isDark) 0.08f else 0.05f))
+                        .border(1.dp, glass.glassBorderSubtle, RoundedCornerShape(16.dp))
+                        .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -339,13 +390,22 @@ private fun VaultItemCard(
                         ) { displayed ->
                             Text(
                                 text = displayed,
-                                fontFamily = JetBrainsMonoFamily,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = VazirmatnFamily,
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = if (revealed) 0.4.sp else 1.5.sp
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (revealed) {
-                            Text("مخفی‌سازی خودکار: ${PersianFormat.formatInt(revealRemaining)} ثانیه", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                "مخفی‌سازی خودکار: ${PersianFormat.formatInt(revealRemaining)} ثانیه",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         }
                     }
                     Row {
@@ -368,7 +428,8 @@ private fun VaultItemCard(
     if (confirmDeleteForever) {
         AlertDialog(
             onDismissRequest = { confirmDeleteForever = false },
-            title = { Text("حذف دائمی از گاوصندوق") },
+            shape = LocketDialogShape,
+            title = { Text("حذف دائمی از گاوصندوق", fontWeight = FontWeight.Bold) },
             text = { Text("آیا «${item.title}» برای همیشه حذف شود؟ این عمل قابل بازگشت نیست.") },
             confirmButton = {
                 Button(
@@ -399,7 +460,8 @@ private fun AddVaultItemDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("افزودن به گاوصندوق") },
+        shape = LocketDialogShape,
+        title = { Text("افزودن به گاوصندوق", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -478,18 +540,53 @@ private fun PasswordGeneratorDialog(onDismiss: () -> Unit, onCopy: (String) -> U
         generated = PasswordGenerator.generate(length.toInt(), useUpper, useLower, useDigits, useSymbols, excludeAmbig)
     }
 
+    val strengthScore = (strength.score.coerceIn(0, 4) / 4f).coerceAtLeast(0.12f)
+    val strengthColor = when (strength.score) {
+        4, 3 -> LocketColors.AuroraMint
+        2 -> LocketColors.SolarAmber
+        else -> MaterialTheme.colorScheme.error
+    }
+    val animStrength by animateFloatAsState(
+        targetValue = strengthScore,
+        animationSpec = LocketMotion.fluidSpring(),
+        label = "pwd_strength_bar"
+    )
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("تولیدکننده رمز امن") },
+        shape = LocketDialogShape,
+        title = { Text("تولیدکننده رمز امن", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                GlassCard(padding = 12.dp) {
-                    Text(generated, fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    Spacer(Modifier.height(4.dp))
-                    Text("قدرت رمز: ${strength.labelFa}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                GlassCard(padding = 14.dp, accentTint = strengthColor) {
+                    Text(
+                        generated,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFamily = VazirmatnFamily,
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp
+                        )
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    LinearProgressIndicator(
+                        progress = { animStrength },
+                        color = strengthColor,
+                        trackColor = strengthColor.copy(alpha = 0.18f),
+                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp))
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("قدرت رمز", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        LocketBadgePill(strength.labelFa, strengthColor)
+                    }
                 }
                 Text("طول رمز: ${PersianFormat.formatInt(length.toInt())}")
                 Slider(value = length, onValueChange = { length = it; regen() }, valueRange = 8f..32f)

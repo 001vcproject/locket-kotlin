@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.data.*
 import com.example.core.util.JalaliCalendar
@@ -46,12 +47,22 @@ import com.example.modules.accounting.IranianBanks
 import com.example.ui.LocketViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
+import com.example.ui.components.GroupedListCard
 import com.example.ui.components.LiquidSegmentedControl
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketHeaderBar
+import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LocketListDivider
+import com.example.ui.components.LocketListRow
+import com.example.ui.components.LocketMonogramTile
+import com.example.ui.components.LocketRatioBar
+import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.components.SectionStatusView
-import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
+import com.example.ui.theme.VazirmatnFamily
 
 @Composable
 fun AccountingScreen(vm: LocketViewModel) {
@@ -75,21 +86,21 @@ fun AccountingScreen(vm: LocketViewModel) {
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Header
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("حسابداری", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            FilledTonalButton(
-                onClick = { showImportSheet = true },
-                modifier = Modifier.heightIn(min = 48.dp).testTag("open_sms_import")
-            ) {
-                Icon(Icons.Rounded.AddComment, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("ورود پیامک")
+        LocketHeaderBar(
+            title = "حسابداری",
+            subtitle = if (transactions.isNotEmpty()) "${PersianFormat.formatInt(transactions.size)} تراکنش ثبت‌شده" else "بر اساس پیامک‌های بانکی تأییدشده",
+            trailingContent = {
+                FilledTonalButton(
+                    onClick = { showImportSheet = true },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("open_sms_import")
+                ) {
+                    Icon(Icons.Rounded.AddComment, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("ورود پیامک")
+                }
             }
-        }
+        )
 
         // Sub-tabs with sliding liquid thumb
         val badge2 = senders.count { it.status == "PENDING" } + discrepancies.size + reviewQueue.size
@@ -229,71 +240,68 @@ private fun TransactionsTab(
                 }
             }
         } else {
-            groupedByDay.forEach { (_, dayTxs) ->
+            groupedByDay.forEach { (dayKey, dayTxs) ->
                 val dayLabel = JalaliCalendar.fromEpochMillis(dayTxs.first().occurredAt).formatLong()
-                item {
-                    Text(
-                        text = dayLabel,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(top = 6.dp, start = 4.dp)
-                    )
-                }
-                items(dayTxs, key = { it.id }) { tx ->
-                    val bank = IranianBanks.byId(tx.bankId)
-                    val catName = catMap[tx.categoryId]?.nameFa
-                    GlassCard(
-                        padding = 12.dp,
-                        onClick = { onSelect(tx) },
-                        modifier = Modifier.animateItem()
+                val dayNet = dayTxs.filter { !it.isInternalTransfer && !it.isAdjustment }.sumOf { if (it.direction == "OUT") -it.amountRial else it.amountRial }
+                item(key = "header_$dayKey") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, end = 4.dp, top = 8.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(bank.color.copy(alpha = 0.18f))
-                                    .border(1.dp, bank.color.copy(alpha = 0.35f), CircleShape),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(bank.shortNameFa.take(1), color = bank.color, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = dayLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        PrivacyAmountText(
+                            rial = dayNet,
+                            hideAmounts = hideAmounts,
+                            showSign = true,
+                            color = if (dayNet >= 0L) glass.depositColor else glass.withdrawColor,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+                item(key = "group_$dayKey") {
+                    GroupedListCard(modifier = Modifier.animateItem()) {
+                        dayTxs.forEachIndexed { idx, tx ->
+                            val bank = IranianBanks.byId(tx.bankId)
+                            val catName = catMap[tx.categoryId]?.nameFa
+                            val sub = buildString {
+                                append(catName ?: if (tx.isInternalTransfer) "انتقال داخلی" else "بدون دسته‌بندی")
+                                if (tx.reason.isNotBlank()) append(" • ${tx.reason}")
+                                if (tx.linkedDebtId != null) append(" • متصل به دفترچه")
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    tx.merchantOrCounterparty.ifBlank { bank.nameFa },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val sub = buildString {
-                                    append(catName ?: if (tx.isInternalTransfer) "انتقال داخلی" else "بدون دسته‌بندی")
-                                    if (tx.reason.isNotBlank()) append(" • ${tx.reason}")
-                                    if (tx.linkedDebtId != null) append(" • متصل به دفترچه")
-                                }
-                                Text(
-                                    sub,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Column(horizontalAlignment = Alignment.End) {
-                                PrivacyAmountText(
-                                    rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
-                                    hideAmounts = hideAmounts,
-                                    showSign = true,
-                                    color = when {
-                                        tx.isInternalTransfer || tx.isAdjustment -> MaterialTheme.colorScheme.onSurfaceVariant
-                                        tx.direction == "IN" -> glass.depositColor
-                                        else -> glass.withdrawColor
-                                    },
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                                )
-                                Text(JalaliCalendar.formatTime(tx.occurredAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+                            LocketListRow(
+                                title = tx.merchantOrCounterparty.ifBlank { bank.nameFa },
+                                subtitle = "$sub • ${JalaliCalendar.formatTime(tx.occurredAt)}",
+                                badgeText = when {
+                                    tx.isInternalTransfer -> "داخلی"
+                                    tx.isAdjustment -> "تعدیل"
+                                    else -> null
+                                },
+                                badgeTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                leading = { LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color) },
+                                trailing = {
+                                    PrivacyAmountText(
+                                        rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
+                                        hideAmounts = hideAmounts,
+                                        showSign = true,
+                                        color = when {
+                                            tx.isInternalTransfer || tx.isAdjustment -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            tx.direction == "IN" -> glass.depositColor
+                                            else -> glass.withdrawColor
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                },
+                                onClick = { onSelect(tx) }
+                            )
+                            if (idx < dayTxs.lastIndex) LocketListDivider()
                         }
                     }
                 }
@@ -331,36 +339,59 @@ private fun AccountsTab(
                     onClick = { onEdit(acc) },
                     modifier = Modifier.animateItem()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(46.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(bank.color.copy(alpha = 0.22f))
-                                .border(1.dp, bank.color.copy(alpha = 0.35f), RoundedCornerShape(15.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.AccountBalance, null, tint = bank.color)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        LocketIconTile(
+                            icon = Icons.Rounded.AccountBalance,
+                            tint = bank.color,
+                            size = 46.dp,
+                            iconSize = 22.dp,
+                            cornerRadius = 15.dp
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    acc.displayName,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                LocketBadgePill(
+                                    text = if (acc.hidden) "مخفی" else if (acc.includeInTotal) "در کل" else "جدا",
+                                    tint = if (acc.hidden) MaterialTheme.colorScheme.onSurfaceVariant else bank.color
+                                )
+                            }
                             Text(
-                                acc.displayName,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                "${bank.nameFa} • ${if (acc.hidden) "مخفی" else if (acc.includeInTotal) "محاسبه در کل" else "خارج از جمع کل"}",
-                                style = MaterialTheme.typography.labelSmall,
+                                bank.nameFa,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Text(PersianFormat.formatMaskedCardTail(acc.maskedTail), fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
                         }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom
+                    ) {
+                        Text(
+                            PersianFormat.formatMaskedCardTail(acc.maskedTail),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = VazirmatnFamily,
+                                fontFeatureSettings = "tnum",
+                                letterSpacing = 0.6.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         PrivacyAmountText(
                             rial = acc.latestBalanceRial,
                             hideAmounts = hideAmounts,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                         )
                     }
                 }
@@ -388,7 +419,7 @@ private fun SendersAndReviewTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (discrepancies.isNotEmpty()) {
-            item { Text("اختلاف موجودی نیاز به تأیید", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = glass.warningColor) }
+            item { LocketSectionHeader("اختلاف موجودی نیاز به تأیید", count = discrepancies.size, accentColor = glass.warningColor) }
             items(discrepancies, key = { it.id }) { d ->
                 GlassCard(accentTint = glass.warningColor, modifier = Modifier.animateItem()) {
                     Text("اختلاف تراز بیش از ۵٬۰۰۰ تومان", fontWeight = FontWeight.Bold)
@@ -404,19 +435,30 @@ private fun SendersAndReviewTab(
         }
 
         if (pending.isNotEmpty()) {
-            item { Text("فرستنده‌های منتظر تأیید", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
+            item { LocketSectionHeader("فرستنده‌های منتظر تأیید", count = pending.size) }
             items(pending, key = { it.id }) { s ->
                 val bank = IranianBanks.byId(s.bankId)
                 GlassCard(accentTint = MaterialTheme.colorScheme.primary, modifier = Modifier.animateItem()) {
-                    Text(bank.nameFa, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("فرستنده: ${s.senderAddress} • ${PersianFormat.formatInt(s.messageCount)} پیامک", style = MaterialTheme.typography.bodySmall)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(bank.nameFa, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("فرستنده: ${s.senderAddress} • ${PersianFormat.formatInt(s.messageCount)} پیامک", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        LocketBadgePill("جدید", MaterialTheme.colorScheme.primary)
+                    }
+                    Spacer(Modifier.height(6.dp))
                     s.lastBalanceRial?.let { Text("آخرین مانده: ${Money.formatTomanFromRial(it, hideAmounts)}", style = MaterialTheme.typography.bodySmall) }
                     s.lastAmountRial?.let { Text("آخرین تراکنش: ${Money.formatTomanFromRial(it, hideAmounts)} (${if (s.lastDirection == "IN") "واریز" else "برداشت"})", style = MaterialTheme.typography.bodySmall) }
-                    Text("کارت/حساب: ${PersianFormat.formatMaskedCardTail(s.maskedTail)}", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        "کارت/حساب: ${PersianFormat.formatMaskedCardTail(s.maskedTail)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { vm.approveSender(s) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }
-                        OutlinedButton(onClick = { vm.rejectSender(s) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("رد") }
+                        Button(onClick = { vm.approveSender(s) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }
+                        OutlinedButton(onClick = { vm.rejectSender(s) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("رد") }
                     }
                 }
             }
@@ -434,27 +476,46 @@ private fun SendersAndReviewTab(
         }
 
         if (approved.isNotEmpty()) {
-            item { Text("فرستنده‌های تأییدشده", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
-            items(approved, key = { it.id }) { s ->
-                GlassCard(padding = 12.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                            Text("${IranianBanks.byId(s.bankId).nameFa} (${s.senderAddress})", fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (s.autoApproved) "تأیید خودکار (هم‌بانک)" else "تأیید دستی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        TextButton(onClick = { vm.revokeSender(s) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو تأیید") }
+            item { LocketSectionHeader("فرستنده‌های تأییدشده", count = approved.size, accentColor = glass.depositColor) }
+            item {
+                GroupedListCard {
+                    approved.forEachIndexed { idx, s ->
+                        val bank = IranianBanks.byId(s.bankId)
+                        LocketListRow(
+                            title = bank.nameFa,
+                            subtitle = s.senderAddress,
+                            badgeText = if (s.autoApproved) "خودکار" else "دستی",
+                            badgeTint = glass.depositColor,
+                            leading = { LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color, size = 38.dp, cornerRadius = 12.dp) },
+                            trailing = {
+                                TextButton(onClick = { vm.revokeSender(s) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("لغو", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        )
+                        if (idx < approved.lastIndex) LocketListDivider(insetStart = 64.dp)
                     }
                 }
             }
         }
 
         if (rejected.isNotEmpty()) {
-            item { Text("فرستنده‌های ردشده", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
-            items(rejected, key = { it.id }) { s ->
-                GlassCard(padding = 12.dp) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text("${IranianBanks.byId(s.bankId).nameFa} (${s.senderAddress})", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 6.dp))
-                        TextButton(onClick = { vm.approveSender(s) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("تأیید مجدد") }
+            item { LocketSectionHeader("فرستنده‌های ردشده", count = rejected.size, accentColor = MaterialTheme.colorScheme.error) }
+            item {
+                GroupedListCard {
+                    rejected.forEachIndexed { idx, s ->
+                        val bank = IranianBanks.byId(s.bankId)
+                        LocketListRow(
+                            title = bank.nameFa,
+                            subtitle = s.senderAddress,
+                            leading = { LocketMonogramTile(letter = bank.shortNameFa, tint = MaterialTheme.colorScheme.onSurfaceVariant, size = 38.dp, cornerRadius = 12.dp) },
+                            trailing = {
+                                TextButton(onClick = { vm.approveSender(s) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                    Text("تأیید مجدد")
+                                }
+                            }
+                        )
+                        if (idx < rejected.lastIndex) LocketListDivider(insetStart = 64.dp)
                     }
                 }
             }
@@ -518,9 +579,25 @@ private fun MonthlyReportTab(
                     }) { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "ماه بعد") }
                 }
                 Spacer(Modifier.height(10.dp))
-                ReportRow("درآمد ماه", report.incomeRial, hideAmounts, glass.depositColor)
-                ReportRow("هزینه ماه", report.expenseRial, hideAmounts, glass.withdrawColor)
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = glass.glassBorderSubtle)
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassCard(padding = 12.dp, accentTint = glass.depositColor, modifier = Modifier.weight(1f)) {
+                        Text("درآمد ماه", style = MaterialTheme.typography.labelSmall, color = glass.depositColor)
+                        PrivacyAmountText(rial = report.incomeRial, hideAmounts = hideAmounts, color = glass.depositColor, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                    }
+                    GlassCard(padding = 12.dp, accentTint = glass.withdrawColor, modifier = Modifier.weight(1f)) {
+                        Text("هزینه ماه", style = MaterialTheme.typography.labelSmall, color = glass.withdrawColor)
+                        PrivacyAmountText(rial = report.expenseRial, hideAmounts = hideAmounts, color = glass.withdrawColor, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                LocketRatioBar(
+                    primaryValue = report.incomeRial,
+                    secondaryValue = report.expenseRial,
+                    primaryColor = glass.depositColor,
+                    secondaryColor = glass.withdrawColor,
+                    trackColor = glass.glassBorderSubtle
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = glass.glassBorderSubtle)
                 ReportRow("مانده خالص", report.netRial, hideAmounts, MaterialTheme.colorScheme.primary)
                 ReportRow("تغییر نسبت به ماه قبل", report.netRial - report.prevMonthNetRial, hideAmounts, MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -609,7 +686,8 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("ورود پیامک بانکی") },
+        shape = LocketDialogShape,
+        title = { Text("ورود پیامک بانکی", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -700,7 +778,8 @@ private fun TransactionDetailDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(tx.merchantOrCounterparty.ifBlank { bank.nameFa }) },
+        shape = LocketDialogShape,
+        title = { Text(tx.merchantOrCounterparty.ifBlank { bank.nameFa }, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -708,7 +787,10 @@ private fun TransactionDetailDialog(
             ) {
                 Text("مبلغ: ${Money.formatTomanFromRial(tx.amountRial, hideAmounts)}", fontWeight = FontWeight.Bold)
                 Text("زمان: ${JalaliCalendar.formatDateTime(tx.occurredAt)}", style = MaterialTheme.typography.bodySmall)
-                Text("کارت/حساب: ${PersianFormat.formatMaskedCardTail(tx.maskedTail)}", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                Text(
+                    "کارت/حساب: ${PersianFormat.formatMaskedCardTail(tx.maskedTail)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
+                )
                 if (suggestedName != null && tx.categoryId == null) {
                     FilledTonalButton(onClick = onAcceptSuggestion, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text("تأیید پیشنهاد هوشمند: $suggestedName")
@@ -760,7 +842,8 @@ private fun EditBankAccountDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("ویرایش حساب بانکی") },
+        shape = LocketDialogShape,
+        title = { Text("ویرایش حساب بانکی", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(

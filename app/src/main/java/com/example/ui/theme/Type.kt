@@ -9,8 +9,8 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 
 /**
- * Full Persian + Latin Vazirmatn static font family with 4 true weights (400/500/600/700).
- * Every Persian glyph, Persian digit (۰-۹), and ligature renders crisply with real hierarchy.
+ * Unified Persian + Latin Vazirmatn static font family with 4 true weights (400/500/600/700).
+ * Used exclusively across the entire app — headings, body copy, listings, amounts, codes, and dialogs.
  */
 val VazirmatnFamily = FontFamily(
     Font(R.font.vazirmatn, FontWeight.Normal),
@@ -19,69 +19,90 @@ val VazirmatnFamily = FontFamily(
     Font(R.font.vazirmatn_bold, FontWeight.Bold)
 )
 
-/**
- * Monospace family for recovery keys, card tails, TOTP codes, and emails.
- * Only declares weight 400 so Android synthesizes bold cleanly when requested.
- */
-val JetBrainsMonoFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Normal)
+/** Helper style for aligned digits (amounts, card tails, TOTP codes, recovery keys) using Vazirmatn tabular figures. */
+val VazirmatnTabularStyle = TextStyle(
+    fontFamily = VazirmatnFamily,
+    fontFeatureSettings = "tnum"
 )
 
+/** Complete Material 3 Typography scale — ALL 15 slots explicitly bound to VazirmatnFamily. */
 val LocketTypography = Typography(
     displayLarge = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 32.sp,
-        lineHeight = 42.sp,
-        letterSpacing = (-0.5).sp
+        lineHeight = 44.sp,
+        letterSpacing = (-0.4).sp,
+        fontFeatureSettings = "tnum"
+    ),
+    displayMedium = TextStyle(
+        fontFamily = VazirmatnFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 28.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-0.3).sp,
+        fontFeatureSettings = "tnum"
+    ),
+    displaySmall = TextStyle(
+        fontFamily = VazirmatnFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 36.sp,
+        fontFeatureSettings = "tnum"
     ),
     headlineLarge = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
-        lineHeight = 36.sp
+        lineHeight = 38.sp
     ),
     headlineMedium = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 22.sp,
-        lineHeight = 32.sp
+        fontSize = 23.sp,
+        lineHeight = 34.sp
+    ),
+    headlineSmall = TextStyle(
+        fontFamily = VazirmatnFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 19.sp,
+        lineHeight = 29.sp
     ),
     titleLarge = TextStyle(
         fontFamily = VazirmatnFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 18.sp,
-        lineHeight = 26.sp
+        lineHeight = 27.sp
     ),
     titleMedium = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
-        lineHeight = 23.sp
+        fontSize = 15.5.sp,
+        lineHeight = 24.sp
     ),
     titleSmall = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp
+        lineHeight = 21.sp
     ),
     bodyLarge = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 24.sp
+        lineHeight = 25.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 13.5.sp,
-        lineHeight = 21.sp
+        lineHeight = 22.sp
     ),
     bodySmall = TextStyle(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
-        lineHeight = 18.sp
+        lineHeight = 19.sp
     ),
     labelLarge = TextStyle(
         fontFamily = VazirmatnFamily,
@@ -93,7 +114,7 @@ val LocketTypography = Typography(
         fontFamily = VazirmatnFamily,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        lineHeight = 17.sp
+        lineHeight = 18.sp
     ),
     labelSmall = TextStyle(
         fontFamily = VazirmatnFamily,

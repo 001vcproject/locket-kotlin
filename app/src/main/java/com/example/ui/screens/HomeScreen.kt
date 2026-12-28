@@ -48,6 +48,15 @@ import com.example.modules.accounting.IranianBanks
 import com.example.ui.LocketViewModel
 import com.example.ui.components.AnimatedEntrance
 import com.example.ui.components.GlassCard
+import com.example.ui.components.GroupedListCard
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LocketListDivider
+import com.example.ui.components.LocketListRow
+import com.example.ui.components.LocketMonogramTile
+import com.example.ui.components.LocketRatioBar
+import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.components.SectionStatusView
 import com.example.ui.theme.LocalLocketGlass
@@ -263,8 +272,20 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         )
                     }
                     Spacer(Modifier.height(14.dp))
-                    HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
-                    Spacer(Modifier.height(10.dp))
+                    if (!settings.hideAmounts && (monthInRial > 0L || monthOutRial > 0L)) {
+                        LocketRatioBar(
+                            primaryValue = monthInRial,
+                            secondaryValue = monthOutRial,
+                            primaryColor = Color(0xFF6EE7B7),
+                            secondaryColor = Color(0xFFFDA4AF),
+                            height = 6.dp,
+                            trackColor = Color.White.copy(alpha = 0.14f)
+                        )
+                        Spacer(Modifier.height(10.dp))
+                    } else {
+                        HorizontalDivider(color = Color.White.copy(alpha = 0.14f))
+                        Spacer(Modifier.height(10.dp))
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -273,7 +294,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         Text(
                             "تراز ${JalaliCalendar.monthName(today.month)}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.78f)
+                            color = Color.White.copy(alpha = 0.80f)
                         )
                         PrivacyAmountText(
                             rial = monthNetRial,
@@ -374,75 +395,49 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
             }
         }
 
-        // Attention List
+        // Attention List inside one cohesive grouped card
         if (attentionItems.isNotEmpty()) {
             item {
-                Text(
-                    "نیازمند توجه شما",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 4.dp)
+                LocketSectionHeader(
+                    title = "نیازمند توجه شما",
+                    count = attentionItems.size,
+                    accentColor = glass.warningColor
                 )
             }
-            items(attentionItems, key = { it.id }) { item ->
-                val tone = if (item.isUrgent) glass.warningColor else MaterialTheme.colorScheme.primary
-                GlassCard(
-                    padding = 14.dp,
-                    onClick = { vm.selectTab(item.targetRoute) },
-                    modifier = Modifier.animateItem()
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(tone.copy(alpha = 0.16f))
-                                .border(1.dp, tone.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                if (item.isUrgent) Icons.Rounded.PriorityHigh else Icons.Rounded.Schedule,
-                                null,
-                                tint = tone,
-                                modifier = Modifier.size(20.dp)
+            item {
+                AnimatedEntrance(delayMs = 135) {
+                    GroupedListCard {
+                        attentionItems.forEachIndexed { idx, item ->
+                            val tone = if (item.isUrgent) glass.warningColor else MaterialTheme.colorScheme.primary
+                            LocketListRow(
+                                title = item.title,
+                                subtitle = item.subtitle,
+                                badgeText = if (item.isUrgent) "فوری" else null,
+                                badgeTint = tone,
+                                leading = {
+                                    LocketIconTile(
+                                        icon = if (item.isUrgent) Icons.Rounded.PriorityHigh else Icons.Rounded.Schedule,
+                                        tint = tone
+                                    )
+                                },
+                                showChevron = true,
+                                onClick = { vm.selectTab(item.targetRoute) }
                             )
+                            if (idx < attentionItems.lastIndex) LocketListDivider()
                         }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                item.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                item.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Icon(
-                            Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                            null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
         }
 
-        // Recent Transactions
+        // Recent Transactions inside one cohesive grouped card
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("تراکنش‌های اخیر", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { vm.selectTab("accounting") }) { Text("مشاهده همه") }
-            }
+            LocketSectionHeader(
+                title = "تراکنش‌های اخیر",
+                count = transactions.size.takeIf { it > 0 },
+                actionLabel = "مشاهده همه",
+                onAction = { vm.selectTab("accounting") }
+            )
         }
         val recent = transactions.take(5)
         if (recent.isEmpty()) {
@@ -460,49 +455,36 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                 }
             }
         } else {
-            items(recent, key = { it.id }) { tx ->
-                val bank = IranianBanks.byId(tx.bankId)
-                GlassCard(
-                    padding = 14.dp,
-                    onClick = { vm.selectTab("accounting") },
-                    modifier = Modifier.animateItem()
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(bank.color.copy(alpha = 0.18f))
-                                .border(1.dp, bank.color.copy(alpha = 0.28f), RoundedCornerShape(14.dp)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(bank.shortNameFa.take(1), color = bank.color, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                tx.merchantOrCounterparty.ifBlank { bank.nameFa },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+            item {
+                AnimatedEntrance(delayMs = 150) {
+                    GroupedListCard {
+                        recent.forEachIndexed { idx, tx ->
+                            val bank = IranianBanks.byId(tx.bankId)
+                            LocketListRow(
+                                title = tx.merchantOrCounterparty.ifBlank { bank.nameFa },
+                                subtitle = JalaliCalendar.relativeDayLabel(tx.occurredAt) + " • " + JalaliCalendar.formatTime(tx.occurredAt) + " • " + bank.shortNameFa,
+                                badgeText = if (tx.isInternalTransfer) "داخلی" else null,
+                                badgeTint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                leading = {
+                                    LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color)
+                                },
+                                trailing = {
+                                    PrivacyAmountText(
+                                        rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
+                                        hideAmounts = settings.hideAmounts,
+                                        showSign = true,
+                                        color = when (tx.direction) {
+                                            "IN" -> glass.depositColor
+                                            "OUT" -> glass.withdrawColor
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                },
+                                onClick = { vm.selectTab("accounting") }
                             )
-                            Text(
-                                JalaliCalendar.relativeDayLabel(tx.occurredAt) + " • " + JalaliCalendar.formatTime(tx.occurredAt),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (idx < recent.lastIndex) LocketListDivider()
                         }
-                        PrivacyAmountText(
-                            rial = if (tx.direction == "OUT") -tx.amountRial else tx.amountRial,
-                            hideAmounts = settings.hideAmounts,
-                            showSign = true,
-                            color = when (tx.direction) {
-                                "IN" -> glass.depositColor
-                                "OUT" -> glass.withdrawColor
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                        )
                     }
                 }
             }
@@ -512,9 +494,10 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
     if (showRoundingInfo) {
         AlertDialog(
             onDismissRequest = { showRoundingInfo = false },
-            title = { Text("نحوه محاسبه و نمایش تومان") },
+            shape = LocketDialogShape,
+            title = { Text("نحوه محاسبه و نمایش تومان", fontWeight = FontWeight.Bold) },
             text = { Text(Money.ROUNDING_EXPLANATION_FA) },
-            confirmButton = { TextButton(onClick = { showRoundingInfo = false }) { Text("متوجه شدم") } }
+            confirmButton = { TextButton(onClick = { showRoundingInfo = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("متوجه شدم") } }
         )
     }
 }

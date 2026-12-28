@@ -40,8 +40,18 @@ import com.example.core.util.PersianFormat
 import com.example.ui.LocketViewModel
 import com.example.ui.components.AnimatedEntrance
 import com.example.ui.components.GlassCard
+import com.example.ui.components.GroupedListCard
 import com.example.ui.components.LiquidSegmentedControl
-import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketHeaderBar
+import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LocketListDivider
+import com.example.ui.components.LocketListRow
+import com.example.ui.components.LocketSectionHeader
+import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketColors
+import com.example.ui.theme.VazirmatnFamily
 
 @Composable
 fun SettingsScreen(vm: LocketViewModel) {
@@ -90,7 +100,10 @@ fun SettingsScreen(vm: LocketViewModel) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("تنظیمات و حساب", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+            LocketHeaderBar(
+                title = "تنظیمات و حساب",
+                subtitle = "حریم خصوصی، ظاهر، همگام‌سازی و امنیت دستگاه"
+            )
         }
 
         // Real Profile Card
@@ -122,8 +135,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                             )
                             Text(
                                 profile?.email.orEmpty(),
-                                fontFamily = JetBrainsMonoFamily,
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum"),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -230,18 +242,50 @@ fun SettingsScreen(vm: LocketViewModel) {
             }
         }
 
-        // Account Management: Admin Invites, Devices, Password, Backup
+        // Account Management: grouped modern card with colored icon tiles and counts
+        item {
+            LocketSectionHeader("حساب، دستگاه‌ها و پشتیبان", accentColor = LocketColors.IrisViolet)
+        }
         item {
             AnimatedEntrance(delayMs = 110) {
-                GlassCard {
-                    Text("حساب، دستگاه‌ها و پشتیبان", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
+                GroupedListCard {
                     if (profile?.role == AccountRole.MAIN_ADMIN) {
-                        ListItemRow(Icons.Rounded.PersonAdd, "دعوت‌نامه‌های یک‌بارمصرف (${PersianFormat.formatInt(invites.size)})") { showInviteDialog = true }
+                        LocketListRow(
+                            title = "دعوت‌نامه‌های یک‌بارمصرف",
+                            subtitle = "صدور و ابطال کدهای دعوت ۳۰ روزه",
+                            badgeText = PersianFormat.formatInt(invites.size),
+                            badgeTint = LocketColors.IrisViolet,
+                            leading = { LocketIconTile(Icons.Rounded.PersonAdd, LocketColors.IrisViolet, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                            showChevron = true,
+                            onClick = { showInviteDialog = true }
+                        )
+                        LocketListDivider(insetStart = 64.dp)
                     }
-                    ListItemRow(Icons.Rounded.Devices, "دستگاه‌ها و نشست‌ها (${PersianFormat.formatInt(devices.size)})") { showDevicesDialog = true }
-                    ListItemRow(Icons.Rounded.Key, "تغییر رمز عبور / بازیابی") { showChangePwDialog = true }
-                    ListItemRow(Icons.Rounded.Backup, "پشتیبان‌گیری و بازیابی رمزنگاری‌شده") { showBackupDialog = true }
+                    LocketListRow(
+                        title = "دستگاه‌ها و نشست‌ها",
+                        subtitle = "مدیریت و لغو دسترسی دستگاه‌های فعال",
+                        badgeText = PersianFormat.formatInt(devices.size),
+                        badgeTint = MaterialTheme.colorScheme.primary,
+                        leading = { LocketIconTile(Icons.Rounded.Devices, MaterialTheme.colorScheme.primary, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                        showChevron = true,
+                        onClick = { showDevicesDialog = true }
+                    )
+                    LocketListDivider(insetStart = 64.dp)
+                    LocketListRow(
+                        title = "تغییر رمز عبور حساب",
+                        subtitle = "به‌روزرسانی رمز ورود محلی",
+                        leading = { LocketIconTile(Icons.Rounded.Key, LocketColors.SolarAmber, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                        showChevron = true,
+                        onClick = { showChangePwDialog = true }
+                    )
+                    LocketListDivider(insetStart = 64.dp)
+                    LocketListRow(
+                        title = "پشتیبان‌گیری و بازیابی رمزنگاری‌شده",
+                        subtitle = "ساخت فایل رمزنگاری‌شده یا بازیابی با پیش‌نمایش",
+                        leading = { LocketIconTile(Icons.Rounded.Backup, LocketColors.AuroraMint, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                        showChevron = true,
+                        onClick = { showBackupDialog = true }
+                    )
                 }
             }
         }
@@ -286,27 +330,28 @@ fun SettingsScreen(vm: LocketViewModel) {
             }
         }
 
-        // Synced vs Device-local Preferences
+        // Synced vs Device-local Preferences with crisp badge pills
+        item {
+            LocketSectionHeader("تنظیمات عمومی", accentColor = LocketColors.AuroraMint)
+        }
         item {
             GlassCard {
-                Text("تنظیمات عمومی", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(6.dp))
-                SettingSwitchRow("مخفی کردن مبالغ (همگام‌شونده)", settings.hideAmounts) {
+                SettingSwitchRow("مخفی کردن مبالغ", settings.hideAmounts, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
                     vm.settingsStore.update { s -> s.copy(hideAmounts = it) }
                 }
-                SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی (همگام‌شونده)", settings.autoCategorySuggestions) {
+                SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی", settings.autoCategorySuggestions, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
                     vm.settingsStore.update { s -> s.copy(autoCategorySuggestions = it) }
                 }
-                SettingSwitchRow("تشخیص انتقال داخلی (همگام‌شونده)", settings.detectInternalTransfers) {
+                SettingSwitchRow("تشخیص انتقال داخلی", settings.detectInternalTransfers, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
                     vm.settingsStore.update { s -> s.copy(detectInternalTransfers = it) }
                 }
-                SettingSwitchRow("اعلان بی‌صدای تراکنش (همگام‌شونده)", settings.silentTransactionNotifications) {
+                SettingSwitchRow("اعلان بی‌صدای تراکنش", settings.silentTransactionNotifications, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
                     vm.settingsStore.update { s -> s.copy(silentTransactionNotifications = it) }
                 }
-                SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled) {
+                SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled, badge = "همگام", badgeTint = MaterialTheme.colorScheme.primary) {
                     vm.settingsStore.update { s -> s.copy(quietHoursEnabled = it) }
                 }
-                SettingSwitchRow("ردیابی پیامک بانکی و اعلان «لاکت فعال است» (مختص دستگاه)", settings.smsTrackingEnabled) {
+                SettingSwitchRow("ردیابی پیامک و اعلان «لاکت فعال است»", settings.smsTrackingEnabled, badge = "دستگاه", badgeTint = LocketColors.SolarAmber) {
                     vm.setSmsTrackingEnabled(it)
                 }
             }
@@ -353,7 +398,8 @@ fun SettingsScreen(vm: LocketViewModel) {
         var newName by remember { mutableStateOf(profile?.displayName.orEmpty()) }
         AlertDialog(
             onDismissRequest = { showEditName = false },
-            title = { Text("ویرایش نام نمایشی") },
+            shape = LocketDialogShape,
+            title = { Text("ویرایش نام نمایشی", fontWeight = FontWeight.Bold) },
             text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
             confirmButton = { Button(onClick = { vm.updateProfileName(newName); showEditName = false }) { Text("ذخیره") } },
             dismissButton = { TextButton(onClick = { showEditName = false }) { Text("انصراف") } }
@@ -366,7 +412,8 @@ fun SettingsScreen(vm: LocketViewModel) {
         var err by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showInviteDialog = false },
-            title = { Text("مدیریت دعوت‌نامه‌ها") },
+            shape = LocketDialogShape,
+            title = { Text("مدیریت دعوت‌نامه‌ها", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -380,7 +427,15 @@ fun SettingsScreen(vm: LocketViewModel) {
                     createdCode?.let { code ->
                         GlassCard(padding = 10.dp) {
                             Text("کد ساخته‌شده (فقط یک‌بار نمایش):", style = MaterialTheme.typography.labelSmall)
-                            Text(code, fontFamily = JetBrainsMonoFamily, fontWeight = FontWeight.Bold)
+                            Text(
+                                code,
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = VazirmatnFamily,
+                                    fontFeatureSettings = "tnum",
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 0.8.sp
+                                )
+                            )
                             TextButton(onClick = { vm.copySecret("Invite", code) }) { Text("کپی کد") }
                         }
                     }
@@ -408,7 +463,8 @@ fun SettingsScreen(vm: LocketViewModel) {
     if (showDevicesDialog) {
         AlertDialog(
             onDismissRequest = { showDevicesDialog = false },
-            title = { Text("دستگاه‌ها و نشست‌ها") },
+            shape = LocketDialogShape,
+            title = { Text("دستگاه‌ها و نشست‌ها", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -438,7 +494,8 @@ fun SettingsScreen(vm: LocketViewModel) {
         var err by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showChangePwDialog = false },
-            title = { Text("تغییر رمز عبور حساب") },
+            shape = LocketDialogShape,
+            title = { Text("تغییر رمز عبور حساب", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -465,7 +522,8 @@ fun SettingsScreen(vm: LocketViewModel) {
         var err by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showBackupDialog = false },
-            title = { Text("پشتیبان رمزنگاری‌شده") },
+            shape = LocketDialogShape,
+            title = { Text("پشتیبان رمزنگاری‌شده", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -543,7 +601,8 @@ fun SettingsScreen(vm: LocketViewModel) {
         var err by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showPinGateForLock = null },
-            title = { Text("تأیید پین") },
+            shape = LocketDialogShape,
+            title = { Text("تأیید پین", fontWeight = FontWeight.Bold) },
             text = {
                 Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
                     OutlinedTextField(value = pin, onValueChange = { pin = PersianFormat.toLatinDigits(it).filter(Char::isDigit) }, label = { Text("پین فعلی") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
@@ -566,7 +625,8 @@ fun SettingsScreen(vm: LocketViewModel) {
     if (showSignOutConfirm) {
         AlertDialog(
             onDismissRequest = { showSignOutConfirm = false },
-            title = { Text("خروج از حساب") },
+            shape = LocketDialogShape,
+            title = { Text("خروج از حساب", fontWeight = FontWeight.Bold) },
             text = { Text("آیا مطمئن هستید که می‌خواهید از حساب روی این دستگاه خارج شوید؟ برای ورود مجدد به رمز عبور نیاز خواهید داشت.") },
             confirmButton = {
                 Button(
@@ -583,42 +643,40 @@ fun SettingsScreen(vm: LocketViewModel) {
 }
 
 @Composable
-private fun SettingSwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun SettingSwitchRow(
+    label: String,
+    checked: Boolean,
+    badge: String? = null,
+    badgeTint: Color = MaterialTheme.colorScheme.primary,
+    onChange: (Boolean) -> Unit
+) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
+            .heightIn(min = 50.dp)
             .clip(RoundedCornerShape(12.dp))
             .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
             .padding(horizontal = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f).padding(end = 10.dp))
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            if (badge != null) {
+                LocketBadgePill(text = badge, tint = badgeTint)
+            }
+        }
         Switch(checked = checked, onCheckedChange = null)
     }
 }
 
-@Composable
-private fun ListItemRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)
-    ) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-            }
-            Text(label, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}

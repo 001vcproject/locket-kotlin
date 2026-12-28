@@ -218,11 +218,12 @@ fun LocketTheme(
         }
     }
 
-    // Force strict Persian RTL layout direction and crisp default content color across the entire app
+    // Force strict Persian RTL layout direction, Vazirmatn text style, and crisp default content color across the entire app
     CompositionLocalProvider(
         LocalLayoutDirection provides LayoutDirection.Rtl,
         LocalLocketGlass provides glassTokens,
-        LocalContentColor provides scheme.onBackground
+        LocalContentColor provides scheme.onBackground,
+        androidx.compose.material3.LocalTextStyle provides LocketTypography.bodyMedium
     ) {
         MaterialTheme(
             colorScheme = scheme,

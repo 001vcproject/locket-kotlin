@@ -18,6 +18,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,10 +44,20 @@ import com.example.modules.notebook.ReminderKind
 import com.example.ui.LocketViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
+import com.example.ui.components.GroupedListCard
 import com.example.ui.components.JalaliDatePickerDialog
 import com.example.ui.components.LiquidSegmentedControl
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketHeaderBar
+import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LocketListDivider
+import com.example.ui.components.LocketListRow
+import com.example.ui.components.LocketSectionHeader
 import com.example.ui.components.SectionStatusView
+import com.example.ui.components.locketTextFieldColors
 import com.example.ui.theme.LocalLocketGlass
+import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
 
 @Composable
@@ -65,28 +76,37 @@ fun NotebookScreen(vm: LocketViewModel) {
     var showDebtDialog by remember { mutableStateOf(false) }
     var settlingDebt by remember { mutableStateOf<DebtEntity?>(null) }
 
+    val activeNotesCount = remember(notes) { notes.count { !it.trashed && !it.archived } }
+    val pendingRemindersCount = remember(reminders) { reminders.count { !it.completed } }
+    val activeDebtsCount = remember(debts) { debts.count { it.status != "SETTLED" && it.status != "CLEARED" } }
+    val headerSubtitle = when (subTab) {
+        0 -> "${PersianFormat.formatInt(activeNotesCount)} یادداشت فعال"
+        1 -> "${PersianFormat.formatInt(pendingRemindersCount)} یادآور پیش‌رو"
+        else -> "${PersianFormat.formatInt(activeDebtsCount)} مورد باز"
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("دفترچه", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-            FilledTonalButton(
-                onClick = {
-                    when (subTab) {
-                        0 -> creatingNoteType = "NOTE"
-                        1 -> showReminderDialog = true
-                        else -> showDebtDialog = true
-                    }
-                },
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(when (subTab) { 0 -> "یادداشت"; 1 -> "یادآور"; else -> "مورد جدید" })
+        LocketHeaderBar(
+            title = "دفترچه",
+            subtitle = headerSubtitle,
+            trailingContent = {
+                FilledTonalButton(
+                    onClick = {
+                        when (subTab) {
+                            0 -> creatingNoteType = "NOTE"
+                            1 -> showReminderDialog = true
+                            else -> showDebtDialog = true
+                        }
+                    },
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(when (subTab) { 0 -> "یادداشت"; 1 -> "یادآور"; else -> "مورد جدید" })
+                }
             }
-        }
+        )
 
         LiquidSegmentedControl(
             options = listOf("یادداشت‌ها", "یادآورها", "بدهی و چک"),
@@ -234,50 +254,106 @@ private fun NotesTab(
         } else {
             items(filtered, key = { it.id }) { note ->
                 val dec = remember(note) { vm.decryptNoteSafe(note) }
+                val isChecklist = note.noteType == "CHECKLIST"
+                val tileTint = if (isChecklist) LocketColors.AuroraMint else MaterialTheme.colorScheme.primary
                 GlassCard(
+                    elevated = note.pinned,
+                    accentTint = if (note.pinned) MaterialTheme.colorScheme.primary else null,
                     onClick = { if (!note.trashed) onEdit(note) },
                     modifier = Modifier.animateItem()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                            if (note.pinned) Icon(Icons.Rounded.PushPin, "سنجاق‌شده", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
-                            Text(note.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Row {
-                            if (note.trashed) {
-                                TextButton(onClick = { vm.restoreNote(note) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بازیابی") }
-                                TextButton(onClick = { noteToDeleteForever = note }, modifier = Modifier.heightIn(min = 48.dp)) { Text("حذف دائم", color = MaterialTheme.colorScheme.error) }
-                            } else {
-                                IconButton(onClick = { vm.toggleNotePin(note) }) {
-                                    Icon(Icons.Rounded.PushPin, "سنجاق", tint = if (note.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        LocketIconTile(
+                            icon = if (isChecklist) Icons.Rounded.Checklist else Icons.Rounded.Description,
+                            tint = tileTint,
+                            size = 38.dp,
+                            iconSize = 19.dp,
+                            cornerRadius = 12.dp
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    note.title.ifBlank { if (isChecklist) "چک‌لیست بدون عنوان" else "یادداشت بدون عنوان" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (note.pinned) {
+                                    LocketBadgePill("سنجاق", MaterialTheme.colorScheme.primary)
                                 }
-                                IconButton(onClick = { vm.toggleNoteArchive(note) }) {
-                                    Icon(Icons.Rounded.Archive, "بایگانی", modifier = Modifier.size(18.dp))
-                                }
-                                IconButton(onClick = { vm.trashNote(note) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, "انتقال به سطل زباله", modifier = Modifier.size(18.dp))
-                                }
+                            }
+                            if (isChecklist) {
+                                LocketBadgePill(
+                                    text = "چک‌لیست • ${PersianFormat.formatInt(dec.checklistDoneCount)} از ${PersianFormat.formatInt(dec.checklistTotalCount)}",
+                                    tint = LocketColors.AuroraMint
+                                )
+                            } else if (dec.bodyText.isNotBlank()) {
+                                Text(
+                                    dec.bodyText.take(120),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
-                    if (note.noteType == "CHECKLIST") {
-                        Text(
-                            "پیشرفت: ${PersianFormat.formatInt(dec.checklistDoneCount)} از ${PersianFormat.formatInt(dec.checklistTotalCount)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.height(4.dp))
+                    if (isChecklist) {
+                        Spacer(Modifier.height(10.dp))
                         val progress by animateFloatAsState(
                             targetValue = dec.checklistProgress.coerceIn(0f, 1f),
                             animationSpec = LocketMotion.fluidSpring(),
                             label = "checklist_progress_${note.id}"
                         )
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape)
-                        )
-                    } else if (dec.bodyText.isNotBlank()) {
-                        Text(dec.bodyText.take(120), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                        val percent = (dec.checklistProgress.coerceIn(0f, 1f) * 100f).toInt()
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                color = LocketColors.AuroraMint,
+                                trackColor = LocketColors.AuroraMint.copy(alpha = 0.16f),
+                                modifier = Modifier.weight(1f).height(7.dp).clip(CircleShape)
+                            )
+                            Text(
+                                "${PersianFormat.formatInt(percent)}٪",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocketColors.AuroraMint,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (note.trashed) {
+                            TextButton(onClick = { vm.restoreNote(note) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بازیابی") }
+                            TextButton(onClick = { noteToDeleteForever = note }, modifier = Modifier.heightIn(min = 48.dp)) { Text("حذف دائم", color = MaterialTheme.colorScheme.error) }
+                        } else {
+                            IconButton(onClick = { vm.toggleNotePin(note) }) {
+                                Icon(Icons.Rounded.PushPin, "سنجاق", tint = if (note.pinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { vm.toggleNoteArchive(note) }) {
+                                Icon(Icons.Rounded.Archive, "بایگانی", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(onClick = { vm.trashNote(note) }) {
+                                Icon(Icons.Rounded.DeleteOutline, "انتقال به سطل زباله", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
                 }
             }
@@ -287,7 +363,8 @@ private fun NotesTab(
     noteToDeleteForever?.let { target ->
         AlertDialog(
             onDismissRequest = { noteToDeleteForever = null },
-            title = { Text("حذف دائمی یادداشت") },
+            shape = LocketDialogShape,
+            title = { Text("حذف دائمی یادداشت", fontWeight = FontWeight.Bold) },
             text = { Text("آیا «${target.title}» برای همیشه حذف شود؟ این عمل قابل بازگشت نیست.") },
             confirmButton = {
                 Button(
@@ -323,51 +400,85 @@ private fun RemindersTab(vm: LocketViewModel, reminders: List<ReminderEntity>, h
                 val kind = ReminderKind.fromId(r.reminderType)
                 val rel = JalaliCalendar.relativeDayLabel(r.nextTriggerAt)
                 val date = JalaliDate(r.targetJalaliYear, r.targetJalaliMonth, r.targetJalaliDay)
-                val accentTone = if (kind.exemptFromQuietHours) glass.depositColor else MaterialTheme.colorScheme.primary
+                val accentTone = when {
+                    kind.exemptFromQuietHours -> glass.depositColor
+                    kind == ReminderKind.BIRTHDAY -> LocketColors.IrisViolet
+                    kind == ReminderKind.BILL_RENT -> LocketColors.SolarAmber
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                val kindIcon = when (kind) {
+                    ReminderKind.MEDICATION -> Icons.Rounded.Medication
+                    ReminderKind.BIRTHDAY -> Icons.Rounded.Cake
+                    ReminderKind.BILL_RENT -> Icons.AutoMirrored.Rounded.ReceiptLong
+                    ReminderKind.TRAVEL -> Icons.Rounded.Flight
+                    ReminderKind.VEHICLE -> Icons.Rounded.DirectionsCar
+                    ReminderKind.SUBSCRIPTION -> Icons.Rounded.Autorenew
+                    ReminderKind.ANNIVERSARY -> Icons.Rounded.Favorite
+                    ReminderKind.EXPIRY -> Icons.Rounded.EventBusy
+                    else -> if (kind.exemptFromQuietHours) Icons.Rounded.Medication else Icons.Rounded.Alarm
+                }
                 GlassCard(
                     accentTint = if (kind.exemptFromQuietHours) glass.depositColor else null,
                     modifier = Modifier.animateItem()
                 ) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Box(
-                            modifier = Modifier
-                                .padding(end = 10.dp)
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(accentTone.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                if (kind.exemptFromQuietHours) Icons.Rounded.Medication else Icons.Rounded.Alarm,
-                                contentDescription = null,
-                                tint = accentTone,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                r.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                textDecoration = if (r.completed) TextDecoration.LineThrough else TextDecoration.None
-                            )
-                            Text("${kind.labelFa} • $rel (${date.formatShort()}) ساعت ${PersianFormat.pad2(r.hourOfDay)}:${PersianFormat.pad2(r.minuteOfHour)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (kind == ReminderKind.BIRTHDAY && r.birthYearJalali != null) {
-                                JalaliCalendar.turningAge(r.birthYearJalali, r.targetJalaliYear)?.let { age ->
-                                    Text("تولد ${PersianFormat.formatInt(age)} سالگی", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        LocketIconTile(
+                            icon = kindIcon,
+                            tint = accentTone,
+                            size = 42.dp,
+                            iconSize = 20.dp,
+                            cornerRadius = 13.dp
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    r.title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    textDecoration = if (r.completed) TextDecoration.LineThrough else TextDecoration.None,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (r.completed) {
+                                    LocketBadgePill("انجام‌شده", glass.depositColor)
                                 }
                             }
-                            if (kind.exemptFromQuietHours) {
-                                Text("معاف از ساعت سکوت", style = MaterialTheme.typography.labelSmall, color = glass.depositColor)
-                            }
-                            r.amountRial?.let { amt ->
-                                Text("مبلغ: ${Money.formatTomanFromRial(amt, hideAmounts)}", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "${kind.labelFa} • $rel (${date.formatShort()}) ساعت ${PersianFormat.pad2(r.hourOfDay)}:${PersianFormat.pad2(r.minuteOfHour)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (kind == ReminderKind.BIRTHDAY && r.birthYearJalali != null) {
+                                    JalaliCalendar.turningAge(r.birthYearJalali, r.targetJalaliYear)?.let { age ->
+                                        LocketBadgePill("تولد ${PersianFormat.formatInt(age)} سالگی", LocketColors.IrisViolet)
+                                    }
+                                }
+                                if (kind.exemptFromQuietHours) {
+                                    LocketBadgePill("معاف از ساعت سکوت", glass.depositColor)
+                                }
+                                r.amountRial?.let { amt ->
+                                    LocketBadgePill(Money.formatTomanFromRial(amt, hideAmounts), LocketColors.SolarAmber)
+                                }
                             }
                         }
-                        IconButton(onClick = { vm.deleteReminder(r.id) }) { Icon(Icons.Rounded.DeleteOutline, "حذف یادآور") }
+                        IconButton(onClick = { vm.deleteReminder(r.id) }) {
+                            Icon(Icons.Rounded.DeleteOutline, "حذف یادآور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     if (!r.completed) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -402,12 +513,23 @@ private fun DebtsTab(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (linkSuggestions.isNotEmpty()) {
-            item { Text("پیشنهاد اتصال به حسابداری (نیازمند تأیید)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = glass.warningColor) }
+            item {
+                LocketSectionHeader(
+                    title = "پیشنهاد اتصال به حسابداری",
+                    count = linkSuggestions.size,
+                    accentColor = glass.warningColor
+                )
+            }
             items(linkSuggestions, key = { "${it.transaction.id}|${it.debt.id}" }) { s ->
                 GlassCard(accentTint = glass.warningColor, modifier = Modifier.animateItem()) {
-                    Text("${s.debt.title} (${s.debt.personName})", fontWeight = FontWeight.Bold)
-                    Text("تراکنش: ${Money.formatTomanFromRial(s.transaction.amountRial, hideAmounts)} در ${IranianBanks.byId(s.transaction.bankId).nameFa}", style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LocketIconTile(Icons.Rounded.Link, glass.warningColor, size = 38.dp, iconSize = 19.dp, cornerRadius = 12.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${s.debt.title} (${s.debt.personName})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
+                            Text("تراکنش: ${Money.formatTomanFromRial(s.transaction.amountRial, hideAmounts)} در ${IranianBanks.byId(s.transaction.bankId).nameFa}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { vm.confirmLinkSuggestion(s) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید اتصال") }
                         OutlinedButton(onClick = { vm.rejectLinkSuggestion(s) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("رد") }
@@ -418,19 +540,40 @@ private fun DebtsTab(
 
         if (positions.isNotEmpty()) {
             item {
-                GlassCard {
-                    Text("جمع خالص به تفکیک شخص", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.height(6.dp))
-                    positions.forEach { p ->
-                        Row(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(p.personName, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                text = (if (p.netRial >= 0) "طلبکار: " else "بدهکار: ") + Money.formatTomanFromRial(kotlin.math.abs(p.netRial), hideAmounts),
-                                color = if (p.netRial >= 0) glass.depositColor else glass.withdrawColor,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                LocketSectionHeader(
+                    title = "جمع خالص به تفکیک شخص",
+                    count = positions.size,
+                    accentColor = MaterialTheme.colorScheme.primary
+                )
+            }
+            item {
+                GroupedListCard {
+                    positions.forEachIndexed { idx, p ->
+                        val isCredit = p.netRial >= 0
+                        val tone = if (isCredit) glass.depositColor else glass.withdrawColor
+                        LocketListRow(
+                            title = p.personName,
+                            badgeText = if (isCredit) "طلبکار" else "بدهکار",
+                            badgeTint = tone,
+                            leading = {
+                                LocketIconTile(
+                                    icon = if (isCredit) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
+                                    tint = tone,
+                                    size = 36.dp,
+                                    iconSize = 18.dp,
+                                    cornerRadius = 11.dp
+                                )
+                            },
+                            trailing = {
+                                Text(
+                                    text = Money.formatTomanFromRial(kotlin.math.abs(p.netRial), hideAmounts),
+                                    color = tone,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        )
+                        if (idx < positions.lastIndex) LocketListDivider(insetStart = 62.dp)
                     }
                 }
             }
@@ -447,11 +590,24 @@ private fun DebtsTab(
                 }
             }
         } else {
+            item {
+                LocketSectionHeader(
+                    title = "فهرست بدهی‌ها و چک‌ها",
+                    count = debts.size,
+                    accentColor = MaterialTheme.colorScheme.primary
+                )
+            }
             items(debts, key = { it.id }) { d ->
                 val remaining = (d.totalAmountRial - d.paidAmountRial).coerceAtLeast(0L)
                 val due = JalaliDate(d.dueJalaliYear, d.dueJalaliMonth, d.dueJalaliDay)
                 val insts = remember(d.installmentScheduleJson) { NotebookRepository.parseInstallments(d.installmentScheduleJson) }
                 val activePays = payments.filter { it.debtId == d.id && !it.undone }
+                val statusTone = when (d.status) {
+                    "SETTLED", "CLEARED" -> glass.depositColor
+                    "OVERDUE", "BOUNCED" -> glass.withdrawColor
+                    "PENDING" -> glass.warningColor
+                    else -> MaterialTheme.colorScheme.primary
+                }
 
                 val paidRatio by animateFloatAsState(
                     targetValue = if (d.totalAmountRial > 0L) (d.paidAmountRial.toFloat() / d.totalAmountRial.toFloat()).coerceIn(0f, 1f) else 0f,
@@ -460,16 +616,42 @@ private fun DebtsTab(
                 )
 
                 GlassCard(modifier = Modifier.animateItem()) {
-                    Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("${d.title} — ${d.personName}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("سررسید: ${due.formatLong()} • وضعیت: ${statusLabelFa(d.status)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        LocketIconTile(
+                            icon = if (d.itemKind == "CHECK") Icons.Rounded.Receipt else Icons.Rounded.Handshake,
+                            tint = statusTone,
+                            size = 40.dp,
+                            iconSize = 20.dp,
+                            cornerRadius = 12.dp
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "${d.title} — ${d.personName}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                LocketBadgePill(statusLabelFa(d.status), statusTone)
+                            }
+                            Text("سررسید: ${due.formatLong()}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text("کل: ${Money.formatTomanFromRial(d.totalAmountRial, hideAmounts)} • مانده: ${Money.formatTomanFromRial(remaining, hideAmounts)}", style = MaterialTheme.typography.bodySmall)
                             if (insts.isNotEmpty()) {
                                 Text("اقساط جلالی: ${PersianFormat.formatInt(insts.count { it.isPaid })} از ${PersianFormat.formatInt(insts.size)} پرداخت‌شده", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        IconButton(onClick = { debtToDelete = d }) { Icon(Icons.Rounded.DeleteOutline, "حذف و آزادسازی اتصال") }
+                        IconButton(onClick = { debtToDelete = d }) {
+                            Icon(Icons.Rounded.DeleteOutline, "حذف و آزادسازی اتصال", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     if (d.totalAmountRial > 0L) {
                         Spacer(Modifier.height(6.dp))
@@ -504,7 +686,8 @@ private fun DebtsTab(
     debtToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { debtToDelete = null },
-            title = { Text("حذف بدهی یا چک") },
+            shape = LocketDialogShape,
+            title = { Text("حذف بدهی یا چک", fontWeight = FontWeight.Bold) },
             text = { Text("آیا «${target.title} — ${target.personName}» حذف و اتصال‌های بانکی آن آزاد شود؟") },
             confirmButton = {
                 Button(
@@ -547,7 +730,8 @@ private fun NoteEditorDialog(
 
     AlertDialog(
         onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
-        title = { Text(if (noteType == "CHECKLIST") "چک‌لیست" else "یادداشت") },
+        shape = LocketDialogShape,
+        title = { Text(if (noteType == "CHECKLIST") "چک‌لیست" else "یادداشت", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -587,7 +771,8 @@ private fun NoteEditorDialog(
     if (confirmDiscard) {
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
-            title = { Text("ذخیره تغییرات؟") },
+            shape = LocketDialogShape,
+            title = { Text("ذخیره تغییرات؟", fontWeight = FontWeight.Bold) },
             text = { Text("تغییرات شما هنوز ذخیره نشده است. آیا می‌خواهید بدون ذخیره خارج شوید؟") },
             confirmButton = { TextButton(onClick = { confirmDiscard = false; onDismiss() }) { Text("دور انداختن") } },
             dismissButton = { Button(onClick = { confirmDiscard = false; onSave(title, body, items) }) { Text("ذخیره") } }
@@ -612,7 +797,8 @@ private fun AddReminderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("یادآور جدید") },
+        shape = LocketDialogShape,
+        title = { Text("یادآور جدید", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -698,7 +884,8 @@ private fun AddDebtDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("ثبت بدهی، قسط یا چک") },
+        shape = LocketDialogShape,
+        title = { Text("ثبت بدهی، قسط یا چک", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -772,7 +959,8 @@ private fun CashSettlementDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("تسویه نقدی (${debt.title})") },
+        shape = LocketDialogShape,
+        title = { Text("تسویه نقدی (${debt.title})", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("مانده فعلی: ${Money.formatTomanFromRial(remaining, hideAmounts)}", style = MaterialTheme.typography.bodySmall)

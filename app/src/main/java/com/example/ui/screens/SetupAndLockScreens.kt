@@ -74,7 +74,7 @@ import com.example.ui.components.LocketMarkBadge
 import com.example.ui.components.LocketPrimaryButton
 import com.example.ui.components.ScreenCaptureProtectionEffect
 import com.example.ui.components.locketTextFieldColors
-import com.example.ui.theme.JetBrainsMonoFamily
+import com.example.ui.theme.VazirmatnFamily
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
@@ -566,9 +566,11 @@ private fun SetupRecoveryStep(vm: LocketViewModel, recoveryKey: String?) {
             ) {
                 Text(
                     text = recoveryKey,
-                    fontFamily = JetBrainsMonoFamily,
+                    fontFamily = VazirmatnFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 15.sp,
+                    letterSpacing = 0.8.sp,
+                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -818,7 +820,10 @@ private fun SetupImportStep(
                     sender.lastBalanceRial?.let { bal ->
                         Text("آخرین مانده: ${Money.formatTomanFromRial(bal, hideAmounts)}", style = MaterialTheme.typography.bodySmall)
                     }
-                    Text("کارت/حساب: ${PersianFormat.formatMaskedCardTail(sender.maskedTail)}", fontFamily = JetBrainsMonoFamily, style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        "کارت/حساب: ${PersianFormat.formatMaskedCardTail(sender.maskedTail)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
+                    )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         FilledTonalButton(onClick = { vm.approveSender(sender) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }

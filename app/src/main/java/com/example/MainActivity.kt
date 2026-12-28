@@ -41,9 +41,16 @@ import com.example.ui.AppGateState
 import com.example.ui.LocketViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
+import com.example.ui.components.GroupedListCard
 import com.example.ui.components.LiquidNavItem
 import com.example.ui.components.LiquidPillNavBar
 import com.example.ui.components.LocketAmbientBackground
+import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.LocketDialogShape
+import com.example.ui.components.LocketIconTile
+import com.example.ui.components.LocketListDivider
+import com.example.ui.components.LocketListRow
+import com.example.ui.components.SectionStatusView
 import com.example.ui.screens.*
 import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.LocketTheme
@@ -232,9 +239,10 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                 val hits = remember(query) { vm.globalSearch(query) }
                 AlertDialog(
                     onDismissRequest = { showSearchDialog = false },
-                    title = { Text("جستجوی سراسری") },
+                    shape = LocketDialogShape,
+                    title = { Text("جستجوی سراسری", fontWeight = FontWeight.Bold) },
                     text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             GlassSearchBar(
                                 query = query,
                                 onQueryChange = { query = it },
@@ -245,35 +253,31 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                                     text = "برای جستجو در حسابداری، دفترچه و عناوین گاوصندوق، عبارت مورد نظر را تایپ کنید.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(vertical = 12.dp)
+                                    modifier = Modifier.padding(vertical = 10.dp)
                                 )
                             } else if (hits.isEmpty()) {
-                                Text(
-                                    text = "نتیجه‌ای برای «$query» یافت نشد.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(vertical = 12.dp)
+                                SectionStatusView(
+                                    icon = Icons.Rounded.Search,
+                                    title = "نتیجه‌ای یافت نشد",
+                                    description = "موردی برای «$query» پیدا نشد."
                                 )
                             } else {
-                                LazyColumn(modifier = Modifier.heightIn(max = 260.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(hits) { hit ->
-                                        GlassCard(padding = 10.dp, onClick = {
-                                            vm.selectTab(hit.targetRoute)
-                                            showSearchDialog = false
-                                        }) {
-                                            Text(
-                                                "${hit.title} (${hit.moduleLabel})",
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                GroupedListCard(modifier = Modifier.heightIn(max = 300.dp)) {
+                                    LazyColumn(modifier = Modifier.heightIn(max = 300.dp)) {
+                                        items(hits.indices.toList()) { idx ->
+                                            val hit = hits[idx]
+                                            LocketListRow(
+                                                title = hit.title,
+                                                subtitle = hit.subtitle,
+                                                badgeText = hit.moduleLabel,
+                                                badgeTint = MaterialTheme.colorScheme.primary,
+                                                showChevron = true,
+                                                onClick = {
+                                                    vm.selectTab(hit.targetRoute)
+                                                    showSearchDialog = false
+                                                }
                                             )
-                                            Text(
-                                                hit.subtitle,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            if (idx < hits.lastIndex) LocketListDivider(insetStart = 14.dp)
                                         }
                                     }
                                 }
@@ -288,9 +292,10 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                 val hasUnread = alerts.any { !it.read }
                 AlertDialog(
                     onDismissRequest = { showAlertsDialog = false },
+                    shape = LocketDialogShape,
                     title = {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("مرکز اعلان‌ها")
+                            Text("مرکز اعلان‌ها", fontWeight = FontWeight.Bold)
                             IconButton(
                                 onClick = { vm.markAllAlertsRead() },
                                 enabled = hasUnread
@@ -307,42 +312,25 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                         if (alerts.isEmpty()) {
                             Text("اعلان جدیدی وجود ندارد.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                         } else {
-                            LazyColumn(modifier = Modifier.heightIn(max = 280.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(alerts, key = { it.id }) { a ->
-                                    GlassCard(
-                                        padding = 10.dp,
-                                        accentTint = if (!a.read) MaterialTheme.colorScheme.primary else null,
-                                        onClick = {
-                                            when {
-                                                a.targetRoute.startsWith("accounting") -> vm.selectTab("accounting")
-                                                a.targetRoute.startsWith("notebook") -> vm.selectTab("notebook")
+                            GroupedListCard(modifier = Modifier.heightIn(max = 320.dp)) {
+                                LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                                    items(alerts.indices.toList(), key = { alerts[it].id }) { idx ->
+                                        val a = alerts[idx]
+                                        LocketListRow(
+                                            title = a.title,
+                                            subtitle = a.message,
+                                            badgeText = if (!a.read) "جدید" else null,
+                                            badgeTint = MaterialTheme.colorScheme.primary,
+                                            showChevron = true,
+                                            onClick = {
+                                                when {
+                                                    a.targetRoute.startsWith("accounting") -> vm.selectTab("accounting")
+                                                    a.targetRoute.startsWith("notebook") -> vm.selectTab("notebook")
+                                                }
+                                                showAlertsDialog = false
                                             }
-                                            showAlertsDialog = false
-                                        }
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            if (!a.read) {
-                                                Surface(
-                                                    modifier = Modifier.size(8.dp),
-                                                    shape = androidx.compose.foundation.shape.CircleShape,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                ) {}
-                                            }
-                                            Text(
-                                                a.title,
-                                                fontWeight = if (!a.read) FontWeight.Bold else FontWeight.Medium,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                        Text(
-                                            a.message,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
                                         )
+                                        if (idx < alerts.lastIndex) LocketListDivider(insetStart = 14.dp)
                                     }
                                 }
                             }
