@@ -946,7 +946,7 @@ object LocketNotifications {
                 )
             }
             if (effective != r) {
-                persistReminder(db, effective)
+                LocketNotifications.persistReminder(db, effective)
             }
             scheduleReminderAlarm(context, effective)
             // Alert once for a recently due occurrence that never fired.
@@ -1071,7 +1071,7 @@ class LocketReminderReceiver : BroadcastReceiver() {
                             nextTriggerAt = currentTrigger,
                             updatedAt = now,
                             version = reminder.version + 1
-                        ).also { persistReminder(db, it) }
+                        ).also { LocketNotifications.persistReminder(db, it) }
                     } else {
                         reminder
                     }
@@ -1109,7 +1109,7 @@ class LocketReminderReceiver : BroadcastReceiver() {
                     }
                     if (target != null) {
                         effective = ReminderRecurrence.advancedTo(reminder, target, now)
-                        persistReminder(db, effective)
+                        LocketNotifications.persistReminder(db, effective)
                     }
                 }
                 val snoozeSuppresses = effective.snoozedUntil?.let { it > now } == true

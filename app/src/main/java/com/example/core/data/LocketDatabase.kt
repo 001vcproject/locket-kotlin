@@ -183,7 +183,7 @@ abstract class LocketDatabase : RoomDatabase() {
                             db.execSQL(
                                 "UPDATE bank_accounts SET latestBalanceRial = ?, " +
                                     "latestBalanceAt = ? WHERE id = ?",
-                                arrayOf(row.latestBalanceRial, row.latestBalanceAt, keeper.id)
+                                arrayOf<Any?>(row.latestBalanceRial, row.latestBalanceAt, keeper.id)
                             )
                             keeperByKey[row.key] = keeper.copy(
                                 latestBalanceRial = row.latestBalanceRial,
