@@ -226,6 +226,7 @@ class AccountingRepository(
         // T19: Cache senders, bank accounts, and active OTP hints once instead of querying SQLite per SMS.
         val cachedSenders = accountingDao.getSendersOnce(accountId).toMutableList()
         val cachedSendersByAddr = cachedSenders.associateByTo(linkedMapOf()) { it.senderAddress }
+        mergeStaleDuplicateAccounts(accountId, now)
         val cachedBankAccountsByKey = accountingDao.getBankAccountsOnce(accountId)
             .associateByTo(linkedMapOf()) { "${it.bankId}|${it.maskedTail}" }
         var cachedOtpHints = accountingDao.getActiveOtpHints(accountId, now).toMutableList()
@@ -264,7 +265,10 @@ class AccountingRepository(
                         c.bankIdHint?.let { foundBanks.add(it) }
                         accountingDao.upsertReviewItem(
                             ReviewQueueEntity(
-                                id = UUID.randomUUID().toString(),
+                                id = UUID.nameUUIDFromBytes(
+                                    "review|$accountId|${c.senderAddress}|${c.receivedAtMillis}|${c.extractedAmountRial}|${c.extractedBalanceRial}|${c.extractedTail}"
+                                        .toByteArray(Charsets.UTF_8)
+                                ).toString(),
                                 accountId = accountId,
                                 senderAddress = c.senderAddress,
                                 bankIdHint = c.bankIdHint,
@@ -278,8 +282,13 @@ class AccountingRepository(
                         reviewed++
                     }
                     is SmsParseOutcome.Transaction -> {
-                        val parsed = outcome.tx
+                        val rawParsed = outcome.tx
+                        val knownSender = cachedSendersByAddr[sms.sender]
+                        val parsed = if (rawParsed.bankId == IranianBanks.UNKNOWN.id &&
+                            knownSender != null && knownSender.bankId != IranianBanks.UNKNOWN.id
+                        ) rawParsed.copy(bankId = knownSender.bankId) else rawParsed
                         foundBanks.add(parsed.bankId)
+                        accountingDao.deleteReviewItemsFor(accountId, sms.sender, sms.receivedAtMillis)
                         val decision = SenderApprovalEngine.evaluateNewSender(
                             sms.sender, parsed.bankId, cachedSenders
                         )
@@ -822,6 +831,23 @@ class AccountingRepository(
         )
     }
 
+    /** Merge pre-fix duplicate accounts: unknown-bank rows into the sole
+     *  known account with same tail; 0000 rows into sole same-bank account. */
+    private suspend fun mergeStaleDuplicateAccounts(accountId: String, now: Long) {
+        val accounts = accountingDao.getBankAccountsOnce(accountId)
+        for (acc in accounts) {
+            val target = when {
+                acc.bankId == IranianBanks.UNKNOWN.id && acc.maskedTail != "0000" ->
+                    accounts.filter { it.id != acc.id && it.bankId != IranianBanks.UNKNOWN.id && it.maskedTail == acc.maskedTail }.singleOrNull()
+                acc.maskedTail == "0000" && acc.bankId != IranianBanks.UNKNOWN.id ->
+                    accounts.filter { it.id != acc.id && it.bankId == acc.bankId && it.maskedTail != "0000" }.singleOrNull()
+                else -> null
+            } ?: continue
+            accountingDao.reassignTransactions(accountId, acc.id, target.id, target.bankId)
+            accountingDao.upsertBankAccount(acc.copy(deleted = true, hidden = true, updatedAt = now, version = acc.version + 1))
+        }
+    }
+
     private suspend fun findOrCreateBankAccountCached(
         accountId: String,
         bankId: String,
@@ -833,6 +859,17 @@ class AccountingRepository(
         val tail = maskedTail?.takeLast(4).orEmpty().ifBlank { "0000" }
         val key = "$bankId|$tail"
         cache[key]?.let { return it }
+        // Dedupe: no-tail messages (e.g. Blu) join the sole known account of
+        // the same bank instead of creating a separate 0000 account; an
+        // unknown-bank tail joins the sole known account with that tail.
+        if (tail == "0000") {
+            cache.values.filter { it.bankId == bankId && it.maskedTail != "0000" }
+                .singleOrNull()?.let { cache[key] = it; return it }
+        }
+        if (bankId == IranianBanks.UNKNOWN.id && tail != "0000") {
+            cache.values.filter { it.bankId != IranianBanks.UNKNOWN.id && it.maskedTail == tail }
+                .singleOrNull()?.let { cache[key] = it; return it }
+        }
         // M-03: the unique (accountId, bankId, maskedTail) index is the
         // last line of defence; look the row up before inserting so a
         // cache miss can never create a duplicate account.

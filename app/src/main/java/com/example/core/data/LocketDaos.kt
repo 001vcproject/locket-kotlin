@@ -106,6 +106,9 @@ interface AccountingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertReviewItem(item: ReviewQueueEntity)
 
+    @Query("DELETE FROM sms_review_queue WHERE accountId = :accountId AND senderAddress = :sender AND receivedAt = :receivedAt")
+    suspend fun deleteReviewItemsFor(accountId: String, sender: String, receivedAt: Long)
+
     @Query("SELECT * FROM balance_discrepancies WHERE accountId = :accountId AND resolved = 0 ORDER BY detectedAt DESC")
     fun observeDiscrepancies(accountId: String): Flow<List<DiscrepancyEntity>>
 
@@ -126,6 +129,9 @@ interface AccountingDao {
 
     @Query("DELETE FROM bank_transactions WHERE accountId = :accountId")
     suspend fun deleteTransactionsForAccount(accountId: String)
+
+    @Query("UPDATE bank_transactions SET bankAccountId = :toId, bankId = :bankId WHERE accountId = :accountId AND bankAccountId = :fromId")
+    suspend fun reassignTransactions(accountId: String, fromId: String, toId: String, bankId: String)
 
     @Query("DELETE FROM bank_accounts WHERE accountId = :accountId")
     suspend fun deleteBankAccountsForAccount(accountId: String)

@@ -240,8 +240,9 @@ object IranianBankSmsParser {
         }
 
         // Priority 4: Legacy Bank Mellat signature wording (no bank name, compact "مانده:" / "حساب:" / "برداشت")
-        if (body.contains("حساب") && (body.contains("مانده:") || body.contains("مانده ")) &&
-            Regex("\\d{2}/\\d{2}\\s*-?\\s*\\d{2}:\\d{2}").containsMatchIn(body)
+        if (Regex("حساب\\s*[:]?\\s*\\d{5,}").containsMatchIn(body) &&
+            Regex("مانده\\s*[:]?\\s*[\\d,٬]").containsMatchIn(body) &&
+            Regex("\\d{2}/\\d{2}(?:/\\d{2})?\\s*-?\\s*\\d{2}:\\d{2}").containsMatchIn(body)
         ) {
             return "mellat"
         }
@@ -311,6 +312,22 @@ object IranianBankSmsParser {
         }.toList()
         labeled.firstOrNull { !it.second && it.first != balanceRial }?.let { return it.first }
         labeled.firstOrNull { it.first != balanceRial }?.let { return it.first }
+
+        // 3b. Label with intervening words: "خرید پایانه فروش: 1,234" / "خرید اینترنتی: 1,234"
+        Regex("(?:خرید|برداشت|واریز|پرداخت|انتقال|مبلغ)(?:[ \\t\\u00A0]+[\\u0600-\\u06FF]+){1,3}[ \\t\\u00A0]*[:：\\-][ \\t\\u00A0]*([+\\-]?[\\d,٬]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
+            .find(text)?.let { m ->
+                val v = parseAmountToRial(m.groupValues[1], m.groupValues[2], true)
+                if (v != null && v >= 100L && v != balanceRial) return v
+            }
+
+        // 3c. Sentence form (Blu): "<amount> ریال از حساب شما پرید" / "<amount> ریال به حساب شما نشست"
+        // Any currency amount that is not the balance label value.
+        for (m in Regex("([\\d,٬]{4,})[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)").findAll(text)) {
+            val before = text.substring(maxOf(0, m.range.first - 16), m.range.first)
+            if (before.contains("موجودی") || before.contains("مانده")) continue
+            val v = parseAmountToRial(m.groupValues[1], m.groupValues[2], true)
+            if (v != null && v >= 100L && v != balanceRial) return v
+        }
 
         // 4. Compact glued format: e.g. "برداشت250000ریال" or "واریز1200000"
         Regex("(واریز|برداشت|خرید|پرداخت|انتقال|مبلغ)(\\d{3,13})(ریال|تومان|تومن|ريال)?")

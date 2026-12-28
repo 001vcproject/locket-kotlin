@@ -248,5 +248,32 @@ class IranianBankSmsParserTest {
         assertEquals("saderat", res.tx.bankId)
         assertEquals("", res.tx.merchantOrCounterparty)
     }
-}
 
+    @Test
+    fun `sample templates sepah refah mellat blu melli tejarat all recognized`() {
+        // Sanitized synthetic templates from owner samples (invented numbers).
+        val sepah = IranianBankSmsParser.parse("3000", "بانک سپه\nخرید پایانه فروش: 250,000\nحساب: 1234567890123\nمانده:900,000\n5/09-10:00", now) as SmsParseOutcome.Transaction
+        assertEquals("sepah", sepah.tx.bankId); assertEquals(250_000L, sepah.tx.amountRial); assertEquals("0123", sepah.tx.maskedTail)
+
+        val refah = IranianBankSmsParser.parse("3000", "بانک رفاه\nحساب123456789\nخرید-250,000\nمانده900,000\n09/05-10:00", now) as SmsParseOutcome.Transaction
+        assertEquals("refah", refah.tx.bankId); assertEquals(TxDirection.OUT, refah.tx.direction); assertEquals("6789", refah.tx.maskedTail)
+
+        val refahIn = IranianBankSmsParser.parse("3000", "بانك رفاه\nحساب 123456789\nواریز+250,000\nمانده900,000\n5/09/05-10:00", now) as SmsParseOutcome.Transaction
+        assertEquals("refah", refahIn.tx.bankId); assertEquals(TxDirection.IN, refahIn.tx.direction)
+
+        val mellat = IranianBankSmsParser.parse("3000", "حساب1234567890\nبرداشت250,000\nمانده900,000\n05/09/05-10:00", now) as SmsParseOutcome.Transaction
+        assertEquals("mellat", mellat.tx.bankId); assertEquals(250_000L, mellat.tx.amountRial); assertEquals("7890", mellat.tx.maskedTail)
+
+        val bluOut = IranianBankSmsParser.parse("3000", "بلو\nبرداشت پول\nنمونه عزیز، 250,000 ریال از حساب شما پرید.\nموجودی: 900,000 ریال\n10:00\n1404.09.05", now) as SmsParseOutcome.Transaction
+        assertEquals("blu", bluOut.tx.bankId); assertEquals(250_000L, bluOut.tx.amountRial); assertEquals(900_000L, bluOut.tx.resultingBalanceRial)
+
+        val bluIn = IranianBankSmsParser.parse("3000", "بلو\nواریز پول\nنمونه عزیز، 250,000 ریال به حساب شما نشست.\nموجودی: 900,000 ریال", now) as SmsParseOutcome.Transaction
+        assertEquals("blu", bluIn.tx.bankId); assertEquals(TxDirection.IN, bluIn.tx.direction)
+
+        val melli = IranianBankSmsParser.parse("3000", "بانك ملي ايران\nبرداشت:-250,000\nحساب:91234\nمانده:900,000\n0905-10:00", now) as SmsParseOutcome.Transaction
+        assertEquals("melli", melli.tx.bankId); assertEquals("1234", melli.tx.maskedTail)
+
+        val tejarat = IranianBankSmsParser.parse("3000", "*بانک تجارت*\nحساب: 12345678901234\nبرداشت: 250,000 ریال\nاز طریق: پایانه فروش\nمانده: 900,000 ریال\n1404/09/05\n10:00", now) as SmsParseOutcome.Transaction
+        assertEquals("tejarat", tejarat.tx.bankId); assertEquals("1234", tejarat.tx.maskedTail)
+    }
+}
