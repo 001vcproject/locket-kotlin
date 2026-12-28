@@ -44,6 +44,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.example.core.data.*
 import com.example.core.util.JalaliCalendar
 import com.example.core.util.JalaliDate
@@ -868,12 +870,34 @@ private fun SmsImportDialog(vm: LocketViewModel, prefillText: String, onDismiss:
 
     // H-02: the SMS text file picker is a real ActivityResult launch, so it
     // gets the scoped exemption and clears it on result.
+    val fileScope = rememberCoroutineScope()
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         vm.clearExternalActivityExemption()
         if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            }.getOrNull()?.let { content -> text = content }
+            // L-04: read the picked file on IO with a hard size cap instead
+            // of an unbounded readText() on the main thread.
+            fileScope.launch {
+                val result = runCatching {
+                    withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            com.example.core.util.PickedFileReader.readTextLimited(
+                                input,
+                                com.example.core.util.PickedFileReader.MAX_SMS_TEXT_BYTES
+                            )
+                        } ?: error("Cannot open input stream")
+                    }
+                }
+                result.onSuccess { content -> text = content }
+                    .onFailure { e ->
+                        vm.emitToast(
+                            if (e is com.example.core.util.PickedFileReader.FileTooLargeException) {
+                                "فایل انتخاب‌شده بیش از حد بزرگ است."
+                            } else {
+                                "خواندن فایل انتخاب‌شده ناموفق بود."
+                            }
+                        )
+                    }
+            }
         }
     }
 

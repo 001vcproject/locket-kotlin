@@ -359,6 +359,17 @@ class NotebookRepository(
     ): AppResult<DebtEntity> {
         if (personName.trim().isEmpty()) return AppResult.Err(AppError.Validation("نام شخص را وارد کنید."))
         if (totalAmountRial <= 0L) return AppResult.Err(AppError.Validation("مبلغ باید بزرگ‌تر از صفر باشد."))
+        // L-04: cap installment count (360 monthly = 30 years) so a typo
+        // cannot create an unbounded schedule/reminder fan-out.
+        if (itemKind == "INSTALLMENT_PLAN" &&
+            installmentCount !in 1..MAX_INSTALLMENT_COUNT
+        ) {
+            return AppResult.Err(
+                AppError.Validation(
+                    "تعداد اقساط باید بین ۱ تا ${PersianFormat.formatInt(MAX_INSTALLMENT_COUNT)} باشد."
+                )
+            )
+        }
         val now = System.currentTimeMillis()
         if (existing != null) {
             if (totalAmountRial < existing.paidAmountRial) {
@@ -843,6 +854,9 @@ class NotebookRepository(
     }
 
     companion object {
+        /** L-04: maximum monthly installments (30 years). */
+        const val MAX_INSTALLMENT_COUNT = 360
+
         /** Computes the next Jalali occurrence preserving [ReminderEntity.anchorDay] across short months (T21). */
         fun computeNextOccurrenceDate(reminder: ReminderEntity): JalaliDate? =
             ReminderRecurrence.nextOccurrence(reminder)?.date
@@ -885,6 +899,8 @@ class NotebookRepository(
             firstDueDate: JalaliDate
         ): List<JalaliInstallment> {
             if (count <= 0 || totalRial <= 0L) return emptyList()
+            // L-04: hard cap for every caller, not just the save path.
+            val count = count.coerceAtMost(MAX_INSTALLMENT_COUNT)
             val base = totalRial / count
             val remainder = totalRial - (base * count)
             return (0 until count).map { i ->

@@ -2,6 +2,7 @@ package com.example.core.crypto
 
 import android.content.Context
 import android.os.SystemClock
+import android.provider.Settings
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
@@ -38,7 +39,13 @@ class PinLockManager(
     private val keystore: KeystoreProvider,
     private val pinKdfIterations: Int = DEFAULT_PIN_KDF_ITERATIONS
 ) {
+    private val appContext = context.applicationContext
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** L-04: Settings.Global.BOOT_COUNT (API 24+) identifies the current boot. */
+    private fun currentBootCount(): Int = runCatching {
+        Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    }.getOrDefault(-1)
 
     val hasPin: Boolean
         get() = prefs.getString(KEY_PIN_HASH, null) != null ||
@@ -114,7 +121,8 @@ class PinLockManager(
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .putLong(KEY_LOCKOUT_REMAINING_MS, 0L)
             .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
-            .apply()
+            .remove(KEY_LOCKOUT_BOOT_COUNT)
+            .commit()
         return AppResult.Ok(Unit)
     }
 
@@ -154,6 +162,7 @@ class PinLockManager(
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .putLong(KEY_LOCKOUT_REMAINING_MS, 0L)
             .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
+            .remove(KEY_LOCKOUT_BOOT_COUNT)
             // T06: Remove raw inner fields & separate offline-guessable PIN hash
             .remove(KEY_BUNDLE_CT + accountId)
             .remove(KEY_BUNDLE_IV + accountId)
@@ -164,7 +173,7 @@ class PinLockManager(
             .remove(KEY_PIN_ITER)
             .remove(KEY_DEK_CT + accountId)
             .remove(KEY_DEK_IV + accountId)
-            .apply()
+            .commit()
         return AppResult.Ok(Unit)
     }
 
@@ -243,21 +252,26 @@ class PinLockManager(
         }
 
     private fun resetLockout() {
+        // L-04: commit() — lockout counters must survive an immediate kill.
         prefs.edit()
             .putInt(KEY_FAILED_ATTEMPTS, 0)
             .putLong(KEY_LOCKOUT_REMAINING_MS, 0L)
             .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
-            .apply()
+            .remove(KEY_LOCKOUT_BOOT_COUNT)
+            .commit()
     }
 
     private fun recordFailedAttempt() {
         val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
         val penaltyMs = computeLockoutPenaltyMs(attempts)
+        // L-04: commit() + boot count, so killing the process or rebooting
+        // can never erase the failed-attempt counter or its penalty.
         prefs.edit()
             .putInt(KEY_FAILED_ATTEMPTS, attempts)
             .putLong(KEY_LOCKOUT_REMAINING_MS, penaltyMs)
             .putLong(KEY_LOCKOUT_LAST_ELAPSED, SystemClock.elapsedRealtime())
-            .apply()
+            .putInt(KEY_LOCKOUT_BOOT_COUNT, currentBootCount())
+            .commit()
     }
 
     /** Re-wraps both keys when the user changes their PIN (without touching the database file). */
@@ -282,19 +296,34 @@ class PinLockManager(
         if (storedRemaining <= 0L) return 0L
         val lastElapsed = prefs.getLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
         val nowElapsed = SystemClock.elapsedRealtime()
-        return if (nowElapsed >= lastElapsed && lastElapsed > 0L) {
-            val passed = nowElapsed - lastElapsed
-            val left = (storedRemaining - passed).coerceAtLeast(0L)
+        val storedBoot = prefs.getInt(KEY_LOCKOUT_BOOT_COUNT, -1)
+        val boot = currentBootCount()
+        val left = lockoutRemainingAfter(
+            storedRemainingMs = storedRemaining,
+            lastElapsedMs = lastElapsed,
+            nowElapsedMs = nowElapsed,
+            storedBootCount = storedBoot,
+            currentBootCount = boot
+        )
+        val rebooted = storedBoot >= 0 && boot >= 0 && storedBoot != boot
+        if (rebooted || left <= 0L) {
+            // L-04: commit() the reboot re-anchor / expiry so a kill right
+            // after reboot cannot rewind the penalty checkpoint.
             prefs.edit()
                 .putLong(KEY_LOCKOUT_REMAINING_MS, left)
                 .putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
-                .apply()
-            left
+                .putInt(KEY_LOCKOUT_BOOT_COUNT, boot)
+                .commit()
         } else {
-            // Device rebooted: elapsedRealtime reset, so preserve full remaining penalty!
-            prefs.edit().putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed).apply()
-            storedRemaining
+            // Per-second countdown checkpoint: apply() is safe here because
+            // losing it can only lengthen (never shorten) the lockout.
+            prefs.edit()
+                .putLong(KEY_LOCKOUT_REMAINING_MS, left)
+                .putLong(KEY_LOCKOUT_LAST_ELAPSED, nowElapsed)
+                .putInt(KEY_LOCKOUT_BOOT_COUNT, boot)
+                .apply()
         }
+        return left
     }
 
     /** Verifies a PIN attempt and updates exponential delay on failure. */
@@ -317,7 +346,8 @@ class PinLockManager(
                 .putInt(KEY_FAILED_ATTEMPTS, 0)
                 .putLong(KEY_LOCKOUT_REMAINING_MS, 0L)
                 .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
-                .apply()
+                .remove(KEY_LOCKOUT_BOOT_COUNT)
+                .commit()
             AppResult.Ok(true)
         } else {
             val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
@@ -326,7 +356,8 @@ class PinLockManager(
                 .putInt(KEY_FAILED_ATTEMPTS, attempts)
                 .putLong(KEY_LOCKOUT_REMAINING_MS, penaltyMs)
                 .putLong(KEY_LOCKOUT_LAST_ELAPSED, SystemClock.elapsedRealtime())
-                .apply()
+                .putInt(KEY_LOCKOUT_BOOT_COUNT, currentBootCount())
+                .commit()
             AppResult.Ok(false)
         }
     }
@@ -439,6 +470,7 @@ class PinLockManager(
             .remove(KEY_FAILED_ATTEMPTS)
             .remove(KEY_LOCKOUT_REMAINING_MS)
             .remove(KEY_LOCKOUT_LAST_ELAPSED)
+            .remove(KEY_LOCKOUT_BOOT_COUNT)
             .remove(KEY_BIOMETRIC_ENABLED)
             .commit()
     }
@@ -581,6 +613,7 @@ class PinLockManager(
         private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
         private const val KEY_LOCKOUT_REMAINING_MS = "lockout_rem_ms"
         private const val KEY_LOCKOUT_LAST_ELAPSED = "lockout_last_elapsed"
+        private const val KEY_LOCKOUT_BOOT_COUNT = "lockout_boot_count"
         private const val KEY_BG_ELAPSED = "bg_elapsed"
         private const val KEY_DEK_CT = "dek_ct_"
         private const val KEY_DEK_IV = "dek_iv_"
@@ -598,6 +631,31 @@ class PinLockManager(
         private const val KEY_REC_BUNDLE_IV = "rec_bundle_iv_"
         private const val KEY_REC_BUNDLE_SALT = "rec_bundle_salt_"
         private const val KEY_REC_BUNDLE_ITER = "rec_bundle_iter_"
+
+        /**
+         * L-04 pure lockout arithmetic. A changed boot count means the
+         * device rebooted: elapsedRealtime restarted, so the full stored
+         * penalty is preserved (rebooting never shortens a lockout). Within
+         * the same boot, only monotonic elapsed time counts down. Legacy
+         * records without a boot count fall back to the elapsed heuristic.
+         */
+        fun lockoutRemainingAfter(
+            storedRemainingMs: Long,
+            lastElapsedMs: Long,
+            nowElapsedMs: Long,
+            storedBootCount: Int,
+            currentBootCount: Int
+        ): Long {
+            if (storedRemainingMs <= 0L) return 0L
+            if (storedBootCount >= 0 && currentBootCount >= 0 &&
+                storedBootCount != currentBootCount
+            ) return storedRemainingMs
+            if (lastElapsedMs <= 0L || nowElapsedMs < lastElapsedMs) {
+                return storedRemainingMs
+            }
+            return (storedRemainingMs - (nowElapsedMs - lastElapsedMs))
+                .coerceAtLeast(0L)
+        }
 
         fun computeLockoutPenaltyMs(attempts: Int): Long = when {
             attempts < 3 -> 0L

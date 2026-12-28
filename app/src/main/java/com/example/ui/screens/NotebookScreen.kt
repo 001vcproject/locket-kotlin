@@ -1273,7 +1273,8 @@ private fun AddDebtDialog(
             Button(enabled = person.isNotBlank() && amt != null && amt > 0L, onClick = {
                 onSave(
                     kind, direction, person, title, amt!!, date,
-                    PersianFormat.toLatinDigits(instCountText).toIntOrNull()?.coerceAtLeast(1) ?: 1,
+                    PersianFormat.toLatinDigits(instCountText).toIntOrNull()
+                        ?.coerceIn(1, NotebookRepository.MAX_INSTALLMENT_COUNT) ?: 1,
                     existing?.bankId, checkTail.takeIf { it.isNotBlank() }, note
                 )
             }) { Text(if (existing != null) "ذخیره تغییرات" else "ثبت") }

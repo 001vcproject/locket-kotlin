@@ -58,7 +58,13 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        handleIncomingIntent(intent)
+        // L-04: only a fresh launch consumes the incoming intent. On
+        // recreate (rotation / process restore) the same intent is still
+        // attached and must not re-import shared SMS or re-navigate.
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+            consumeIncomingIntent()
+        }
 
         setContent {
             val settings by vm.settings.collectAsStateWithLifecycle()
@@ -86,7 +92,19 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
+        consumeIncomingIntent()
+    }
+
+    /** L-04: strip handled extras so no later recreate can replay them. */
+    private fun consumeIncomingIntent() {
+        val current = intent ?: return
+        current.removeExtra(Intent.EXTRA_TEXT)
+        current.removeExtra(LocketNotifications.EXTRA_NAV_TARGET)
+        current.removeExtra(LocketNotifications.EXTRA_TX_ID)
+        current.removeExtra(LocketNotifications.EXTRA_REMINDER_ID)
+        if (current.action == Intent.ACTION_SEND) current.action = Intent.ACTION_MAIN
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

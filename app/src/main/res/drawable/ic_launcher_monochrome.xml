@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- L-03: true vector monochrome (themed-icon) layer: padlock-shield with a
+     keyhole, drawn in a single colour so the system tint applies cleanly.
+     Kept inside the adaptive-icon safe zone (centre 72dp of 108dp). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Shackle -->
+    <path
+        android:pathData="M38,44 L38,36 C38,27.2 44.7,20 54,20 C63.3,20 70,27.2 70,36 L70,44"
+        android:strokeWidth="6"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Shield body with keyhole cut out (even-odd) -->
+    <path
+        android:pathData="M54,40 L74,46 C76.5,46.8 78,49 78,51.6 L78,62 C78,74.5 68.5,84.5 54,90 C39.5,84.5 30,74.5 30,62 L30,51.6 C30,49 31.5,46.8 34,46 Z
+                          M54,57 C50.7,57 48,59.7 48,63 C48,65.5 49.5,67.6 51.7,68.6 L50.4,76.5 C50.2,77.9 51.2,79 52.6,79 L55.4,79 C56.8,79 57.8,77.9 57.6,76.5 L56.3,68.6 C58.5,67.6 60,65.5 60,63 C60,59.7 57.3,57 54,57 Z"
+        android:fillType="evenOdd"
+        android:fillColor="#FF000000" />
+</vector>

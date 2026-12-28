@@ -733,17 +733,28 @@ fun SettingsScreen(vm: LocketViewModel) {
             vm.clearExternalActivityExemption()
             if (uri != null) {
                 scope.launch(Dispatchers.IO) {
-                    val text = runCatching {
-                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-                    }.getOrNull()
+                    // L-04: already on IO; add the hard size cap so a huge
+                    // picked file cannot exhaust memory.
+                    val result = runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            com.example.core.util.PickedFileReader.readTextLimited(
+                                input,
+                                com.example.core.util.PickedFileReader.MAX_BACKUP_BYTES
+                            )
+                        } ?: error("Cannot open input stream")
+                    }
                     withContext(Dispatchers.Main) {
-                        if (text != null) {
+                        result.onSuccess { text ->
                             restoreInput = text
                             preview = null
                             err = null
                             vm.emitToast("فایل پشتیبان بارگذاری شد.")
-                        } else {
-                            err = "خواندن فایل پشتیبان ناموفق بود."
+                        }.onFailure { e ->
+                            err = if (e is com.example.core.util.PickedFileReader.FileTooLargeException) {
+                                "فایل پشتیبان بیش از حد بزرگ است."
+                            } else {
+                                "خواندن فایل پشتیبان ناموفق بود."
+                            }
                         }
                     }
                 }
