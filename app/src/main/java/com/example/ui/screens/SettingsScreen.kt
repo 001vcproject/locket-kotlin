@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.*
@@ -24,10 +27,14 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -66,8 +73,10 @@ fun SettingsScreen(vm: LocketViewModel) {
     var showInviteDialog by remember { mutableStateOf(false) }
     var showDevicesDialog by remember { mutableStateOf(false) }
     var showChangePwDialog by remember { mutableStateOf(false) }
+    var showChangePinDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
+    var showWipeConfirmStep by remember { mutableStateOf(0) } // 0=hidden, 1=warn, 2=final
     var showPinGateForLock by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     fun enrollBiometric() {
@@ -91,6 +100,7 @@ fun SettingsScreen(vm: LocketViewModel) {
             .setNegativeButtonText("انصراف")
             .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
             .build()
+        vm.markExternalActivityLaunched()
         prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
     }
 
@@ -208,25 +218,43 @@ fun SettingsScreen(vm: LocketViewModel) {
         item {
             AnimatedEntrance(delayMs = 65) {
                 GlassCard {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.CloudOff, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.CloudOff, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                            }
+                            Text("وضعیت همگام‌سازی", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         }
-                        Text("وضعیت همگام‌سازی", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        LocketBadgePill(
+                            text = if (SupabaseConfig.isConfigured) "پیکربندی‌شده" else "آزمایشی محلی",
+                            tint = if (SupabaseConfig.isConfigured) LocalLocketGlass.current.depositColor else LocalLocketGlass.current.warningColor
+                        )
                     }
                     Spacer(Modifier.height(8.dp))
-                    Text(SupabaseConfig.statusSummaryFa, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(SupabaseConfig.statusSummaryFa, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         "صف محلی رمزنگاری‌شده: ${PersianFormat.formatInt(syncStatus.pendingOutboxCount)} بسته • قرنطینه: ${PersianFormat.formatInt(syncStatus.quarantinedCount)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (!SupabaseConfig.isConfigured) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "کدهای دعوت، فهرست دستگاه‌ها و دکمه زیر فعلاً به‌صورت شبیه‌سازی محلی روی همین گوشی کار می‌کنند و هیچ داده‌ای به اینترنت ارسال نمی‌شود.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     SettingSwitchRow("همگام‌سازی خودکار (مختص دستگاه)", settings.autoSyncEnabled) {
                         vm.settingsStore.update { s -> s.copy(autoSyncEnabled = it) }
@@ -236,7 +264,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     }
                     Spacer(Modifier.height(6.dp))
                     FilledTonalButton(onClick = { vm.runMockSyncCycle() }, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text("آزمایش تخلیه صف رمزنگاری‌شده محلی")
+                        Text("آزمایش تخلیه صف رمزنگاری‌شده محلی (آزمایشی)")
                     }
                 }
             }
@@ -280,8 +308,16 @@ fun SettingsScreen(vm: LocketViewModel) {
                     )
                     LocketListDivider(insetStart = 64.dp)
                     LocketListRow(
+                        title = "تغییر پین روزانه",
+                        subtitle = "تغییر پین ۴ یا ۶ رقمی بدون تغییر داده‌ها",
+                        leading = { LocketIconTile(Icons.Rounded.Pin, LocketColors.LiquidCyan, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
+                        showChevron = true,
+                        onClick = { showChangePinDialog = true }
+                    )
+                    LocketListDivider(insetStart = 64.dp)
+                    LocketListRow(
                         title = "پشتیبان‌گیری و بازیابی رمزنگاری‌شده",
-                        subtitle = "ساخت فایل رمزنگاری‌شده یا بازیابی با پیش‌نمایش",
+                        subtitle = "ذخیره یا بازیابی فایل رمزنگاری‌شده با پیش‌نمایش",
                         leading = { LocketIconTile(Icons.Rounded.Backup, LocketColors.AuroraMint, size = 38.dp, iconSize = 18.dp, cornerRadius = 12.dp) },
                         showChevron = true,
                         onClick = { showBackupDialog = true }
@@ -299,6 +335,9 @@ fun SettingsScreen(vm: LocketViewModel) {
                     showPinGateForLock = {
                         if (wantOn) enrollBiometric() else vm.disableFingerprint()
                     }
+                }
+                SettingSwitchRow("مسدودسازی اسکرین‌شات و ضبط صفحه", settings.screenProtectionEnabled, badge = "دستگاه", badgeTint = LocketColors.WarningAmberLight) { wantOn ->
+                    vm.settingsStore.update { it.copy(screenProtectionEnabled = wantOn) }
                 }
                 Spacer(Modifier.height(6.dp))
                 Text("قفل خودکار پس از:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -374,6 +413,9 @@ fun SettingsScreen(vm: LocketViewModel) {
                 Spacer(Modifier.height(6.dp))
                 TextButton(onClick = { showSignOutConfirm = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text("خروج از حساب روی این دستگاه", color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = { showWipeConfirmStep = 1 }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("پاک‌سازی کامل داده‌های این دستگاه", color = MaterialTheme.colorScheme.error)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -513,15 +555,130 @@ fun SettingsScreen(vm: LocketViewModel) {
         )
     }
 
+    if (showChangePinDialog) {
+        var oldPin by remember { mutableStateOf("") }
+        var newPin by remember { mutableStateOf("") }
+        var confirmPin by remember { mutableStateOf("") }
+        var err by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { if (!busy) showChangePinDialog = false },
+            shape = LocketDialogShape,
+            title = { Text("تغییر پین روزانه", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = oldPin,
+                        onValueChange = { oldPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                        label = { Text("پین فعلی") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newPin,
+                        onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                        label = { Text("پین جدید (۴ یا ۶ رقم)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = confirmPin,
+                        onValueChange = { confirmPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                        label = { Text("تکرار پین جدید") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !busy,
+                    onClick = {
+                        if (newPin != confirmPin) {
+                            err = "پین جدید و تکرار آن یکسان نیستند."
+                        } else {
+                            busy = true
+                            vm.changePin(oldPin, newPin) { e ->
+                                busy = false
+                                if (e == null) showChangePinDialog = false else err = e.userMessageFa
+                            }
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("ثبت پین جدید") }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showChangePinDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("انصراف")
+                }
+            }
+        )
+    }
+
     if (showBackupDialog) {
+        val scope = rememberCoroutineScope()
         var mode by remember { mutableIntStateOf(0) } // 0 = export, 1 = restore
         var pass by remember { mutableStateOf("") }
         var exportedText by remember { mutableStateOf<String?>(null) }
         var restoreInput by remember { mutableStateOf("") }
         var preview by remember { mutableStateOf<com.example.core.backup.BackupPreview?>(null) }
         var err by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+
+        val createFileLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.CreateDocument("application/octet-stream")
+        ) { uri ->
+            val content = exportedText
+            if (uri != null && content != null) {
+                scope.launch(Dispatchers.IO) {
+                    val ok = runCatching {
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(content.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        } ?: error("Cannot open output stream")
+                    }.isSuccess
+                    withContext(Dispatchers.Main) {
+                        if (ok) vm.emitToast("فایل پشتیبان رمزنگاری‌شده با موفقیت ذخیره شد.")
+                        else err = "ذخیره فایل پشتیبان ناموفق بود."
+                    }
+                }
+            }
+        }
+
+        val openFileLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri != null) {
+                scope.launch(Dispatchers.IO) {
+                    val text = runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                    }.getOrNull()
+                    withContext(Dispatchers.Main) {
+                        if (text != null) {
+                            restoreInput = text
+                            preview = null
+                            err = null
+                            vm.emitToast("فایل پشتیبان بارگذاری شد.")
+                        } else {
+                            err = "خواندن فایل پشتیبان ناموفق بود."
+                        }
+                    }
+                }
+            }
+        }
+
         AlertDialog(
-            onDismissRequest = { showBackupDialog = false },
+            onDismissRequest = { if (!busy) showBackupDialog = false },
             shape = LocketDialogShape,
             title = { Text("پشتیبان رمزنگاری‌شده", fontWeight = FontWeight.Bold) },
             text = {
@@ -534,57 +691,102 @@ fun SettingsScreen(vm: LocketViewModel) {
                         selectedIndex = mode,
                         onSelect = { mode = it; err = null; preview = null }
                     )
-                    Text("فایل پشتیبان با رمز جداگانه رمزنگاری می‌شود و شامل پین، کلید دستگاه، کلید همگام‌سازی یا متن خام پیامک نیست.", style = MaterialTheme.typography.bodySmall)
+                    Text("فایل پشتیبان (نسخه ۲) با رمز جداگانه رمزنگاری می‌شود و شامل تمام حساب‌ها، تراکنش‌ها، یادداشت‌ها، یادآورها، بدهی‌ها، پرداخت‌ها و گاوصندوق است (بدون پین، کلید دستگاه یا پیامک خام).", style = MaterialTheme.typography.bodySmall)
                     OutlinedTextField(value = pass, onValueChange = { pass = it; err = null }, label = { Text("رمز فایل پشتیبان (حداقل ۶ نویسه)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (mode == 0) {
                         if (exportedText != null) {
                             Text("پشتیبان رمزنگاری‌شده آماده است (${PersianFormat.formatInt(exportedText!!.length)} نویسه).", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
-                            TextButton(onClick = { vm.copySecret("Locket Backup", exportedText!!) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("کپی متن رمزنگاری‌شده پشتیبان") }
+                            Button(
+                                onClick = {
+                                    val today = JalaliCalendar.today()
+                                    vm.markExternalActivityLaunched()
+                                    createFileLauncher.launch("locket-backup-${today.year}-${today.month}-${today.day}.locketbak")
+                                },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Icon(Icons.Rounded.Save, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("ذخیره به‌عنوان فایل پشتیبان")
+                            }
+                            TextButton(onClick = { vm.copySecret("Locket Backup", exportedText!!) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("کپی متن رمزنگاری‌شده (گزینه اضافی)") }
                         }
                     } else {
+                        OutlinedButton(
+                            onClick = {
+                                vm.markExternalActivityLaunched()
+                                openFileLauncher.launch(arrayOf("*/*"))
+                            },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Rounded.FileOpen, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("انتخاب فایل پشتیبان (.locketbak)")
+                        }
                         OutlinedTextField(
                             value = restoreInput,
                             onValueChange = { restoreInput = it; preview = null; err = null },
-                            label = { Text("متن رمزنگاری‌شده پشتیبان") },
-                            minLines = 3,
-                            maxLines = 6,
+                            label = { Text("یا جای‌گذاری متن رمزنگاری‌شده") },
+                            minLines = 2,
+                            maxLines = 5,
                             modifier = Modifier.fillMaxWidth()
                         )
                         preview?.let { p ->
-                            val totalItems = p.transactionCount + p.noteCount + p.reminderCount + p.debtCount + p.vaultCount
+                            val totalItems = p.senderCount + p.bankAccountCount + p.categoryCount +
+                                p.transactionCount + p.noteCount + p.reminderCount + p.debtCount + p.debtPaymentCount + p.vaultCount
                             GlassCard(padding = 10.dp) {
                                 Text("پیش‌نمایش پشتیبان (${p.accountDisplayName.ifBlank { "لاکت" }})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                                 Text(
-                                    "تعداد کل: ${PersianFormat.formatInt(totalItems)} مورد • تراکنش: ${PersianFormat.formatInt(p.transactionCount)} • یادداشت: ${PersianFormat.formatInt(p.noteCount)} • یادآور: ${PersianFormat.formatInt(p.reminderCount)} • بدهی/چک: ${PersianFormat.formatInt(p.debtCount)} • گاوصندوق: ${PersianFormat.formatInt(p.vaultCount)}",
+                                    "تعداد کل: ${PersianFormat.formatInt(totalItems)} مورد\n" +
+                                        "فرستنده: ${PersianFormat.formatInt(p.senderCount)} • حساب: ${PersianFormat.formatInt(p.bankAccountCount)} • دسته: ${PersianFormat.formatInt(p.categoryCount)}\n" +
+                                        "تراکنش: ${PersianFormat.formatInt(p.transactionCount)} • یادداشت: ${PersianFormat.formatInt(p.noteCount)} • یادآور: ${PersianFormat.formatInt(p.reminderCount)}\n" +
+                                        "بدهی/چک: ${PersianFormat.formatInt(p.debtCount)} • پرداخت: ${PersianFormat.formatInt(p.debtPaymentCount)} • گاوصندوق: ${PersianFormat.formatInt(p.vaultCount)}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
                         }
                     }
+                    if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 }
             },
             confirmButton = {
                 if (mode == 0) {
                     Button(
-                        onClick = { vm.exportEncryptedBackup(pass) { txt, e -> exportedText = txt; err = e?.userMessageFa } },
+                        enabled = !busy,
+                        onClick = {
+                            busy = true
+                            err = null
+                            vm.exportEncryptedBackup(pass) { txt, e ->
+                                busy = false
+                                exportedText = txt
+                                err = e?.userMessageFa
+                            }
+                        },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) { Text("ساخت پشتیبان") }
                 } else if (preview == null) {
                     Button(
-                        enabled = restoreInput.isNotBlank() && pass.length >= 6,
+                        enabled = !busy && restoreInput.isNotBlank() && pass.length >= 6,
                         onClick = {
-                            when (val r = vm.previewBackup(restoreInput, pass)) {
-                                is com.example.core.util.AppResult.Ok -> { preview = r.value; err = null }
-                                is com.example.core.util.AppResult.Err -> err = r.error.userMessageFa
+                            busy = true
+                            err = null
+                            vm.previewBackupAsync(restoreInput, pass) { r ->
+                                busy = false
+                                when (r) {
+                                    is com.example.core.util.AppResult.Ok -> { preview = r.value; err = null }
+                                    is com.example.core.util.AppResult.Err -> err = r.error.userMessageFa
+                                }
                             }
                         },
                         modifier = Modifier.heightIn(min = 48.dp)
                     ) { Text("بررسی پشتیبان") }
                 } else {
                     Button(
+                        enabled = !busy,
                         onClick = {
+                            busy = true
                             vm.restoreBackup(restoreInput, pass) { e ->
+                                busy = false
                                 if (e == null) showBackupDialog = false else err = e.userMessageFa
                             }
                         },
@@ -592,7 +794,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     ) { Text("تأیید بازیابی") }
                 }
             },
-            dismissButton = { TextButton(onClick = { showBackupDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
+            dismissButton = { TextButton(enabled = !busy, onClick = { showBackupDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
         )
     }
 
@@ -638,6 +840,40 @@ fun SettingsScreen(vm: LocketViewModel) {
                 ) { Text("خروج") }
             },
             dismissButton = { TextButton(onClick = { showSignOutConfirm = false }) { Text("انصراف") } }
+        )
+    }
+    if (showWipeConfirmStep > 0) {
+        AlertDialog(
+            onDismissRequest = { showWipeConfirmStep = 0 },
+            shape = LocketDialogShape,
+            title = {
+                Text(
+                    if (showWipeConfirmStep == 1) "پاک‌سازی کامل داده‌ها" else "تأیید نهایی حذف",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    if (showWipeConfirmStep == 1)
+                        "این عملیات پایگاه‌داده رمزنگاری‌شده، پین و تمام کلیدهای این حساب روی این گوشی را پاک می‌کند. مطمئنید ابتدا پشتیبان گرفته‌اید؟"
+                    else
+                        "هشدار نهایی: این عمل غیرقابل بازگشت است و تمام داده‌های محلی پاک می‌شوند."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (showWipeConfirmStep == 1) {
+                            showWipeConfirmStep = 2
+                        } else {
+                            showWipeConfirmStep = 0
+                            vm.wipeLocalAccountAndReset()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text(if (showWipeConfirmStep == 1) "ادامه" else "حذف کامل") }
+            },
+            dismissButton = { TextButton(onClick = { showWipeConfirmStep = 0 }) { Text("انصراف") } }
         )
     }
 }

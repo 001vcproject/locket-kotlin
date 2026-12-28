@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,7 +52,10 @@ import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketColors
 import com.example.ui.theme.LocketMotion
 import com.example.ui.theme.VazirmatnFamily
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun VaultScreen(vm: LocketViewModel) {
@@ -195,11 +199,22 @@ private fun VaultItemCard(
     revealEpoch: Long,
     modifier: Modifier = Modifier
 ) {
+    val scope = rememberCoroutineScope()
     var revealed by remember(revealEpoch) { mutableStateOf(false) }
     var revealRemaining by remember(revealEpoch) { mutableIntStateOf(0) }
     var confirmDeleteForever by remember { mutableStateOf(false) }
-    val decrypted = remember(item, revealed, tickSec) {
-        if (revealed || item.itemKind == "TOTP") vm.decryptVaultItemSafe(item) else null
+    // U12: Decrypt off the main thread and NEVER key decryption by tickSec (which previously decrypted every 1s!).
+    val decrypted by produceState<com.example.modules.vault.DecryptedVaultItem?>(
+        initialValue = null,
+        item.id,
+        item.updatedAt,
+        revealed
+    ) {
+        value = if (revealed || item.itemKind == "TOTP") {
+            withContext(Dispatchers.Default) { vm.decryptVaultItemSafe(item) }
+        } else {
+            null
+        }
     }
 
     // Auto-hide revealed secret after 30 seconds
@@ -384,7 +399,7 @@ private fun VaultItemCard(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         AnimatedContent(
-                            targetState = if (revealed && decrypted != null) decrypted.secret else "••••••••••••",
+                            targetState = if (revealed) decrypted?.secret ?: "••••••••••••" else "••••••••••••",
                             transitionSpec = { fadeIn(LocketMotion.smoothTween(180)) togetherWith fadeOut(LocketMotion.smoothTween(120)) },
                             label = "vault_secret_reveal"
                         ) { displayed ->
@@ -413,8 +428,12 @@ private fun VaultItemCard(
                             Icon(if (revealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility, if (revealed) "مخفی کردن" else "نمایش")
                         }
                         IconButton(onClick = {
-                            vm.decryptVaultItemSafe(item)?.secret?.let { sec ->
-                                vm.copySecret(item.title, sec)
+                            scope.launch(Dispatchers.Default) {
+                                vm.decryptVaultItemSafe(item)?.secret?.let { sec ->
+                                    withContext(Dispatchers.Main) {
+                                        vm.copySecret(item.title, sec)
+                                    }
+                                }
                             }
                         }) {
                             Icon(Icons.Rounded.ContentCopy, "کپی امن")
@@ -447,19 +466,23 @@ private fun AddVaultItemDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, TotpAlgorithm, Int, Int, (String) -> Unit) -> Unit
 ) {
-    var kind by remember { mutableStateOf("LOGIN") }
-    var title by remember { mutableStateOf("") }
-    var user by remember { mutableStateOf("") }
-    var site by remember { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
-    var notes by remember { mutableStateOf("") }
-    var otpAuthUri by remember { mutableStateOf("") }
+    var kind by rememberSaveable { mutableStateOf("LOGIN") }
+    var title by rememberSaveable { mutableStateOf("") }
+    var user by rememberSaveable { mutableStateOf("") }
+    var site by rememberSaveable { mutableStateOf("") }
+    var secret by rememberSaveable { mutableStateOf("") }
+    var notes by rememberSaveable { mutableStateOf("") }
+    var otpAuthUri by rememberSaveable { mutableStateOf("") }
     var algo by remember { mutableStateOf(TotpAlgorithm.SHA1) }
-    var digits by remember { mutableIntStateOf(6) }
+    var digits by rememberSaveable { mutableIntStateOf(6) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val dirty = title.isNotBlank() || user.isNotBlank() || site.isNotBlank() ||
+        secret.isNotBlank() || notes.isNotBlank() || otpAuthUri.isNotBlank()
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
         shape = LocketDialogShape,
         title = { Text("افزودن به گاوصندوق", fontWeight = FontWeight.Bold) },
         text = {
@@ -519,8 +542,19 @@ private fun AddVaultItemDialog(
                 Text("ذخیره امن")
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("انصراف") } }
+        dismissButton = { TextButton(onClick = { if (dirty) confirmDiscard = true else onDismiss() }) { Text("انصراف") } }
     )
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            shape = LocketDialogShape,
+            title = { Text("خروج بدون ذخیره؟", fontWeight = FontWeight.Bold) },
+            text = { Text("اطلاعات واردشده هنوز در گاوصندوق ذخیره نشده است.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onDismiss() }) { Text("دور انداختن", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { Button(onClick = { confirmDiscard = false }) { Text("ادامه ویرایش") } }
+        )
+    }
 }
 
 @Composable

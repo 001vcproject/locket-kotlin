@@ -93,9 +93,9 @@ class AppContainer(val appContext: Context) {
         syncEngine.enqueueEncrypted(record, dek, activeDeviceIdProvider())
     }
 
-    /** Opens the SQLCipher database with [databaseKey] and constructs module repositories. */
-    fun openEncryptedDatabase(databaseKey: ByteArray): LocketDatabase {
-        val db = LocketDatabase.openEncrypted(appContext, databaseKey)
+    /** Opens the SQLCipher database for [accountId] with [databaseKey] and constructs module repositories. */
+    fun openEncryptedDatabase(databaseKey: ByteArray, accountId: String? = null): LocketDatabase {
+        val db = LocketDatabase.openEncrypted(appContext, databaseKey, accountId)
         if (_database.value !== db) {
             _database.value = db
             val syncHook: suspend (PlainSyncRecord) -> Unit = { record -> enqueueIfUnlocked(record) }
@@ -109,7 +109,15 @@ class AppContainer(val appContext: Context) {
                 notebookDao = db.notebookDao(),
                 accountingDao = db.accountingDao(),
                 alertsDao = db.alertsDao(),
-                onRecordChanged = syncHook
+                onRecordChanged = syncHook,
+                reminderScheduler = object : com.example.modules.notebook.ReminderScheduler {
+                    override fun schedule(reminder: com.example.core.data.ReminderEntity) {
+                        com.example.core.notifications.LocketNotifications.scheduleReminderAlarm(appContext, reminder)
+                    }
+                    override fun cancel(reminderId: String) {
+                        com.example.core.notifications.LocketNotifications.cancelReminderAlarm(appContext, reminderId)
+                    }
+                }
             )
             vaultRepository = VaultRepository(
                 vaultDao = db.vaultDao(),

@@ -164,6 +164,7 @@ fun LocketHeaderBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -221,6 +222,7 @@ fun LocketSectionHeader(
             )
             Text(
                 text = title,
+                color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -343,6 +345,7 @@ fun LocketListRow(
             ) {
                 Text(
                     text = title,
+                    color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,

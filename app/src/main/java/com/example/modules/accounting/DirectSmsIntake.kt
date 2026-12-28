@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Direct Android SMS inbox source (for direct-installation builds where the user
@@ -87,13 +88,11 @@ class DirectAndroidSmsSource(private val context: Context) : SmsSource {
  * Purely passive bank-SMS BroadcastReceiver registered at lowest priority (-999).
  *
  * Guarantees:
- * - NEVER calls abortBroadcast() and NEVER holds the broadcast with goAsync() — returns immediately
- *   so SMS delivery to the messaging app is never blocked or delayed.
+ * - Registered at lowest priority (-999) and NEVER calls abortBroadcast().
+ * - Uses goAsync() with a bounded timeout and guaranteed finish() so Android does not kill the
+ *   process before sealing the encrypted spool entry (T11).
  * - Combines multipart PDU segments per sender so long Iranian bank SMS messages parse intact.
  * - Respects settings.smsTrackingEnabled and never persists OTPs or personal SMS messages.
- * - If the encrypted SQLCipher database is locked/closed, seals each candidate inside
- *   [LockedSmsSpool] (AES-256-GCM) until unlock; if open, runs directly through the
- *   approved-sender ingestion pipeline and posts a neutral silent notification.
  */
 class BankSmsBroadcastReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -123,13 +122,18 @@ class BankSmsBroadcastReceiver : BroadcastReceiver() {
         }.filter { it.body.isNotBlank() }
         if (inputs.isEmpty()) return
 
-        // Purely passive: dispatch immediately to background IO scope without calling goAsync()
+        // Lowest-priority (-999) passive listener: never aborts; bounds background save with goAsync().
+        val pendingResult = goAsync()
         val appContext = context.applicationContext
         receiverScope.launch {
             try {
-                handleIncomingSms(appContext, inputs)
+                withTimeoutOrNull(8_000L) {
+                    handleIncomingSms(appContext, inputs)
+                }
             } catch (t: Throwable) {
                 SafeLogger.e("BankSmsReceiver", "Passive SMS handling error", t::class.simpleName)
+            } finally {
+                pendingResult.finish()
             }
         }
     }
@@ -178,6 +182,7 @@ class BankSmsBroadcastReceiver : BroadcastReceiver() {
                 windowSinceMillis = 0L,
                 detectInternalTransfers = settings.detectInternalTransfers,
                 autoSuggest = settings.autoCategorySuggestions,
+                fullHistory = false,
                 onTxRecorded = { tx ->
                     if (settings.silentTransactionNotifications) {
                         LocketNotifications.showSilentTransactionNotification(context, tx.id)

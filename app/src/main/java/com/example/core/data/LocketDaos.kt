@@ -26,14 +26,23 @@ interface AccountingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertBankAccount(account: BankAccountEntity)
 
-    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 ORDER BY occurredAt DESC")
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 AND pendingApproval = 0 ORDER BY occurredAt DESC")
     fun observeTransactions(accountId: String): Flow<List<BankTransactionEntity>>
 
-    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 ORDER BY occurredAt DESC")
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND deleted = 0 AND pendingApproval = 0 ORDER BY occurredAt DESC")
     suspend fun getTransactionsOnce(accountId: String): List<BankTransactionEntity>
 
-    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND bankAccountId = :bankAccountId AND deleted = 0 ORDER BY occurredAt DESC")
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND bankAccountId = :bankAccountId AND deleted = 0 AND pendingApproval = 0 ORDER BY occurredAt DESC")
     suspend fun getAccountTransactionsOnce(accountId: String, bankAccountId: String): List<BankTransactionEntity>
+
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND senderAddress = :senderAddress AND pendingApproval = 1 AND deleted = 0")
+    suspend fun getPendingTransactionsForSender(accountId: String, senderAddress: String): List<BankTransactionEntity>
+
+    @Query("UPDATE bank_transactions SET pendingApproval = 0, updatedAt = :updatedAt, version = version + 1 WHERE accountId = :accountId AND senderAddress = :senderAddress AND pendingApproval = 1 AND deleted = 0")
+    suspend fun approvePendingTransactionsForSender(accountId: String, senderAddress: String, updatedAt: Long): Int
+
+    @Query("DELETE FROM bank_transactions WHERE accountId = :accountId AND senderAddress = :senderAddress AND pendingApproval = 1")
+    suspend fun discardPendingTransactionsForSender(accountId: String, senderAddress: String): Int
 
     @Query("SELECT * FROM bank_transactions WHERE id = :id LIMIT 1")
     suspend fun findTransactionById(id: String): BankTransactionEntity?
@@ -73,6 +82,9 @@ interface AccountingDao {
 
     @Query("SELECT * FROM balance_discrepancies WHERE accountId = :accountId AND resolved = 0 ORDER BY detectedAt DESC")
     fun observeDiscrepancies(accountId: String): Flow<List<DiscrepancyEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertDiscrepancyIgnore(item: DiscrepancyEntity): Long
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertDiscrepancy(item: DiscrepancyEntity)
@@ -185,6 +197,9 @@ interface AlertsDao {
     @Query("SELECT * FROM app_alerts WHERE accountId = :accountId ORDER BY createdAt DESC")
     fun observeAlerts(accountId: String): Flow<List<AppAlertEntity>>
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertAlertIgnore(alert: AppAlertEntity): Long
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAlert(alert: AppAlertEntity)
 
@@ -212,6 +227,9 @@ interface SyncDao {
     @Query("DELETE FROM sync_outbox WHERE accountId = :accountId AND recordType = :recordType AND recordId = :recordId")
     suspend fun deleteOutboxItem(accountId: String, recordType: String, recordId: String)
 
+    @Query("DELETE FROM sync_outbox WHERE accountId = :accountId AND recordType = :recordType AND recordId = :recordId AND version = :version")
+    suspend fun deleteOutboxItemIfVersion(accountId: String, recordType: String, recordId: String, version: Long): Int
+
     @Query("SELECT * FROM sync_quarantine WHERE accountId = :accountId ORDER BY timestamp DESC")
     suspend fun getQuarantined(accountId: String): List<SyncQuarantineEntity>
 
@@ -223,6 +241,9 @@ interface SyncDao {
 
     @Query("SELECT lastPulledAt FROM sync_meta WHERE accountId = :accountId LIMIT 1")
     suspend fun getLastPulledAt(accountId: String): Long?
+
+    @Query("SELECT lastPulledSeq FROM sync_meta WHERE accountId = :accountId LIMIT 1")
+    suspend fun getLastPulledSeq(accountId: String): Long?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertMeta(meta: SyncMetaEntity)

@@ -40,7 +40,8 @@ class PinLockManager(
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     val hasPin: Boolean
-        get() = prefs.getString(KEY_PIN_HASH, null) != null
+        get() = prefs.getString(KEY_PIN_HASH, null) != null ||
+            prefs.all.keys.any { it.startsWith(KEY_BUNDLE_KS_CT) || it.startsWith(KEY_BUNDLE_CT) }
 
     val pinLength: Int
         get() = prefs.getInt(KEY_PIN_LENGTH, 4)
@@ -58,11 +59,43 @@ class PinLockManager(
 
     /** Returns true if cryptographic PIN-wrapped key material exists for [accountId]. */
     fun hasPinWrappedKeys(accountId: String): Boolean =
-        prefs.getString(KEY_BUNDLE_CT + accountId, null) != null &&
-            prefs.getString(KEY_BUNDLE_SALT + accountId, null) != null
+        (prefs.getString(KEY_BUNDLE_KS_CT + accountId, null) != null &&
+            prefs.getString(KEY_BUNDLE_KS_IV + accountId, null) != null) ||
+            (prefs.getString(KEY_BUNDLE_CT + accountId, null) != null &&
+                prefs.getString(KEY_BUNDLE_SALT + accountId, null) != null)
 
     /** Generates a fresh 32-byte random key for encrypting the SQLCipher database file. */
     fun generateDatabaseKey(): ByteArray = CryptoEngine.generateDek()
+
+    /** Stores [databaseKey] encrypted by [accountDek] so re-signing into this account opens the same DB. */
+    fun storeDekWrappedDatabaseKey(accountId: String, accountDek: ByteArray, databaseKey: ByteArray) {
+        val payload = CryptoEngine.encryptAesGcm(databaseKey, accountDek)
+        prefs.edit()
+            .putString(KEY_DEK_DBK_CT + accountId, payload.ciphertextBase64)
+            .putString(KEY_DEK_DBK_IV + accountId, payload.ivBase64)
+            .commit()
+    }
+
+    /** Returns true if a DEK-wrapped database key exists for [accountId]. */
+    fun hasDekWrappedDatabaseKey(accountId: String): Boolean =
+        prefs.getString(KEY_DEK_DBK_CT + accountId, null) != null &&
+            prefs.getString(KEY_DEK_DBK_IV + accountId, null) != null
+
+    /** Unwraps the persisted database key for [accountId] using the authenticated [accountDek]. */
+    fun unwrapDatabaseKeyWithDek(accountId: String, accountDek: ByteArray): ByteArray? {
+        val ct = prefs.getString(KEY_DEK_DBK_CT + accountId, null) ?: return null
+        val iv = prefs.getString(KEY_DEK_DBK_IV + accountId, null) ?: return null
+        val res = CryptoEngine.decryptAesGcm(CipherPayload(ct, iv), accountDek)
+        return res.getOrNull()?.takeIf { it.size == 32 }
+    }
+
+    /** Deletes the DEK-wrapped database key (use ONLY when permanently wiping an account's local DB). */
+    fun deleteDekWrappedDatabaseKey(accountId: String) {
+        prefs.edit()
+            .remove(KEY_DEK_DBK_CT + accountId)
+            .remove(KEY_DEK_DBK_IV + accountId)
+            .commit()
+    }
 
     /** Sets or updates the PIN (4 or 6 digits) verification hash with PBKDF2 + random salt. */
     fun setPin(pin: String): AppResult<Unit> {
@@ -86,7 +119,8 @@ class PinLockManager(
 
     /**
      * Cryptographically wraps both [accountDek] and [databaseKey] using a PBKDF2-derived key
-     * from [pin]. After this call, neither key can be recovered without the PIN (or biometric).
+     * from [pin], then applies an outer Android Keystore (StrongBox/TEE) AES-256-GCM layer (T06).
+     * Removes any separate offline-crackable KEY_PIN_HASH so verification relies strictly on GCM tag.
      */
     fun storePinWrappedKeys(
         accountId: String,
@@ -101,12 +135,32 @@ class PinLockManager(
         val bundleBytes = encodeBundle(accountDek, databaseKey)
         val wrapped = CryptoEngine.wrapDekWithSecret(bundleBytes, normalized, pinKdfIterations)
         bundleBytes.fill(0)
+
+        val innerJson = JSONObject()
+            .put("ct", wrapped.wrappedBase64)
+            .put("iv", wrapped.ivBase64)
+            .put("salt", wrapped.saltBase64)
+            .put("iter", wrapped.iterations)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+        val outer = keystore.encryptWithDeviceKey(innerJson)
+        innerJson.fill(0)
+
         prefs.edit()
-            .putString(KEY_BUNDLE_CT + accountId, wrapped.wrappedBase64)
-            .putString(KEY_BUNDLE_IV + accountId, wrapped.ivBase64)
-            .putString(KEY_BUNDLE_SALT + accountId, wrapped.saltBase64)
-            .putInt(KEY_BUNDLE_ITER + accountId, wrapped.iterations)
-            // Remove any legacy bare-device-key wrapped DEK so unlock always requires PIN/biometric
+            .putString(KEY_BUNDLE_KS_CT + accountId, outer.ciphertextBase64)
+            .putString(KEY_BUNDLE_KS_IV + accountId, outer.ivBase64)
+            .putInt(KEY_PIN_LENGTH, normalized.length)
+            .putInt(KEY_FAILED_ATTEMPTS, 0)
+            .putLong(KEY_LOCKOUT_REMAINING_MS, 0L)
+            .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
+            // T06: Remove raw inner fields & separate offline-guessable PIN hash
+            .remove(KEY_BUNDLE_CT + accountId)
+            .remove(KEY_BUNDLE_IV + accountId)
+            .remove(KEY_BUNDLE_SALT + accountId)
+            .remove(KEY_BUNDLE_ITER + accountId)
+            .remove(KEY_PIN_HASH)
+            .remove(KEY_PIN_SALT)
+            .remove(KEY_PIN_ITER)
             .remove(KEY_DEK_CT + accountId)
             .remove(KEY_DEK_IV + accountId)
             .apply()
@@ -114,32 +168,95 @@ class PinLockManager(
     }
 
     /**
-     * Verifies [pin] (enforcing monotonic lockout backoff) AND cryptographically unwraps
-     * the account DEK and SQLCipher database master key using the PIN.
+     * Unwraps the outer Keystore envelope (or migrates legacy inner-only bundles) and verifies [pin]
+     * strictly via the AES-256-GCM authentication tag while enforcing monotonic lockout backoff (T06).
      */
     fun unlockKeysWithPin(accountId: String, pin: String): AppResult<UnlockedKeyMaterial> {
-        val verifyRes = verifyPin(pin)
-        when (verifyRes) {
-            is AppResult.Err -> return verifyRes
-            is AppResult.Ok -> if (!verifyRes.value) return AppResult.Err(AppError.WrongCredentials)
+        val waitMs = remainingLockoutMs()
+        if (waitMs > 0L) {
+            val secs = ((waitMs + 999L) / 1000L).toInt()
+            return AppResult.Err(
+                AppError.Validation("لطفاً ${PersianFormat.formatInt(secs)} ثانیه صبر کنید و دوباره امتحان کنید.")
+            )
         }
         val normalized = PersianFormat.toLatinDigits(pin)
-        val ct = prefs.getString(KEY_BUNDLE_CT + accountId, null)
-        val iv = prefs.getString(KEY_BUNDLE_IV + accountId, null)
-        val salt = prefs.getString(KEY_BUNDLE_SALT + accountId, null)
-        val iter = prefs.getInt(KEY_BUNDLE_ITER + accountId, pinKdfIterations)
-        if (ct == null || iv == null || salt == null) {
-            return AppResult.Err(AppError.EncryptionFailed)
-        }
-        val unwrapped = CryptoEngine.unwrapDekWithSecret(WrappedKey(ct, iv, salt, iter), normalized)
+        val innerWrapped: WrappedKey = readWrappedBundle(accountId)
+            ?: return AppResult.Err(AppError.EncryptionFailed)
+        val unwrapped = CryptoEngine.unwrapDekWithSecret(innerWrapped, normalized)
         return when (unwrapped) {
             is AppResult.Ok -> {
                 val decoded = decodeBundle(unwrapped.value)
                 unwrapped.value.fill(0)
-                if (decoded != null) AppResult.Ok(decoded) else AppResult.Err(AppError.EncryptionFailed)
+                if (decoded != null) {
+                    resetLockout()
+                    // Seamlessly upgrade legacy un-outer-wrapped bundles to Keystore outer wrap
+                    if (prefs.getString(KEY_BUNDLE_KS_CT + accountId, null) == null) {
+                        storePinWrappedKeys(accountId, normalized, decoded.accountDek, decoded.databaseKey)
+                    }
+                    AppResult.Ok(decoded)
+                } else {
+                    recordFailedAttempt()
+                    AppResult.Err(AppError.WrongCredentials)
+                }
             }
-            is AppResult.Err -> AppResult.Err(AppError.EncryptionFailed)
+            is AppResult.Err -> {
+                recordFailedAttempt()
+                AppResult.Err(AppError.WrongCredentials)
+            }
         }
+    }
+
+    private fun readWrappedBundle(accountId: String): WrappedKey? {
+        val ksCt = prefs.getString(KEY_BUNDLE_KS_CT + accountId, null)
+        val ksIv = prefs.getString(KEY_BUNDLE_KS_IV + accountId, null)
+        if (ksCt != null && ksIv != null) {
+            val innerBytes = keystore.decryptWithDeviceKey(CipherPayload(ksCt, ksIv)).getOrNull() ?: return null
+            val obj = runCatching { JSONObject(String(innerBytes, Charsets.UTF_8)) }.getOrNull()
+            innerBytes.fill(0)
+            obj ?: return null
+            return WrappedKey(
+                wrappedBase64 = obj.optString("ct"),
+                ivBase64 = obj.optString("iv"),
+                saltBase64 = obj.optString("salt"),
+                iterations = obj.optInt("iter", pinKdfIterations)
+            )
+        }
+        val ct = prefs.getString(KEY_BUNDLE_CT + accountId, null) ?: return null
+        val iv = prefs.getString(KEY_BUNDLE_IV + accountId, null) ?: return null
+        val salt = prefs.getString(KEY_BUNDLE_SALT + accountId, null) ?: return null
+        val iter = prefs.getInt(KEY_BUNDLE_ITER + accountId, pinKdfIterations)
+        return WrappedKey(ct, iv, salt, iter)
+    }
+
+    /** Verifies PIN strictly via GCM tag on wrapped bundles (falls back to legacy hash if called before bundle exists). */
+    fun verifyPinForAccount(accountId: String, pin: String): AppResult<Boolean> =
+        if (hasPinWrappedKeys(accountId)) {
+            when (val res = unlockKeysWithPin(accountId, pin)) {
+                is AppResult.Ok -> { res.value.zeroize(); AppResult.Ok(true) }
+                is AppResult.Err -> {
+                    if (res.error is AppError.WrongCredentials) AppResult.Ok(false) else res
+                }
+            }
+        } else {
+            verifyPin(pin)
+        }
+
+    private fun resetLockout() {
+        prefs.edit()
+            .putInt(KEY_FAILED_ATTEMPTS, 0)
+            .putLong(KEY_LOCKOUT_REMAINING_MS, 0L)
+            .putLong(KEY_LOCKOUT_LAST_ELAPSED, 0L)
+            .apply()
+    }
+
+    private fun recordFailedAttempt() {
+        val attempts = prefs.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+        val penaltyMs = computeLockoutPenaltyMs(attempts)
+        prefs.edit()
+            .putInt(KEY_FAILED_ATTEMPTS, attempts)
+            .putLong(KEY_LOCKOUT_REMAINING_MS, penaltyMs)
+            .putLong(KEY_LOCKOUT_LAST_ELAPSED, SystemClock.elapsedRealtime())
+            .apply()
     }
 
     /** Re-wraps both keys when the user changes their PIN (without touching the database file). */
@@ -230,7 +347,7 @@ class PinLockManager(
         return (now - bg) >= timeoutMin * 60_000L
     }
 
-    /** Clears all wrapped keys for [accountId] from this device on sign-out. */
+    /** Clears PIN/biometric wrapped keys for [accountId] on sign-out (preserves DEK-wrapped DB key and recovery bundle for re-login/recovery). */
     fun clearAccountKeys(accountId: String) {
         prefs.edit()
             .remove(KEY_DEK_CT + accountId)
@@ -239,10 +356,94 @@ class PinLockManager(
             .remove(KEY_BUNDLE_IV + accountId)
             .remove(KEY_BUNDLE_SALT + accountId)
             .remove(KEY_BUNDLE_ITER + accountId)
+            .remove(KEY_BUNDLE_KS_CT + accountId)
+            .remove(KEY_BUNDLE_KS_IV + accountId)
             .remove(KEY_BIO_DEK_CT + accountId)
             .remove(KEY_BIO_DEK_IV + accountId)
-            .apply()
+            .commit()
     }
+
+    /** Wraps BOTH [accountDek] and [databaseKey] using the user's one-time recovery key (U01). */
+    fun storeRecoveryWrappedKeys(
+        accountId: String,
+        recoveryKey: String,
+        accountDek: ByteArray,
+        databaseKey: ByteArray
+    ) {
+        val normalized = normalizeRecoveryKey(recoveryKey)
+        if (normalized.isEmpty()) return
+        val bundleBytes = encodeBundle(accountDek, databaseKey)
+        val wrapped = CryptoEngine.wrapDekWithSecret(bundleBytes, normalized, pinKdfIterations)
+        bundleBytes.fill(0)
+        prefs.edit()
+            .putString(KEY_REC_BUNDLE_CT + accountId, wrapped.wrappedBase64)
+            .putString(KEY_REC_BUNDLE_IV + accountId, wrapped.ivBase64)
+            .putString(KEY_REC_BUNDLE_SALT + accountId, wrapped.saltBase64)
+            .putInt(KEY_REC_BUNDLE_ITER + accountId, wrapped.iterations)
+            .commit()
+    }
+
+    /** Returns true if a recovery-key-wrapped DB/DEK bundle exists for [accountId]. */
+    fun hasRecoveryWrappedKeys(accountId: String): Boolean =
+        prefs.getString(KEY_REC_BUNDLE_CT + accountId, null) != null &&
+            prefs.getString(KEY_REC_BUNDLE_SALT + accountId, null) != null
+
+    /** Unwraps [accountDek] and [databaseKey] using the user's recovery key (U01). */
+    fun unlockKeysWithRecoveryKey(accountId: String, recoveryKey: String): AppResult<UnlockedKeyMaterial> {
+        val normalized = normalizeRecoveryKey(recoveryKey)
+        if (normalized.length < 12) {
+            return AppResult.Err(AppError.Validation("کلید بازیابی واردشده معتبر نیست."))
+        }
+        val ct = prefs.getString(KEY_REC_BUNDLE_CT + accountId, null)
+        val iv = prefs.getString(KEY_REC_BUNDLE_IV + accountId, null)
+        val salt = prefs.getString(KEY_REC_BUNDLE_SALT + accountId, null)
+        val iter = prefs.getInt(KEY_REC_BUNDLE_ITER + accountId, pinKdfIterations)
+        if (ct == null || iv == null || salt == null) {
+            return AppResult.Err(AppError.Validation("کلید بازیابی برای این حساب ذخیره نشده است؛ می‌توانید از پشتیبان رمزنگاری‌شده استفاده کنید."))
+        }
+        val unwrapped = CryptoEngine.unwrapDekWithSecret(WrappedKey(ct, iv, salt, iter), normalized)
+        return when (unwrapped) {
+            is AppResult.Ok -> {
+                val decoded = decodeBundle(unwrapped.value)
+                unwrapped.value.fill(0)
+                if (decoded != null) AppResult.Ok(decoded) else AppResult.Err(AppError.WrongCredentials)
+            }
+            is AppResult.Err -> AppResult.Err(AppError.WrongCredentials)
+        }
+    }
+
+    /** Permanently deletes ALL wrapped keys and PIN verification data for [accountId] (used only on explicit two-step wipe). */
+    fun wipeAccountCompletely(accountId: String) {
+        prefs.edit()
+            .remove(KEY_DEK_CT + accountId)
+            .remove(KEY_DEK_IV + accountId)
+            .remove(KEY_BUNDLE_CT + accountId)
+            .remove(KEY_BUNDLE_IV + accountId)
+            .remove(KEY_BUNDLE_SALT + accountId)
+            .remove(KEY_BUNDLE_ITER + accountId)
+            .remove(KEY_BUNDLE_KS_CT + accountId)
+            .remove(KEY_BUNDLE_KS_IV + accountId)
+            .remove(KEY_BIO_DEK_CT + accountId)
+            .remove(KEY_BIO_DEK_IV + accountId)
+            .remove(KEY_DEK_DBK_CT + accountId)
+            .remove(KEY_DEK_DBK_IV + accountId)
+            .remove(KEY_REC_BUNDLE_CT + accountId)
+            .remove(KEY_REC_BUNDLE_IV + accountId)
+            .remove(KEY_REC_BUNDLE_SALT + accountId)
+            .remove(KEY_REC_BUNDLE_ITER + accountId)
+            .remove(KEY_PIN_HASH)
+            .remove(KEY_PIN_SALT)
+            .remove(KEY_PIN_ITER)
+            .remove(KEY_PIN_LENGTH)
+            .remove(KEY_FAILED_ATTEMPTS)
+            .remove(KEY_LOCKOUT_REMAINING_MS)
+            .remove(KEY_LOCKOUT_LAST_ELAPSED)
+            .remove(KEY_BIOMETRIC_ENABLED)
+            .commit()
+    }
+
+    private fun normalizeRecoveryKey(raw: String): String =
+        PersianFormat.toLatinDigits(raw).trim().uppercase().replace(Regex("[\\s-]"), "")
 
     /** Prepares an encrypting Cipher for BiometricPrompt.CryptoObject enrollment. */
     fun prepareBiometricEnrollCipher(): Cipher? = keystore.createBiometricEncryptCipher()
@@ -315,8 +516,16 @@ class PinLockManager(
         private const val KEY_BUNDLE_IV = "bundle_iv_"
         private const val KEY_BUNDLE_SALT = "bundle_salt_"
         private const val KEY_BUNDLE_ITER = "bundle_iter_"
+        private const val KEY_BUNDLE_KS_CT = "bundle_ks_ct_"
+        private const val KEY_BUNDLE_KS_IV = "bundle_ks_iv_"
         private const val KEY_BIO_DEK_CT = "bio_dek_ct_"
         private const val KEY_BIO_DEK_IV = "bio_dek_iv_"
+        private const val KEY_DEK_DBK_CT = "dek_dbk_ct_"
+        private const val KEY_DEK_DBK_IV = "dek_dbk_iv_"
+        private const val KEY_REC_BUNDLE_CT = "rec_bundle_ct_"
+        private const val KEY_REC_BUNDLE_IV = "rec_bundle_iv_"
+        private const val KEY_REC_BUNDLE_SALT = "rec_bundle_salt_"
+        private const val KEY_REC_BUNDLE_ITER = "rec_bundle_iter_"
 
         fun computeLockoutPenaltyMs(attempts: Int): Long = when {
             attempts < 3 -> 0L

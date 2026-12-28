@@ -181,34 +181,43 @@ class AndroidKeystoreProvider : KeystoreProvider {
     private fun getOrCreateDeviceKey(): SecretKey {
         val existing = keyStore.getKey(DEVICE_KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
-        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
-        val spec = KeyGenParameterSpec.Builder(
-            DEVICE_KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .build()
-        generator.init(spec)
-        return generator.generateKey()
+        return generateAesGcmKey(DEVICE_KEY_ALIAS, requireUserAuth = false)
     }
 
     private fun getOrCreateBiometricKey(): SecretKey {
         val existing = keyStore.getKey(BIOMETRIC_KEY_ALIAS, null) as? SecretKey
         if (existing != null) return existing
+        return generateAesGcmKey(BIOMETRIC_KEY_ALIAS, requireUserAuth = true)
+    }
+
+    private fun generateAesGcmKey(alias: String, requireUserAuth: Boolean): SecretKey {
+        val tryStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        if (tryStrongBox) {
+            runCatching {
+                return buildAndGenerateKey(alias, requireUserAuth, strongBox = true)
+            }
+        }
+        return buildAndGenerateKey(alias, requireUserAuth, strongBox = false)
+    }
+
+    private fun buildAndGenerateKey(alias: String, requireUserAuth: Boolean, strongBox: Boolean): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         val builder = KeyGenParameterSpec.Builder(
-            BIOMETRIC_KEY_ALIAS,
+            alias,
             KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
         )
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setKeySize(256)
-            .setUserAuthenticationRequired(true)
-            .setInvalidatedByBiometricEnrollment(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+        if (requireUserAuth) {
+            builder.setUserAuthenticationRequired(true)
+            builder.setInvalidatedByBiometricEnrollment(true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
+            }
+        }
+        if (strongBox && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            builder.setIsStrongBoxBacked(true)
         }
         generator.init(builder.build())
         return generator.generateKey()

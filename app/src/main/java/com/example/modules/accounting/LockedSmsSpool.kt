@@ -7,17 +7,24 @@ import com.example.core.util.SafeLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+
+/** Decrypted spooled SMS paired with a stable entry id for commit-before-delete semantics (T11). */
+data class SpooledSmsItem(
+    val id: String,
+    val input: RawSmsInput
+)
 
 /**
  * Encrypted temporary spool for bank-SMS payloads received while the SQLCipher
  * database is locked and closed.
  *
- * Security invariants:
+ * Security & durability invariants:
  * - Every queued entry is sealed individually with AES-256-GCM via [KeystoreProvider]
  *   (random IV per message). No plaintext SMS text is ever written to disk.
- * - Immediately shredded (deleted) after being drained into the parser on unlock.
- * - Works today for Share-while-locked payloads and serves as the ready seam if a
- *   passive BroadcastReceiver is enabled in a non-Creator-Program build.
+ * - All writes use atomic temp-file + fsync + rename so crashes never corrupt or truncate the spool.
+ * - Callers should use [peekAll] -> commit to DB -> [removeByIds] so a failed import never loses SMS.
  */
 class LockedSmsSpool(
     private val spoolDir: File,
@@ -47,10 +54,11 @@ class LockedSmsSpool(
             val entries = readArrayLocked()
             entries.put(
                 JSONObject()
+                    .put("id", UUID.randomUUID().toString())
                     .put("ct", encrypted.ciphertextBase64)
                     .put("iv", encrypted.ivBase64)
             )
-            spoolFile.writeText(entries.toString())
+            writeAtomicLocked(entries.toString())
         }
     }
 
@@ -59,15 +67,16 @@ class LockedSmsSpool(
     }
 
     /**
-     * Decrypts all queued entries, shreds the spool file immediately so zero raw SMS
-     * persists after processing, and returns the decoded messages in arrival order.
+     * Decrypts all queued entries WITHOUT deleting them from disk.
+     * After committing the parsed rows into the encrypted DB, call [removeByIds] with the processed IDs.
      */
-    fun drainAll(): List<RawSmsInput> = synchronized(lock) {
+    fun peekAll(): List<SpooledSmsItem> = synchronized(lock) {
         if (!spoolFile.exists()) return emptyList()
         val entries = readArrayLocked()
-        val results = mutableListOf<RawSmsInput>()
+        val results = mutableListOf<SpooledSmsItem>()
         for (i in 0 until entries.length()) {
             val obj = entries.optJSONObject(i) ?: continue
+            val id = obj.optString("id").ifBlank { "legacy_$i" }
             val ct = obj.optString("ct")
             val iv = obj.optString("iv")
             if (ct.isEmpty() || iv.isEmpty()) continue
@@ -79,17 +88,52 @@ class LockedSmsSpool(
             runCatching {
                 val parsed = JSONObject(String(decrypted, Charsets.UTF_8))
                 results.add(
-                    RawSmsInput(
-                        sender = parsed.optString("sender", "BANK"),
-                        body = parsed.optString("body", ""),
-                        receivedAtMillis = parsed.optLong("ts", System.currentTimeMillis())
+                    SpooledSmsItem(
+                        id = id,
+                        input = RawSmsInput(
+                            sender = parsed.optString("sender", "BANK"),
+                            body = parsed.optString("body", ""),
+                            receivedAtMillis = parsed.optLong("ts", System.currentTimeMillis())
+                        )
                     )
                 )
             }
             decrypted.fill(0)
         }
-        shredFileLocked()
         return results
+    }
+
+    /**
+     * Removes only the entries whose IDs are in [processedIds].
+     * Shreds (overwrites + deletes) the spool file once no entries remain.
+     */
+    fun removeByIds(processedIds: Set<String>) {
+        if (processedIds.isEmpty()) return
+        synchronized(lock) {
+            if (!spoolFile.exists()) return
+            val entries = readArrayLocked()
+            val remaining = JSONArray()
+            for (i in 0 until entries.length()) {
+                val obj = entries.optJSONObject(i) ?: continue
+                val id = obj.optString("id").ifBlank { "legacy_$i" }
+                if (id !in processedIds) remaining.put(obj)
+            }
+            if (remaining.length() == 0) {
+                shredFileLocked()
+            } else {
+                writeAtomicLocked(remaining.toString())
+            }
+        }
+    }
+
+    /**
+     * Decrypts all queued entries, shreds the spool file immediately, and returns the decoded messages.
+     * Prefer [peekAll] + [removeByIds] for crash-safe commit-before-delete flows.
+     */
+    fun drainAll(): List<RawSmsInput> = synchronized(lock) {
+        val items = peekAll()
+        shredFileLocked()
+        return items.map { it.input }
     }
 
     fun clear() = synchronized(lock) {
@@ -102,6 +146,21 @@ class LockedSmsSpool(
         return runCatching { JSONArray(f.readText()) }.getOrDefault(JSONArray())
     }
 
+    private fun writeAtomicLocked(content: String) {
+        val target = spoolFile
+        val tmp = File(spoolDir, "${target.name}.tmp")
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        FileOutputStream(tmp).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            runCatching { fos.fd.sync() }
+        }
+        if (!tmp.renameTo(target)) {
+            if (target.exists()) target.delete()
+            check(tmp.renameTo(target)) { "Atomic rename failed for encrypted SMS spool" }
+        }
+    }
+
     private fun shredFileLocked() {
         val f = File(spoolDir, "pending_encrypted_sms_v1.json")
         if (f.exists()) {
@@ -111,5 +170,7 @@ class LockedSmsSpool(
             }
             f.delete()
         }
+        val tmp = File(spoolDir, "pending_encrypted_sms_v1.json.tmp")
+        if (tmp.exists()) runCatching { tmp.delete() }
     }
 }

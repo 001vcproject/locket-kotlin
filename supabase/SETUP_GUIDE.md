@@ -20,15 +20,22 @@
 `app/src/main/java/com/example/core/config/SupabaseConfig.kt`
 
 مقادیر جایگزین (placeholder) را با مقادیر پروژه خود پر کنید:
-- `projectUrl` ← آدرس پروژه Supabase (مثلاً `https://YOUR_PROJECT.supabase.co`)
-- `publishableAnonKey` ← کلید عمومی (`anon` / publishable key)
-- `redirectUrl` ← آدرس بازگشت اپ (`locket://auth/callback`)
+- `PROJECT_URL` ← آدرس پروژه Supabase (مثلاً `https://YOUR_PROJECT.supabase.co`)
+- `PUBLISHABLE_ANON_KEY` ← کلید عمومی (`anon` / publishable key)
+- `AUTH_REDIRECT_URL` ← آدرس بازگشت اپ (`locket://auth/callback`)
+- `ENABLE_SUPABASE_BACKEND` ← تنها پس از تکمیل `TODO`های `SupabaseBackendSkeleton` برابر `true` شود.
 
 > **هشدار امنیتی:** هرگز `service_role` key را داخل اپلیکیشن اندروید قرار ندهید.
 
-## گام ۵: فعال‌سازی پیاده‌سازی سرور
-در فایل `app/src/main/java/com/example/core/di/AppContainer.kt` کافی است پیاده‌سازی `LocalMockBackend` را به `SupabaseBackendSkeleton` (پس از تکمیل بخش‌های مشخص‌شده با `TODO`) تغییر دهید. هیچ بخش دیگری از اپلیکیشن نیاز به بازنویسی ندارد.
+## گام ۵: تست قوانین امنیتی (RLS) و تریگرها
+پس از اجرای `0001_locket_schema.sql` روی یک پایگاه‌داده آزمایشی، اسکریپت `supabase/tests/rls_test.sql` را اجرا کنید. این اسکریپت راه‌اندازی اولین `main_admin`، الزام کد دعوت، جداسازی کاربران، مسدود بودن بازگردانی دستگاه لغوشده و رد نسخه‌های قدیمی / بازگشت رکوردهای حذف‌شده را در قالب `BEGIN ... ROLLBACK` بررسی می‌کند.
+
+## گام ۶: مهاجرت داده‌های محلی فعلی به Supabase
+1. در حالت محلی فعلی، از بخش **تنظیمات ← پشتیبان‌گیری و بازیابی رمزنگاری‌شده** یک فایل پشتیبان `.locketbak` با رمز قوی ذخیره کنید.
+2. پس از تکمیل اتصال سرور و فعال‌سازی `ENABLE_SUPABASE_BACKEND = true`، حساب `main_admin` جدید بسازید.
+3. فایل `.locketbak` را در بخش **بازیابی** وارد کنید تا تمام ۹ نوع رکورد با رمزنگاری مجدد به صف همگام‌سازی منتقل و به‌صورت فقط-ciphertext با نشانگر `server_seq` بارگذاری شوند.
 
 ## نکات حفظ حریم خصوصی
 - تمام داده‌های سه ماژول (حسابداری، دفترچه، گاوصندوق) قبل از خروج از گوشی با کلید اختصاصی حساب رمزنگاری می‌شوند و سرور فقط متن غیرقابل‌خواندن (ciphertext) دریافت می‌کند.
 - کد پیامک OTP، متن خام پیامک بانکی، شماره حساب کامل، پین قفل گوشی و کلیدهای رمزنگاری اصلی هرگز به سرور ارسال نمی‌شوند.
+- دریافت تغییرات از سرور با نشانگر افزایشی `server_seq` انجام می‌شود تا تغییرات هم‌میلی‌ثانیه‌ای جا نمانند.

@@ -197,5 +197,56 @@ class IranianBankSmsParserTest {
         assertEquals(750_000L, tx.amountRial)
         assertEquals(1_500_000L, tx.resultingBalanceRial)
     }
+
+    @Test
+    fun `T04 iso date and compact dash time never trigger trailing minus amount or direction`() {
+        val iso = IranianBankSmsParser.parse(
+            "MELLAT",
+            "واریز مبلغ 500,000 ریال مانده 1,500,000 ریال تاریخ 1404-05-12",
+            now
+        ) as SmsParseOutcome.Transaction
+        assertEquals(TxDirection.IN, iso.tx.direction)
+        assertEquals(500_000L, iso.tx.amountRial)
+        assertEquals(1_500_000L, iso.tx.resultingBalanceRial)
+
+        val dashTime = IranianBankSmsParser.parse(
+            "SAMAN",
+            "واریز 250,000 ریال مانده 900,000 ریال 0512-14:30",
+            now
+        ) as SmsParseOutcome.Transaction
+        assertEquals(TxDirection.IN, dashTime.tx.direction)
+        assertEquals(250_000L, dashTime.tx.amountRial)
+        assertEquals(900_000L, dashTime.tx.resultingBalanceRial)
+    }
+
+    @Test
+    fun `T05 balance and amount regexes never merge digits across newlines`() {
+        val res = IranianBankSmsParser.parse(
+            "MELLI",
+            "برداشت 500,000 ریال\nمانده 1,000,000\n1404/05/12",
+            now
+        ) as SmsParseOutcome.Transaction
+        assertEquals(500_000L, res.tx.amountRial)
+        assertEquals(1_000_000L, res.tx.resultingBalanceRial)
+
+        val nextLineDate = IranianBankSmsParser.parse(
+            "MELLI",
+            "واریز 300,000 ریال\nمانده: 2,400,000 ریال\n123456",
+            now
+        ) as SmsParseOutcome.Transaction
+        assertEquals(300_000L, nextLineDate.tx.amountRial)
+        assertEquals(2_400_000L, nextLineDate.tx.resultingBalanceRial)
+    }
+
+    @Test
+    fun `T15 merchant regex does not match substring inside bank name saderat`() {
+        val res = IranianBankSmsParser.parse(
+            "SADERAT",
+            "بانک صادرات ایران\nبرداشت 500,000 ریال\nمانده 1,000,000",
+            now
+        ) as SmsParseOutcome.Transaction
+        assertEquals("saderat", res.tx.bankId)
+        assertEquals("", res.tx.merchantOrCounterparty)
+    }
 }
 

@@ -136,6 +136,7 @@ class AccountingRepository(
         windowSinceMillis: Long,
         detectInternalTransfers: Boolean,
         autoSuggest: Boolean,
+        fullHistory: Boolean = false,
         onTxRecorded: ((BankTransactionEntity) -> Unit)? = null
     ): ImportProgress {
         ensureDefaultCategories(accountId)
@@ -152,6 +153,12 @@ class AccountingRepository(
 
         val touchedAccountIds = linkedSetOf<String>()
         val learnedRules = accountingDao.getSuggestionRules(accountId)
+        // T19: Cache senders, bank accounts, and active OTP hints once instead of querying SQLite per SMS.
+        val cachedSenders = accountingDao.getSendersOnce(accountId).toMutableList()
+        val cachedSendersByAddr = cachedSenders.associateByTo(linkedMapOf()) { it.senderAddress }
+        val cachedBankAccountsByKey = accountingDao.getBankAccountsOnce(accountId)
+            .associateByTo(linkedMapOf()) { "${it.bankId}|${it.maskedTail}" }
+        var cachedOtpHints = accountingDao.getActiveOtpHints(accountId, now).toMutableList()
 
         try {
             filtered.forEachIndexed { index, sms ->
@@ -169,16 +176,18 @@ class AccountingRepository(
                 when (val outcome = IranianBankSmsParser.parse(sms.sender, sms.body, sms.receivedAtMillis)) {
                     is SmsParseOutcome.Ignored -> Unit
                     is SmsParseOutcome.MerchantHintOnly -> {
-                        accountingDao.upsertOtpHint(
-                            OtpMerchantHintEntity(
-                                id = UUID.randomUUID().toString(),
-                                accountId = accountId,
-                                merchantName = outcome.hint.merchantName,
-                                amountRial = outcome.hint.amountRial,
-                                createdAt = outcome.hint.createdAtMillis,
-                                expiresAt = outcome.hint.createdAtMillis + SEVEN_DAYS_MS
-                            )
+                        val hintEntity = OtpMerchantHintEntity(
+                            id = UUID.randomUUID().toString(),
+                            accountId = accountId,
+                            merchantName = outcome.hint.merchantName,
+                            amountRial = outcome.hint.amountRial,
+                            createdAt = outcome.hint.createdAtMillis,
+                            expiresAt = outcome.hint.createdAtMillis + SEVEN_DAYS_MS
                         )
+                        accountingDao.upsertOtpHint(hintEntity)
+                        if (hintEntity.expiresAt > now) {
+                            cachedOtpHints.add(hintEntity)
+                        }
                     }
                     is SmsParseOutcome.NeedsReview -> {
                         val c = outcome.candidate
@@ -201,13 +210,12 @@ class AccountingRepository(
                     is SmsParseOutcome.Transaction -> {
                         val parsed = outcome.tx
                         foundBanks.add(parsed.bankId)
-                        val existingSenders = accountingDao.getSendersOnce(accountId)
                         val decision = SenderApprovalEngine.evaluateNewSender(
-                            sms.sender, parsed.bankId, existingSenders
+                            sms.sender, parsed.bankId, cachedSenders
                         )
 
                         // Upsert sender summary (without storing raw SMS!)
-                        val existingSender = accountingDao.findSender(accountId, sms.sender)
+                        val existingSender = cachedSendersByAddr[sms.sender]
                         val status = when (decision) {
                             SenderDecision.APPROVE, SenderDecision.AUTO_APPROVE -> "APPROVED"
                             SenderDecision.KEEP_REJECTED -> "REJECTED"
@@ -230,6 +238,9 @@ class AccountingRepository(
                             updatedAt = now
                         )
                         accountingDao.upsertSender(senderEntity)
+                        cachedSendersByAddr[sms.sender] = senderEntity
+                        val existingIdx = cachedSenders.indexOfFirst { it.senderAddress == sms.sender }
+                        if (existingIdx >= 0) cachedSenders[existingIdx] = senderEntity else cachedSenders.add(senderEntity)
                         onRecordChanged?.invoke(SyncRecordSerializer.fromSender(senderEntity))
 
                         if (status == "PENDING" && existingSender == null) {
@@ -248,16 +259,26 @@ class AccountingRepository(
                             )
                         }
 
-                        // Only APPROVED senders write transactions to the ledger
-                        if (status == "APPROVED") {
+                        // T08: APPROVED senders record live ledger transactions; PENDING senders store
+                        // parsed-only hidden rows (pendingApproval=true) so approving activates full history!
+                        if (status == "APPROVED" || status == "PENDING") {
+                            val isPending = status == "PENDING"
                             if (accountingDao.hasFingerprint(accountId, parsed.fingerprint)) {
                                 dupes++
                             } else {
-                                val bankAccount = findOrCreateBankAccount(accountId, parsed.bankId, parsed.maskedTail, now)
-                                touchedAccountIds.add(bankAccount.id)
+                                val bankAccount = findOrCreateBankAccountCached(
+                                    accountId = accountId,
+                                    bankId = parsed.bankId,
+                                    maskedTail = parsed.maskedTail,
+                                    now = now,
+                                    cache = cachedBankAccountsByKey
+                                )
+                                if (!isPending) {
+                                    touchedAccountIds.add(bankAccount.id)
+                                }
 
                                 // Optional non-ambiguous OTP merchant enrichment (no OTP stored!)
-                                val otpHints = accountingDao.getActiveOtpHints(accountId, now)
+                                val otpHints = cachedOtpHints
                                     .filter { h -> h.amountRial == null || h.amountRial == parsed.amountRial }
                                 val merchantFinal = parsed.merchantOrCounterparty.ifBlank {
                                     if (otpHints.size == 1) otpHints.first().merchantName else ""
@@ -291,14 +312,18 @@ class AccountingRepository(
                                     channel = parsed.channel,
                                     merchantOrCounterparty = merchantFinal,
                                     suggestedCategoryId = suggested,
+                                    pendingApproval = isPending,
+                                    senderAddress = sms.sender,
                                     createdAt = now,
                                     updatedAt = now
                                 )
                                 val inserted = accountingDao.insertTransactionIgnore(entity)
                                 if (inserted != -1L) {
-                                    added++
-                                    onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(entity))
-                                    onTxRecorded?.invoke(entity)
+                                    if (!isPending) {
+                                        added++
+                                        onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(entity))
+                                        onTxRecorded?.invoke(entity)
+                                    }
                                 } else {
                                     dupes++
                                 }
@@ -316,7 +341,7 @@ class AccountingRepository(
 
             // Reconcile every touched account & always keep latest bank-stated balance
             for (baId in touchedAccountIds) {
-                reconcileBankAccount(accountId, baId, fullHistory = windowSinceMillis == 0L)
+                reconcileBankAccount(accountId, baId, fullHistory = fullHistory)
             }
 
             if (detectInternalTransfers) {
@@ -353,8 +378,11 @@ class AccountingRepository(
         }
         val now = System.currentTimeMillis()
         for (d in discrepancies) {
-            val discId = UUID.randomUUID().toString()
-            accountingDao.upsertDiscrepancy(
+            // T09: Deterministic discrepancy ID prevents duplicate discrepancy rows & duplicate alerts
+            val discId = "disc_" + com.example.core.crypto.CryptoEngine.sha256Hex(
+                "$accountId|$bankAccountId|${d.detectedAtMillis}|${d.bankStatedBalanceRial}"
+            ).take(24)
+            val inserted = accountingDao.insertDiscrepancyIgnore(
                 DiscrepancyEntity(
                     id = discId,
                     accountId = accountId,
@@ -365,18 +393,20 @@ class AccountingRepository(
                     detectedAt = d.detectedAtMillis
                 )
             )
-            alertsDao.upsertAlert(
-                AppAlertEntity(
-                    id = UUID.randomUUID().toString(),
-                    accountId = accountId,
-                    alertKind = "DISCREPANCY",
-                    title = "اختلاف موجودی نیاز به بررسی دارد",
-                    message = "اختلاف تراز بیش از ۵٬۰۰۰ تومان شناسایی شد.",
-                    targetRoute = "accounting_discrepancies",
-                    targetId = discId,
-                    createdAt = now
+            if (inserted != -1L) {
+                alertsDao.insertAlertIgnore(
+                    AppAlertEntity(
+                        id = "alert_$discId",
+                        accountId = accountId,
+                        alertKind = "DISCREPANCY",
+                        title = "اختلاف موجودی نیاز به بررسی دارد",
+                        message = "اختلاف تراز بیش از ۵٬۰۰۰ تومان شناسایی شد.",
+                        targetRoute = "accounting_discrepancies",
+                        targetId = discId,
+                        createdAt = now
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -388,10 +418,10 @@ class AccountingRepository(
         for (m in matches) {
             val outTx = txMap[m.outgoingTxId] ?: continue
             val inTx = txMap[m.incomingTxId] ?: continue
+            // Never mutate direction ("IN"/"OUT") so balance-chain reconciliation deltas stay exact.
             val outUpdated = outTx.copy(
                 isInternalTransfer = true,
                 internalTransferPairId = inTx.id,
-                direction = "NEUTRAL",
                 categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
                 updatedAt = now,
                 version = outTx.version + 1
@@ -399,7 +429,6 @@ class AccountingRepository(
             val inUpdated = inTx.copy(
                 isInternalTransfer = true,
                 internalTransferPairId = outTx.id,
-                direction = "NEUTRAL",
                 categoryId = "${accountId}_${DefaultCategories.CAT_INTERNAL_TRANSFER}",
                 updatedAt = now,
                 version = inTx.version + 1
@@ -420,7 +449,6 @@ class AccountingRepository(
             isInternalTransfer = false,
             internalTransferPairId = null,
             internalTransferExcluded = true,
-            direction = if (tx.txType == "TRANSFER" && pair != null && tx.amountRial >= pair.amountRial) "OUT" else "IN",
             categoryId = null,
             updatedAt = now,
             version = tx.version + 1
@@ -432,7 +460,6 @@ class AccountingRepository(
                 isInternalTransfer = false,
                 internalTransferPairId = null,
                 internalTransferExcluded = true,
-                direction = if (tx.amountRial >= pair.amountRial) "IN" else "OUT",
                 categoryId = null,
                 updatedAt = now,
                 version = pair.version + 1
@@ -473,22 +500,84 @@ class AccountingRepository(
         accountingDao.upsertDiscrepancy(discrepancy.copy(resolved = true, adjustmentTxId = adjId))
     }
 
-    suspend fun approveSender(sender: BankSenderEntity) {
-        val updated = sender.copy(status = "APPROVED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
+    suspend fun approveSender(sender: BankSenderEntity): Int {
+        val now = System.currentTimeMillis()
+        val updated = sender.copy(status = "APPROVED", autoApproved = false, updatedAt = now, version = sender.version + 1)
         accountingDao.upsertSender(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
+
+        // T08: Activate any parsed transactions that arrived while this sender was PENDING
+        val pendingTxs = accountingDao.getPendingTransactionsForSender(sender.accountId, sender.senderAddress)
+        if (pendingTxs.isNotEmpty()) {
+            accountingDao.approvePendingTransactionsForSender(sender.accountId, sender.senderAddress, now)
+            val touched = linkedSetOf<String>()
+            for (tx in pendingTxs) {
+                touched.add(tx.bankAccountId)
+                onRecordChanged?.invoke(
+                    SyncRecordSerializer.fromTransaction(
+                        tx.copy(pendingApproval = false, updatedAt = now, version = tx.version + 1)
+                    )
+                )
+            }
+            for (baId in touched) {
+                reconcileBankAccount(sender.accountId, baId, fullHistory = false)
+            }
+            runInternalTransferDetection(sender.accountId)
+        }
+        return pendingTxs.size
     }
 
     suspend fun rejectSender(sender: BankSenderEntity) {
         val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
         accountingDao.upsertSender(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
+        accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
     }
 
     suspend fun revokeSender(sender: BankSenderEntity) {
         val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = System.currentTimeMillis(), version = sender.version + 1)
         accountingDao.upsertSender(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromSender(updated))
+        accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
+    }
+
+    /** Resolves a review queue item by either inserting a manually confirmed transaction or ignoring it (U03). */
+    suspend fun resolveReviewItem(
+        item: ReviewQueueEntity,
+        approveAsTransaction: Boolean,
+        direction: String = "OUT",
+        amountRial: Long? = null,
+        merchant: String = ""
+    ) {
+        val now = System.currentTimeMillis()
+        if (approveAsTransaction && amountRial != null && amountRial > 0L) {
+            val bankId = item.bankIdHint ?: IranianBanks.UNKNOWN.id
+            val bankAccount = findOrCreateBankAccount(item.accountId, bankId, item.extractedTail, now)
+            val tx = BankTransactionEntity(
+                id = UUID.randomUUID().toString(),
+                accountId = item.accountId,
+                bankAccountId = bankAccount.id,
+                bankId = bankId,
+                fingerprint = "REV_${item.id}",
+                direction = direction,
+                amountRial = amountRial,
+                resultingBalanceRial = item.extractedBalanceRial,
+                maskedTail = item.extractedTail,
+                occurredAt = item.receivedAt,
+                arrivalAt = item.receivedAt,
+                txType = "MANUAL_REVIEW",
+                channel = "بررسی دستی",
+                merchantOrCounterparty = merchant.trim(),
+                pendingApproval = false,
+                senderAddress = item.senderAddress,
+                createdAt = now,
+                updatedAt = now
+            )
+            accountingDao.insertTransactionIgnore(tx)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(tx))
+            reconcileBankAccount(item.accountId, bankAccount.id, fullHistory = false)
+        }
+        accountingDao.upsertReviewItem(item.copy(resolved = true))
     }
 
     suspend fun updateBankAccount(account: BankAccountEntity) {
@@ -629,6 +718,33 @@ class AccountingRepository(
             dailyBreakdown = byDay,
             topMerchants = topMerchants
         )
+    }
+
+    private suspend fun findOrCreateBankAccountCached(
+        accountId: String,
+        bankId: String,
+        maskedTail: String?,
+        now: Long,
+        cache: MutableMap<String, BankAccountEntity>
+    ): BankAccountEntity {
+        val tail = maskedTail?.takeLast(4).orEmpty().ifBlank { "0000" }
+        val key = "$bankId|$tail"
+        cache[key]?.let { return it }
+        val bank = IranianBanks.byId(bankId)
+        val created = BankAccountEntity(
+            id = UUID.randomUUID().toString(),
+            accountId = accountId,
+            bankId = bankId,
+            displayName = if (tail == "0000") bank.nameFa else "${bank.shortNameFa} (${tail})",
+            maskedTail = tail,
+            includeInTotal = true,
+            createdAt = now,
+            updatedAt = now
+        )
+        accountingDao.upsertBankAccount(created)
+        cache[key] = created
+        onRecordChanged?.invoke(SyncRecordSerializer.fromBankAccount(created))
+        return created
     }
 
     private suspend fun findOrCreateBankAccount(

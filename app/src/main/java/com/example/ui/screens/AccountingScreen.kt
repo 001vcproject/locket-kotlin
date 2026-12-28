@@ -10,6 +10,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -29,10 +31,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -136,7 +144,7 @@ fun AccountingScreen(vm: LocketViewModel) {
                 0 -> TransactionsTab(vm, transactions, accounts, categories, settings.hideAmounts) { selectedTx = it }
                 1 -> AccountsTab(accounts, settings.hideAmounts) { editingAccount = it }
                 2 -> SendersAndReviewTab(vm, senders, reviewQueue, discrepancies, settings.hideAmounts)
-                3 -> MonthlyReportTab(vm, transactions, categories, settings.hideAmounts)
+                3 -> MonthlyReportTab(vm, transactions, accounts, categories, settings.hideAmounts)
             }
         }
     }
@@ -465,12 +473,80 @@ private fun SendersAndReviewTab(
         }
 
         if (reviewQueue.isNotEmpty()) {
-            item { Text("صف بررسی پیامک‌های مبهم", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold) }
+            item { LocketSectionHeader("صف بررسی پیامک‌های مبهم", count = reviewQueue.size, accentColor = glass.warningColor) }
             items(reviewQueue, key = { it.id }) { item ->
-                GlassCard {
+                var showResolve by remember { mutableStateOf(false) }
+                GlassCard(accentTint = glass.warningColor, modifier = Modifier.animateItem()) {
                     Text("فرستنده: ${item.senderAddress}", fontWeight = FontWeight.Bold)
                     Text(item.reasonFa, style = MaterialTheme.typography.bodySmall, color = glass.warningColor)
                     item.extractedAmountRial?.let { Text("مبلغ احتمالی: ${Money.formatTomanFromRial(it, hideAmounts)}", style = MaterialTheme.typography.bodySmall) }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = { showResolve = true },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) { Text("تأیید / اصلاح") }
+                        OutlinedButton(
+                            onClick = { vm.resolveReviewItem(item, approveAsTransaction = false) },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) { Text("نادیده گرفتن") }
+                    }
+                }
+                if (showResolve) {
+                    var dir by remember { mutableStateOf("OUT") }
+                    var amountTomanStr by remember {
+                        mutableStateOf(item.extractedAmountRial?.let { (it / 10L).toString() }.orEmpty())
+                    }
+                    var merchant by remember { mutableStateOf("") }
+                    var err by remember { mutableStateOf<String?>(null) }
+                    AlertDialog(
+                        onDismissRequest = { showResolve = false },
+                        shape = LocketDialogShape,
+                        title = { Text("تأیید و اصلاح پیامک مبهم", fontWeight = FontWeight.Bold) },
+                        text = {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text("فرستنده: ${item.senderAddress}", style = MaterialTheme.typography.bodySmall)
+                                LiquidSegmentedControl(
+                                    options = listOf("برداشت", "واریز"),
+                                    selectedIndex = if (dir == "IN") 1 else 0,
+                                    onSelect = { dir = if (it == 1) "IN" else "OUT" }
+                                )
+                                OutlinedTextField(
+                                    value = amountTomanStr,
+                                    onValueChange = { amountTomanStr = PersianFormat.toLatinDigits(it).filter(Char::isDigit); err = null },
+                                    label = { Text("مبلغ (تومان)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                OutlinedTextField(
+                                    value = merchant,
+                                    onValueChange = { merchant = it },
+                                    label = { Text("پذیرنده / شرح (اختیاری)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                            }
+                        },
+                        confirmButton = {
+                            Button(onClick = {
+                                val amt = amountTomanStr.toLongOrNull()
+                                if (amt == null || amt <= 0L) {
+                                    err = "لطفاً مبلغ معتبر (بیش از صفر) وارد کنید."
+                                } else {
+                                    vm.resolveReviewItem(item, approveAsTransaction = true, direction = dir, amountToman = amt, merchant = merchant)
+                                    showResolve = false
+                                }
+                            }) { Text("ثبت تراکنش") }
+                        },
+                        dismissButton = { TextButton(onClick = { showResolve = false }) { Text("انصراف") } }
+                    )
                 }
             }
         }
@@ -539,6 +615,7 @@ private fun SendersAndReviewTab(
 private fun MonthlyReportTab(
     vm: LocketViewModel,
     transactions: List<BankTransactionEntity>,
+    accounts: List<BankAccountEntity>,
     categories: List<CategoryEntity>,
     hideAmounts: Boolean
 ) {
@@ -548,6 +625,30 @@ private fun MonthlyReportTab(
     var viewMonth by remember { mutableIntStateOf(today.month) }
     val report = remember(viewYear, viewMonth, transactions, categories) {
         vm.computeMonthlyReport(viewYear, viewMonth, transactions, categories)
+    }
+
+    // U04: Accurate daily total balance trend = sum of each included account's latest bank-stated balance up to each day
+    val balanceSeries = remember(viewYear, viewMonth, transactions, accounts) {
+        val includedIds = accounts.filter { !it.deleted && !it.hidden && it.includeInTotal }.map { it.id }.toSet()
+        val (mStart, mEnd) = JalaliCalendar.monthBoundsMillis(viewYear, viewMonth)
+        val withBal = transactions.filter { !it.deleted && !it.pendingApproval && it.bankAccountId in includedIds && it.resultingBalanceRial != null }
+            .sortedBy { it.occurredAt }
+        val latestByAcc = mutableMapOf<String, Long>()
+        // Seed with balances before the month started
+        for (tx in withBal) {
+            if (tx.occurredAt < mStart) latestByAcc[tx.bankAccountId] = tx.resultingBalanceRial!!
+        }
+        val monthPoints = mutableListOf<Pair<Int, Long>>()
+        val inMonthByDay = withBal.filter { it.occurredAt in mStart..mEnd }
+            .groupBy { JalaliCalendar.fromEpochMillis(it.occurredAt).day }
+            .toSortedMap()
+        for ((day, dayTxs) in inMonthByDay) {
+            for (tx in dayTxs) {
+                latestByAcc[tx.bankAccountId] = tx.resultingBalanceRial!!
+            }
+            monthPoints.add(day to latestByAcc.values.sum())
+        }
+        monthPoints
     }
 
     LazyColumn(
@@ -600,6 +701,47 @@ private fun MonthlyReportTab(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = glass.glassBorderSubtle)
                 ReportRow("مانده خالص", report.netRial, hideAmounts, MaterialTheme.colorScheme.primary)
                 ReportRow("تغییر نسبت به ماه قبل", report.netRial - report.prevMonthNetRial, hideAmounts, MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        if (balanceSeries.size >= 2) {
+            item {
+                GlassCard {
+                    Text("روند تراز روزانه کل حساب‌ها", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(
+                        "جمع آخرین موجودی اعلامی هر حساب در پایان هر روز",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    val lineColor = MaterialTheme.colorScheme.primary
+                    val minV = balanceSeries.minOf { it.second }
+                    val maxV = balanceSeries.maxOf { it.second }
+                    val span = (maxV - minV).coerceAtLeast(1L).toFloat()
+                    Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
+                        val path = Path()
+                        balanceSeries.forEachIndexed { idx, (_, value) ->
+                            val x = if (balanceSeries.size == 1) size.width / 2f else (idx.toFloat() / (balanceSeries.size - 1)) * size.width
+                            val norm = (value - minV).toFloat() / span
+                            val y = size.height - 10.dp.toPx() - norm * (size.height - 20.dp.toPx())
+                            if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = path,
+                            color = lineColor,
+                            style = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                        val lastIdx = balanceSeries.lastIndex
+                        val lx = size.width
+                        val ly = size.height - 10.dp.toPx() - ((balanceSeries.last().second - minV).toFloat() / span) * (size.height - 20.dp.toPx())
+                        drawCircle(color = lineColor, radius = 4.5.dp.toPx(), center = Offset(lx, ly))
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("روز ${PersianFormat.formatInt(balanceSeries.first().first)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Money.formatTomanFromRial(balanceSeries.last().second, hideAmounts), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = lineColor)
+                        Text("روز ${PersianFormat.formatInt(balanceSeries.last().first)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
         item {

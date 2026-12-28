@@ -64,21 +64,23 @@ object IranianBankSmsParser {
     private val OTP_REGEX = Regex("(?i)(رمز\\s*(پویا|یکبار\\s*مصرف|یک‌بار\\s*مصرف|دوم)?\\s*[:：\\-]?\\s*\\d{4,8}|code\\s*[:：\\-]?\\s*\\d{4,8}|otp\\s*[:：\\-]?\\s*\\d{4,8}|رمز\\d{4,8})")
 
     private val BALANCE_TRAP_WORDS = Regex("(موجودی\\s+انبار|موجودی\\s+کالا|موجودی\\s+ظرفیت|باقیمانده\\s+ظرفیت|درمانده|فرمانده|بازمانده)")
-    private val BALANCE_LABEL_REGEX = Regex("(?:موجودی|مانده\\s*(?:حساب|فعلی|کل|قابل\\s*برداشت|نهایی)?|باقیمانده|م\\s*:)\\s*[:：\\-]?\\s*([+\\-]?[\\d,٬\\s\\.]+)\\s*(ریال|تومان|تومن|ريال|Rial|IRR)?")
-    private val AMOUNT_LABEL_REGEX = Regex("(?:مبلغ|واریز|برداشت|خرید|انتقال|پرداخت|کارمزد|کسر|شارژ|دریافت)\\s*[:：\\-]?\\s*([+\\-]?[\\d,٬\\s\\.]+)\\s*(ریال|تومان|تومن|ريال|Rial|IRR)?")
-    private val SIGNED_AMOUNT_REGEX = Regex("(?m)(?:^|[\\s:])([+\\-])([\\d,٬]{4,})\\s*(ریال|تومان|تومن|ريال)?")
-    private val TRAILING_MINUS_REGEX = Regex("([\\d,٬]{4,})-\\s*(ریال|تومان|تومن|ريال)?")
-    private val FEE_REGEX = Regex("(?:کارمزد|هزینه)\\s*(?:مبلغ)?\\s*[:：\\-]?\\s*([\\d,٬]+)\\s*(ریال|تومان|تومن|ريال)?")
+    private val BALANCE_LABEL_REGEX = Regex("(?:موجودی|مانده[ \\t\\u00A0]*(?:حساب|فعلی|کل|قابل[ \\t\\u00A0]*برداشت|نهایی)?|باقیمانده|م[ \\t\\u00A0]*:)[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([+\\-]?[\\d,٬ \\t\\u00A0\\.]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال|Rial|IRR)?")
+    private val AMOUNT_LABEL_REGEX = Regex("(?:مبلغ|واریز|برداشت|خرید|انتقال|پرداخت|کارمزد|کسر|شارژ|دریافت)[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([+\\-]?[\\d,٬ \\t\\u00A0\\.]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال|Rial|IRR)?")
+    private val SIGNED_AMOUNT_REGEX = Regex("(?m)(?:^|[ \\t\\u00A0:])([+\\-])([\\d,٬]{4,})(?!\\d|:)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
+    private val TRAILING_MINUS_REGEX = Regex("(?<!\\d)([\\d,٬]{4,})-(?!\\d|:)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
+    private val FEE_REGEX = Regex("(?:کارمزد|هزینه)[ \\t\\u00A0]*(?:مبلغ)?[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([\\d,٬]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
 
     private val DEPOSIT_WORDS = Regex("(واریز|دریافت|افزایش|سود|حقوق|یارانه|برگشت|بازگشت|بستانکار|شارژ\\s*شد|به‌حساب|به\\s*حساب|نشست|پاداش|سهام)")
     private val WITHDRAW_WORDS = Regex("(برداشت|خرید|پرداخت|کسر|کاهش|بدهکار|کارمزد|قبض|قسط|چک\\s*پاس|انتقال\\s*از|از\\s*حساب)")
     private val FEE_ONLY_WORDS = Regex("کارمزد")
 
     private val FULL_DATE_REGEX = Regex("(\\d{2,4})[/\\-.](\\d{1,2})[/\\-.](\\d{1,2})")
+    private val SHORT_DATE_REGEX = Regex("\\b(0?[1-9]|1[0-2])/([0-2]?[0-9]|3[01])\\b")
+    private val STAMP_DASH_TIME_REGEX = Regex("\\b\\d{3,4}-\\d{1,2}:\\d{2}(?::\\d{2})?\\b")
     private val TIME_REGEX = Regex("(\\d{1,2}):(\\d{2})(?::(\\d{2}))?")
     private val CARD_NUMBER_REGEX = Regex("\\b(\\d{6})[\\d\\*\\-\\s]{4,10}(\\d{4})\\b")
     private val ACCOUNT_TAIL_REGEX = Regex("(?:حساب|کارت|شماره|ش\\s*ح|سپرده)\\s*[:：\\-\\.]?\\s*[\\d\\*\\-\\.]+?(\\d{4})\\b")
-    private val MERCHANT_REGEX = Regex("(?:پذیرنده|فروشگاه|در|به\\s*نام|مرکز)\\s*[:：\\-]?\\s*([\\u0600-\\u06FFa-zA-Z0-9\\s\\.\\-_]{2,36})")
+    private val MERCHANT_REGEX = Regex("(?<![\\u0600-\\u06FF])(?:پذیرنده|فروشگاه|در|به[ \\t\\u00A0]+نام|مرکز)(?![\\u0600-\\u06FF])[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([\\u0600-\\u06FFa-zA-Z0-9 \\t\\u00A0\\.\\-_]{2,36})")
 
     fun parse(
         senderRaw: String,
@@ -143,8 +145,13 @@ object IranianBankSmsParser {
             (hasStrongBankSignal && (bodyNorm.contains("ریال") || bodyNorm.contains("تومان") || bodyNorm.contains("تومن")))
         if (!isBankLike) return SmsParseOutcome.Ignored
 
-        // 6. Clean promotional trap words containing "موجودی"/"مانده"
-        val cleanedForBalance = bodyNorm.replace(BALANCE_TRAP_WORDS, " ")
+        // 6. Clean promotional trap words containing "موجودی"/"مانده" and strip dates/times before numeric extraction
+        val cleanedForAmounts = bodyNorm
+            .replace(STAMP_DASH_TIME_REGEX, " ")
+            .replace(FULL_DATE_REGEX, " ")
+            .replace(TIME_REGEX, " ")
+            .replace(SHORT_DATE_REGEX, " ")
+        val cleanedForBalance = cleanedForAmounts.replace(BALANCE_TRAP_WORDS, " ")
 
         // 7. Extract card/account tail (last 4 digits only)
         val maskedTail = extractMaskedTail(bodyNorm)
@@ -153,11 +160,11 @@ object IranianBankSmsParser {
         val balanceRial = extractLatestBalanceRial(cleanedForBalance)
 
         // 9. Extract direction (handle both-sides transfer + fee-only withdrawal + signed amounts)
-        val direction = determineDirection(bodyNorm)
+        val direction = determineDirection(cleanedForAmounts)
 
-        // 10. Extract exact transaction amount in Rial (avoid small counts like "3 روز")
-        val feeRial = extractFeeRial(bodyNorm)
-        var amountRial = extractTransactionAmountRial(bodyNorm, balanceRial)
+        // 10. Extract exact transaction amount in Rial (avoid small counts like "3 روز" or date fragments)
+        val feeRial = extractFeeRial(cleanedForAmounts)
+        var amountRial = extractTransactionAmountRial(cleanedForAmounts, balanceRial)
         if (amountRial == null && FEE_ONLY_WORDS.containsMatchIn(bodyNorm) && feeRial > 0L) {
             amountRial = feeRial
         }
@@ -405,7 +412,7 @@ object IranianBankSmsParser {
         }
 
         // Year-less stamp: e.g., 03/15 or 12/29
-        Regex("\\b(0?[1-9]|1[0-2])/([0-2]?[0-9]|3[01])\\b").find(text)?.let { ym ->
+        SHORT_DATE_REGEX.find(text)?.let { ym ->
             val m = ym.groupValues[1].toIntOrNull() ?: return@let
             val d = ym.groupValues[2].toIntOrNull() ?: return@let
             val year = fallbackJalali.year
@@ -437,7 +444,7 @@ object IranianBankSmsParser {
     private fun extractMerchant(body: String): String? {
         val m = MERCHANT_REGEX.find(body) ?: return null
         val cleaned = m.groupValues[1]
-            .replace(Regex("(مبلغ|مانده|موجودی|تاریخ|ساعت|رمز).*"), "")
+            .replace(Regex("(برداشت|واریز|خرید|مبلغ|مانده|موجودی|تاریخ|ساعت|رمز|ریال|تومان|تومن|ريال).*"), "")
             .trim()
         return cleaned.takeIf { it.length >= 2 }
     }

@@ -165,8 +165,8 @@ class VaultRepository(
     }
 
     /**
-     * Copies a secret using Android sensitive-clipboard protection and clears it
-     * after [clearAfterSeconds] ONLY if the clipboard still holds the exact copied value.
+     * Copies a secret using Android sensitive-clipboard protection and clears the clipboard
+     * after [clearAfterSeconds] WITHOUT reading clipboard content in the background (T13).
      */
     fun copySecretWithAutoClear(context: Context, label: String, secret: String, clearAfterSeconds: Int) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -182,8 +182,7 @@ class VaultRepository(
         clipboardClearJob = appScope.launch(Dispatchers.IO) {
             delay(clearAfterSeconds.coerceIn(10, 60) * 1000L)
             withContext(Dispatchers.Main) {
-                val current = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
-                if (current == secret) {
+                runCatching {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         clipboard.clearPrimaryClip()
                     } else {

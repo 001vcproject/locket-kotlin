@@ -67,7 +67,8 @@ data class EncryptedEnvelope(
     val version: Long,
     val updatedAt: Long,
     val deleted: Boolean,
-    val originDeviceId: String
+    val originDeviceId: String,
+    val serverSeq: Long = 0L
 )
 
 data class AuthSession(
@@ -172,6 +173,14 @@ interface RemoteStorePort {
         deviceId: String,
         sinceUpdatedAt: Long
     ): AppResult<List<EncryptedEnvelope>>
+
+    /** T14: Monotonic server sequence cursor pull (no same-millisecond skips or duplicates). */
+    suspend fun pullSinceSeq(
+        accountId: String,
+        deviceId: String,
+        sinceSeq: Long,
+        limit: Int = 50
+    ): AppResult<List<EncryptedEnvelope>> = pullSince(accountId, deviceId, sinceSeq)
 
     /** Diagnostic/test hook returning raw stored envelopes (always ciphertext). */
     suspend fun inspectRawStoredEnvelopes(accountId: String): List<EncryptedEnvelope>

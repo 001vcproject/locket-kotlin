@@ -1,5 +1,6 @@
 package com.example.core.sync
 
+import androidx.room.withTransaction
 import com.example.core.data.*
 import com.example.core.util.SafeLogger
 import org.json.JSONObject
@@ -9,15 +10,17 @@ import org.json.JSONObject
  * using deterministic conflict rules:
  * 1. Higher version always wins.
  * 2. On equal version, tombstone (deleted = true) wins so deleted records never resurrect.
- * 3. On equal version and deletion state, newer updatedAt wins.
+ * 3. On equal version and deletion state, newer updatedAt wins; ties break deterministically by originDeviceId.
  */
 class SyncRecordApplier(private val db: LocketDatabase) {
 
     suspend fun applyPulledRecords(records: List<PlainSyncRecord>): Int {
         var applied = 0
         for (record in records) {
-            val ok = runCatching { applySingle(record) }
-                .onFailure { t ->
+            val ok = runCatching {
+                db.withTransaction { applySingle(record) }
+            }
+                .onFailure {
                     SafeLogger.w("SyncApply", "Skipped malformed pulled record type=${record.recordType}")
                 }
                 .getOrDefault(false)
@@ -105,6 +108,8 @@ class SyncRecordApplier(private val db: LocketDatabase) {
                         internalTransferExcluded = o.optBoolean("internalTransferExcluded", false),
                         isAdjustment = o.optBoolean("isAdjustment", false),
                         linkedDebtId = o.optStringOrNull("linkedDebtId"),
+                        pendingApproval = o.optBoolean("pendingApproval", false),
+                        senderAddress = o.optString("senderAddress", ""),
                         createdAt = o.optLong("createdAt", record.updatedAt),
                         updatedAt = record.updatedAt,
                         version = record.version,
@@ -170,6 +175,7 @@ class SyncRecordApplier(private val db: LocketDatabase) {
                         targetJalaliYear = o.getInt("targetJalaliYear"),
                         targetJalaliMonth = o.getInt("targetJalaliMonth"),
                         targetJalaliDay = o.getInt("targetJalaliDay"),
+                        anchorDay = o.optInt("anchorDay", o.getInt("targetJalaliDay")).let { if (it in 1..31) it else o.getInt("targetJalaliDay") },
                         hourOfDay = o.optInt("hourOfDay", 9),
                         minuteOfHour = o.optInt("minuteOfHour", 0),
                         recurrence = o.optString("recurrence", "ONCE"),
@@ -275,7 +281,8 @@ class SyncRecordApplier(private val db: LocketDatabase) {
             existingVersion: Long?,
             existingDeleted: Boolean?,
             existingUpdatedAt: Long?,
-            incoming: PlainSyncRecord
+            incoming: PlainSyncRecord,
+            existingOriginDeviceId: String = ""
         ): Boolean {
             if (existingVersion == null) return true
             if (incoming.version > existingVersion) return true
@@ -283,7 +290,10 @@ class SyncRecordApplier(private val db: LocketDatabase) {
             // Equal version: tombstone (deleted) always wins and never resurrects
             if (incoming.deleted && existingDeleted == false) return true
             if (!incoming.deleted && existingDeleted == true) return false
-            return incoming.updatedAt > (existingUpdatedAt ?: 0L)
+            val existingTs = existingUpdatedAt ?: 0L
+            if (incoming.updatedAt != existingTs) return incoming.updatedAt > existingTs
+            // T14: Deterministic tie-break on identical version, tombstone, and timestamp
+            return incoming.originDeviceId > existingOriginDeviceId
         }
 
         private fun JSONObject.optLongOrNull(key: String): Long? =

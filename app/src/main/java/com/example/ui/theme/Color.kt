@@ -51,11 +51,13 @@ object LocketColors {
     val CoralRose = Color(0xFFF43F5E)
     val IrisViolet = Color(0xFF7C3AED)
 
-    // Semantic financial tokens
+    // Semantic financial tokens (WCAG AA >= 4.5:1 on their respective surfaces)
     val DepositGreenDark = Color(0xFF34D399)
     val DepositGreenLight = Color(0xFF047857)
     val WithdrawRedDark = Color(0xFFFB7185)
-    val WithdrawRedLight = Color(0xFFE11D48)
+    val WithdrawRedLight = Color(0xFFBE123C)
+    val WarningAmberLight = Color(0xFFB45309)
+    val ErrorDarkFill = Color(0xFFBE123C)
 
     // High-contrast text tokens
     val TextOnDark = Color(0xFFF8FAFC)

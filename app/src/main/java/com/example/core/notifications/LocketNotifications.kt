@@ -267,27 +267,99 @@ object LocketNotifications {
         }
     }
 
-    fun scheduleReminderAlarm(context: Context, reminder: ReminderEntity) {
-        val am = context.getSystemService(AlarmManager::class.java) ?: return
+    private const val PREFS_ALARM_INDEX = "locket_alarm_index_v1"
+
+    /** Minimal locked-readable alarm record (strictly NO title, notes, or amount). */
+    data class AlarmIndexEntry(
+        val id: String,
+        val triggerAtMillis: Long,
+        val exemptFromQuietHours: Boolean
+    )
+
+    private fun saveAlarmIndexEntry(context: Context, entry: AlarmIndexEntry) {
+        val prefs = context.getSharedPreferences(PREFS_ALARM_INDEX, Context.MODE_PRIVATE)
+        prefs.edit().putString(entry.id, "${entry.triggerAtMillis}|${if (entry.exemptFromQuietHours) 1 else 0}").apply()
+    }
+
+    private fun removeAlarmIndexEntry(context: Context, reminderId: String) {
+        val prefs = context.getSharedPreferences(PREFS_ALARM_INDEX, Context.MODE_PRIVATE)
+        prefs.edit().remove(reminderId).apply()
+    }
+
+    fun readAlarmIndex(context: Context): List<AlarmIndexEntry> {
+        val prefs = context.getSharedPreferences(PREFS_ALARM_INDEX, Context.MODE_PRIVATE)
+        return prefs.all.mapNotNull { (id, value) ->
+            val str = value as? String ?: return@mapNotNull null
+            val parts = str.split("|")
+            val ts = parts.getOrNull(0)?.toLongOrNull() ?: return@mapNotNull null
+            val exempt = parts.getOrNull(1) == "1"
+            AlarmIndexEntry(id, ts, exempt)
+        }
+    }
+
+    fun cancelReminderAlarm(context: Context, reminderId: String) {
+        val am = context.getSystemService(AlarmManager::class.java)
         val pi = PendingIntent.getBroadcast(
             context,
-            reminder.id.hashCode(),
+            reminderId.hashCode(),
             Intent(context, LocketReminderReceiver::class.java).apply {
-                putExtra(EXTRA_REMINDER_ID, reminder.id)
+                putExtra(EXTRA_REMINDER_ID, reminderId)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        am?.cancel(pi)
+        removeAlarmIndexEntry(context, reminderId)
+    }
+
+    fun scheduleReminderAlarm(context: Context, reminder: ReminderEntity) {
         if (reminder.completed || reminder.deleted) {
-            am.cancel(pi)
+            cancelReminderAlarm(context, reminder.id)
             return
         }
+        val exempt = ReminderKind.fromId(reminder.reminderType).exemptFromQuietHours
         val trigger = reminder.nextTriggerAt.coerceAtLeast(System.currentTimeMillis() + 5_000L)
+        saveAlarmIndexEntry(context, AlarmIndexEntry(reminder.id, reminder.nextTriggerAt, exempt))
+        scheduleAlarmRaw(context, reminder.id, trigger)
+    }
+
+    fun scheduleAlarmRaw(context: Context, reminderId: String, triggerAtMillis: Long) {
+        val am = context.getSystemService(AlarmManager::class.java) ?: return
+        val pi = PendingIntent.getBroadcast(
+            context,
+            reminderId.hashCode(),
+            Intent(context, LocketReminderReceiver::class.java).apply {
+                putExtra(EXTRA_REMINDER_ID, reminderId)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val trigger = triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 5_000L)
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) am.canScheduleExactAlarms() else true
         runCatching {
             if (canExact) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
             } else {
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, trigger, pi)
+            }
+        }
+    }
+
+    /** Reconciles the locked-readable alarm index and AlarmManager schedule from the unlocked DB. */
+    suspend fun reconcileAllAlarmsFromDb(context: Context, db: LocketDatabase) {
+        val pending = db.notebookDao().getAllPendingRemindersAcrossAccounts()
+        val activeIds = pending.map { it.id }.toSet()
+        // Remove stale entries no longer in DB
+        readAlarmIndex(context).filter { it.id !in activeIds }.forEach {
+            cancelReminderAlarm(context, it.id)
+        }
+        val now = System.currentTimeMillis()
+        for (r in pending) {
+            if (r.nextTriggerAt > now) {
+                scheduleReminderAlarm(context, r)
+            } else {
+                saveAlarmIndexEntry(
+                    context,
+                    AlarmIndexEntry(r.id, r.nextTriggerAt, ReminderKind.fromId(r.reminderType).exemptFromQuietHours)
+                )
             }
         }
     }
@@ -299,7 +371,7 @@ object LocketNotifications {
     }
 }
 
-/** Restores the persistent notification and delivers overdue reminders (when DB is unlocked) on boot or app update. */
+/** Restores the persistent notification and reschedules alarms from minimal locked-readable index on boot/update. */
 class LocketBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
@@ -309,13 +381,24 @@ class LocketBootReceiver : BroadcastReceiver() {
             context,
             settings.setupCompleted && settings.smsTrackingEnabled
         )
-        // Encrypted SQLCipher DB stays closed until user unlocks with PIN or biometric.
-        val db = LocketDatabase.getOpenInstanceOrNull() ?: return
+        val now = System.currentTimeMillis()
+        val twentyFourHoursAgo = now - 24 * 60 * 60 * 1000L
+        val db = LocketDatabase.getOpenInstanceOrNull()
+        if (db == null) {
+            // T07: Even when locked, reschedule alarms & deliver overdue (<24h) neutral alerts from the minimal index
+            val entries = LocketNotifications.readAlarmIndex(context)
+            for (entry in entries) {
+                if (entry.triggerAtMillis in twentyFourHoursAgo..now) {
+                    LocketNotifications.showLockedReminderNotification(context, entry.id)
+                } else if (entry.triggerAtMillis > now) {
+                    LocketNotifications.scheduleAlarmRaw(context, entry.id, entry.triggerAtMillis)
+                }
+            }
+            return
+        }
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val now = System.currentTimeMillis()
-                val twentyFourHoursAgo = now - 24 * 60 * 60 * 1000L
                 val reminders = db.notebookDao().getAllPendingRemindersAcrossAccounts()
                 for (r in reminders) {
                     if (r.nextTriggerAt in twentyFourHoursAgo..now) {
@@ -351,6 +434,25 @@ class LocketReminderReceiver : BroadcastReceiver() {
                     LocketNotifications.showReminderNotification(
                         context, reminder, settings.quietHoursEnabled, settings.quietHoursStartHour, settings.quietHoursEndHour
                     )
+                    // T07: Advance recurring reminders automatically when fired (preserving anchorDay)
+                    if (reminder.recurrence != "ONCE") {
+                        val nextDate = com.example.modules.notebook.NotebookRepository.computeNextOccurrenceDate(reminder)
+                        if (nextDate != null) {
+                            val nextTrigger = JalaliCalendar.toEpochMillis(nextDate, reminder.hourOfDay, reminder.minuteOfHour, 0) -
+                                reminder.advanceNoticeMinutes * 60_000L
+                            val advanced = reminder.copy(
+                                targetJalaliYear = nextDate.year,
+                                targetJalaliMonth = nextDate.month,
+                                targetJalaliDay = nextDate.day,
+                                nextTriggerAt = nextTrigger,
+                                snoozedUntil = null,
+                                updatedAt = System.currentTimeMillis(),
+                                version = reminder.version + 1
+                            )
+                            db.notebookDao().upsertReminder(advanced)
+                            LocketNotifications.scheduleReminderAlarm(context, advanced)
+                        }
+                    }
                 }
             } finally {
                 pendingResult.finish()

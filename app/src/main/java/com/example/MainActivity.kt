@@ -72,6 +72,7 @@ class MainActivity : FragmentActivity() {
                 AppThemeMode.LIGHT -> false
             }
             LocketTheme(darkTheme = useDarkTheme) {
+                com.example.ui.components.ScreenCaptureProtectionEffect(enabled = settings.screenProtectionEnabled)
                 LocketRootApp(vm, onExitApp = { finish() })
             }
         }

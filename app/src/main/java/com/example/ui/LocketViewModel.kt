@@ -66,6 +66,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     private val _pendingRecoveryKey = MutableStateFlow<String?>(null)
     val pendingRecoveryKey: StateFlow<String?> = _pendingRecoveryKey.asStateFlow()
 
+    @Volatile private var pendingRecoveryForWrap: String? = null
+    @Volatile private var externalActivityLaunchedAtMs: Long = 0L
+
     private val _currentTab = MutableStateFlow("home")
     val currentTab: StateFlow<String> = _currentTab.asStateFlow()
 
@@ -205,8 +208,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         val s = settingsStore.settings.value
         val accId = s.activeAccountId
         return when {
-            !s.setupCompleted || accId.isNullOrEmpty() || !pinLock.hasPin || !pinLock.hasPinWrappedKeys(accId) ->
+            !s.setupCompleted || accId.isNullOrEmpty() || !pinLock.hasPin || !pinLock.hasPinWrappedKeys(accId) -> {
+                // T02: Clean up half-finished orphan database files created before PIN wrapping completed
+                if (!accId.isNullOrEmpty() && !pinLock.hasDekWrappedDatabaseKey(accId)) {
+                    LocketDatabase.deleteDatabaseFilesForAccount(getApplication(), accId)
+                }
                 AppGateState.SETUP_REQUIRED
+            }
             else -> AppGateState.LOCKED
         }
     }
@@ -239,15 +247,29 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         _incomingSharedSms.value = null
     }
 
+    /** T16: Exempts one foreground return from auto-lock after launching SAF file picker or BiometricPrompt. */
+    fun markExternalActivityLaunched() {
+        externalActivityLaunchedAtMs = System.currentTimeMillis()
+    }
+
+    private fun consumeExternalActivityExempt(): Boolean {
+        val ts = externalActivityLaunchedAtMs
+        externalActivityLaunchedAtMs = 0L
+        return ts > 0L && (System.currentTimeMillis() - ts) in 0L..90_000L
+    }
+
     fun onAppBackgrounded() {
-        _vaultRevealEpoch.value = System.currentTimeMillis() // Immediately hide revealed Vault secrets
+        if (externalActivityLaunchedAtMs == 0L) {
+            _vaultRevealEpoch.value = System.currentTimeMillis() // Immediately hide revealed Vault secrets
+        }
         pinLock.markBackgrounded()
         container.realtimePort.stop()
     }
 
     fun onAppForegrounded() {
+        val exempt = consumeExternalActivityExempt()
         val s = settingsStore.settings.value
-        if (s.setupCompleted && !s.activeAccountId.isNullOrEmpty() && pinLock.hasPin) {
+        if (!exempt && s.setupCompleted && !s.activeAccountId.isNullOrEmpty() && pinLock.hasPin) {
             if (_gate.value == AppGateState.UNLOCKED && pinLock.shouldAutoLockOnForeground()) {
                 lockNow()
             }
@@ -263,6 +285,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         _activeDek.value = null
         activeDbKey?.fill(0)
         activeDbKey = null
+        pendingRecoveryForWrap = null
         container.closeAndLockDatabase()
         _currentTab.value = "home" // Clearing navigation stack prevents back-bypass
         _gate.value = AppGateState.LOCKED
@@ -304,23 +327,19 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             when (res) {
                 is AppResult.Ok -> {
                     val (session, recoveryKey) = res.value
-                    val dbKey = activeDbKey ?: pinLock.generateDatabaseKey().also { activeDbKey = it }
                     _activeDek.value = session.dek
                     _profile.value = session.profile
                     _pendingRecoveryKey.value = recoveryKey
+                    pendingRecoveryForWrap = recoveryKey
                     _hasAnyAccount.value = true
+                    // T02: Do NOT create/open the SQLCipher DB file before the PIN wraps the key bundle.
+                    activeDbKey = null
                     settingsStore.update {
                         it.copy(
                             activeAccountId = session.profile.id,
                             activeDeviceId = session.deviceId,
                             setupStepIndex = maxOf(it.setupStepIndex, 2)
                         )
-                    }
-                    // Open SQLCipher DB immediately with the freshly generated 32-byte key
-                    // (it will be cryptographically wrapped by the user's PIN in step 3 before setup completes)
-                    runCatching {
-                        container.openEncryptedDatabase(dbKey)
-                        container.accountingRepository?.ensureDefaultCategories(session.profile.id)
                     }
                     refreshProfileAndAdminState()
                     onResult(null)
@@ -346,22 +365,29 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             when (res) {
                 is AppResult.Ok -> {
                     val session = res.value
-                    val dbKey = activeDbKey ?: pinLock.generateDatabaseKey().also { activeDbKey = it }
-                    if (wipePreviousIfDifferent && prevId != null && prevId != session.profile.id) {
+                    val accId = session.profile.id
+                    if (wipePreviousIfDifferent && prevId != null && prevId != accId) {
                         pinLock.clearAccountKeys(prevId)
                     }
+                    // T01: Recover this account's existing database key via accountDek if its DB already exists
+                    val existingDbFile = LocketDatabase.databaseFileForAccount(getApplication(), accId)
+                    val recoveredDbKey = pinLock.unwrapDatabaseKeyWithDek(accId, session.dek)
+                    if (existingDbFile.exists() && recoveredDbKey == null) {
+                        session.dek.fill(0)
+                        onResult(
+                            AppError.Validation("کلید پایگاه‌داده قبلی این حساب بازیابی نشد. لطفاً با کلید بازیابی یا نسخه پشتیبان اقدام کنید.")
+                        )
+                        return@launch
+                    }
                     _activeDek.value = session.dek
+                    activeDbKey = recoveredDbKey
                     _profile.value = session.profile
                     settingsStore.update {
                         it.copy(
-                            activeAccountId = session.profile.id,
+                            activeAccountId = accId,
                             activeDeviceId = session.deviceId,
                             setupStepIndex = maxOf(it.setupStepIndex, if (_pendingRecoveryKey.value != null) 2 else 3)
                         )
-                    }
-                    runCatching {
-                        container.openEncryptedDatabase(dbKey)
-                        container.accountingRepository?.ensureDefaultCategories(session.profile.id)
                     }
                     refreshProfileAndAdminState()
                     onResult(null)
@@ -376,7 +402,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         settingsStore.update { it.copy(setupStepIndex = maxOf(it.setupStepIndex, 3)) }
     }
 
-    fun setupPin(pin: String, onResult: (AppError?) -> Unit) {
+    fun setupPin(pin: String, advanceStep: Boolean = true, onResult: (AppError?) -> Unit) {
         val accId = settings.value.activeAccountId
         val dek = _activeDek.value
         if (accId == null || dek == null) {
@@ -384,20 +410,41 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
+            val existingDbFile = LocketDatabase.databaseFileForAccount(getApplication(), accId)
+            val dbKey = activeDbKey ?: pinLock.unwrapDatabaseKeyWithDek(accId, dek) ?: run {
+                if (existingDbFile.exists()) {
+                    onResult(AppError.EncryptionFailed)
+                    return@launch
+                }
+                pinLock.generateDatabaseKey()
+            }
             val setRes = pinLock.setPin(pin)
             if (setRes is AppResult.Err) {
                 onResult(setRes.error)
                 return@launch
             }
-            val dbKey = activeDbKey ?: pinLock.generateDatabaseKey().also { activeDbKey = it }
             when (val wrapRes = pinLock.storePinWrappedKeys(accId, pin, dek, dbKey)) {
                 is AppResult.Ok -> {
-                    runCatching {
-                        container.openEncryptedDatabase(dbKey)
+                    // T01: Persist DEK-wrapped DB key BEFORE creating the DB so sign-out -> sign-in never orphans data.
+                    pinLock.storeDekWrappedDatabaseKey(accId, dek, dbKey)
+                    // U01: Also wrap DB/DEK bundle with the one-time recovery key so forgotten PIN can recover data.
+                    pendingRecoveryForWrap?.let { rk ->
+                        pinLock.storeRecoveryWrappedKeys(accId, rk, dek, dbKey)
+                        pendingRecoveryForWrap = null
+                    }
+                    activeDbKey = dbKey
+                    try {
+                        container.openEncryptedDatabase(dbKey, accId)
                         container.accountingRepository?.ensureDefaultCategories(accId)
                         container.syncEngine.refreshStatus(accId)
+                    } catch (t: Throwable) {
+                        SafeLogger.e("LocketVM", "Failed to open encrypted DB during PIN setup", t.javaClass.simpleName)
+                        onResult(AppError.Validation("باز کردن پایگاه‌داده رمزنگاری‌شده ناموفق بود."))
+                        return@launch
                     }
-                    settingsStore.update { it.copy(setupStepIndex = maxOf(it.setupStepIndex, 4)) }
+                    if (advanceStep) {
+                        settingsStore.update { it.copy(setupStepIndex = maxOf(it.setupStepIndex, 4)) }
+                    }
                     onResult(null)
                 }
                 is AppResult.Err -> onResult(wrapRes.error)
@@ -449,7 +496,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     /** Verifies PIN without re-opening the database or draining spool (used by in-app PIN gates). */
     fun verifyPinOnly(pin: String, onResult: (Boolean, String?) -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            when (val res = pinLock.verifyPin(pin)) {
+            val accId = settings.value.activeAccountId
+            val res = if (!accId.isNullOrEmpty()) {
+                pinLock.verifyPinForAccount(accId, pin)
+            } else {
+                pinLock.verifyPin(pin)
+            }
+            when (res) {
                 is AppResult.Ok -> {
                     if (res.value) {
                         onResult(true, null)
@@ -485,13 +538,19 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         return try {
             _activeDek.value = dek
             activeDbKey = dbKey
-            container.openEncryptedDatabase(dbKey)
+            // Ensure legacy upgraded users also get their DEK-wrapped DB key persisted
+            if (!pinLock.hasDekWrappedDatabaseKey(accountId)) {
+                pinLock.storeDekWrappedDatabaseKey(accountId, dek, dbKey)
+            }
+            val db = container.openEncryptedDatabase(dbKey, accountId)
             container.syncEngine.refreshStatus(accountId)
+            runCatching { LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db) }
             drainLockedSmsSpool(accountId)
             refreshProfileAndAdminState()
             _gate.value = AppGateState.UNLOCKED
             true
-        } catch (_: Throwable) {
+        } catch (t: Throwable) {
+            SafeLogger.e("LocketVM", "Failed to open encrypted DB session", t.javaClass.simpleName)
             dek.fill(0)
             dbKey.fill(0)
             _activeDek.value = null
@@ -502,22 +561,124 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun drainLockedSmsSpool(accountId: String) {
         val repo = container.accountingRepository ?: return
-        val queued = container.lockedSmsSpool.drainAll()
-        if (queued.isEmpty()) return
-        val result = repo.importMessages(
-            accountId = accountId,
-            messages = queued,
-            windowSinceMillis = 0L,
-            detectInternalTransfers = settings.value.detectInternalTransfers,
-            autoSuggest = settings.value.autoCategorySuggestions,
-            onTxRecorded = { tx ->
-                if (settings.value.silentTransactionNotifications) {
-                    LocketNotifications.showSilentTransactionNotification(getApplication(), tx.id)
+        // T11: Peek first, commit into encrypted DB, then remove processed IDs so failures never drop SMS.
+        val spooled = container.lockedSmsSpool.peekAll()
+        if (spooled.isEmpty()) return
+        val result = try {
+            repo.importMessages(
+                accountId = accountId,
+                messages = spooled.map { it.input },
+                windowSinceMillis = 0L,
+                detectInternalTransfers = settings.value.detectInternalTransfers,
+                autoSuggest = settings.value.autoCategorySuggestions,
+                fullHistory = false,
+                onTxRecorded = { tx ->
+                    if (settings.value.silentTransactionNotifications) {
+                        LocketNotifications.showSilentTransactionNotification(getApplication(), tx.id)
+                    }
                 }
-            }
-        )
+            )
+        } catch (t: Throwable) {
+            SafeLogger.e("LocketVM", "Failed to drain locked SMS spool; preserving entries", t.javaClass.simpleName)
+            return
+        }
+        if (result.finished && !result.cancelled) {
+            container.lockedSmsSpool.removeByIds(spooled.map { it.id }.toSet())
+        }
         if (result.addedTransactions > 0 || result.queuedForReview > 0) {
             emitToast("${PersianFormat.formatInt(result.addedTransactions)} تراکنش از صف رمزنگاری‌شده پردازش شد.")
+        }
+    }
+
+    /** U01: Unlocks the encrypted DB using the user's recovery key and re-wraps it with a new PIN. */
+    fun recoverWithKeyAndSetNewPin(
+        recoveryKey: String,
+        newPin: String,
+        onResult: (AppError?) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val accId = settings.value.activeAccountId
+            if (accId == null) {
+                onResult(AppError.Validation("حساب فعالی یافت نشد."))
+                return@launch
+            }
+            val recovered = pinLock.unlockKeysWithRecoveryKey(accId, recoveryKey)
+            val keys = recovered.getOrNull() ?: run {
+                onResult(recovered.errorOrNull() ?: AppError.WrongCredentials)
+                return@launch
+            }
+            val pinRes = pinLock.setPin(newPin)
+            if (pinRes is AppResult.Err) {
+                keys.zeroize()
+                onResult(pinRes.error)
+                return@launch
+            }
+            val wrapRes = pinLock.storePinWrappedKeys(accId, newPin, keys.accountDek, keys.databaseKey)
+            if (wrapRes is AppResult.Err) {
+                keys.zeroize()
+                onResult(wrapRes.error)
+                return@launch
+            }
+            pinLock.storeDekWrappedDatabaseKey(accId, keys.accountDek, keys.databaseKey)
+            val opened = openUnlockedSession(accId, keys.accountDek, keys.databaseKey)
+            if (opened) {
+                emitToast("قفل با کلید بازیابی باز شد و پین جدید ثبت گردید.")
+                onResult(null)
+            } else {
+                onResult(AppError.EncryptionFailed)
+            }
+        }
+    }
+
+    /** U01: Changes the daily PIN without touching the encrypted database file. */
+    fun changePin(oldPin: String, newPin: String, onResult: (AppError?) -> Unit) {
+        val accId = settings.value.activeAccountId
+        if (accId == null) {
+            onResult(AppError.Validation("حساب فعالی یافت نشد."))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            when (val res = pinLock.rotatePinWrapping(accId, oldPin, newPin)) {
+                is AppResult.Ok -> {
+                    emitToast("پین جدید با موفقیت ثبت شد.")
+                    onResult(null)
+                }
+                is AppResult.Err -> onResult(res.error)
+            }
+        }
+    }
+
+    /** U01: Explicit two-step permanent wipe of this account's local database and keys on device. */
+    fun wipeLocalAccountAndReset() {
+        val accId = settings.value.activeAccountId
+        viewModelScope.launch(Dispatchers.IO) {
+            _activeDek.value?.fill(0)
+            _activeDek.value = null
+            activeDbKey?.fill(0)
+            activeDbKey = null
+            pendingRecoveryForWrap = null
+            container.closeAndLockDatabase()
+            container.lockedSmsSpool.clear()
+            if (accId != null) {
+                pinLock.wipeAccountCompletely(accId)
+                LocketDatabase.deleteDatabaseFilesForAccount(getApplication(), accId)
+                // Also clear alarm index entries to avoid orphan alerts
+                LocketNotifications.readAlarmIndex(getApplication()).forEach {
+                    LocketNotifications.cancelReminderAlarm(getApplication(), it.id)
+                }
+            }
+            _profile.value = null
+            settingsStore.update {
+                it.copy(
+                    activeAccountId = null,
+                    activeDeviceId = null,
+                    setupCompleted = false,
+                    setupStepIndex = 0,
+                    fingerprintEnabled = false
+                )
+            }
+            _gate.value = AppGateState.SETUP_REQUIRED
+            emitToast("داده‌های محلی این دستگاه به‌طور کامل پاک شد.")
         }
     }
 
@@ -600,58 +761,109 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         container.accountingRepository?.cancelImport()
     }
 
+    private fun requireAccountingRepo(): AccountingRepository? {
+        val repo = container.accountingRepository
+        if (repo == null) emitToast("برنامه قفل است؛ ابتدا قفل را باز کنید.")
+        return repo
+    }
+
+    private fun requireNotebookRepo(): NotebookRepository? {
+        val repo = container.notebookRepository
+        if (repo == null) emitToast("برنامه قفل است؛ ابتدا قفل را باز کنید.")
+        return repo
+    }
+
+    private fun requireVaultRepo(): VaultRepository? {
+        val repo = container.vaultRepository
+        if (repo == null) emitToast("برنامه قفل است؛ ابتدا قفل را باز کنید.")
+        return repo
+    }
+
     fun approveSender(sender: BankSenderEntity) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.approveSender(sender)
-            emitToast("فرستنده «${sender.senderAddress}» تأیید شد.")
+            val activated = repo.approveSender(sender)
+            if (activated > 0) {
+                emitToast("فرستنده «${sender.senderAddress}» تأیید شد (${PersianFormat.formatInt(activated)} تراکنش فعال شد).")
+            } else {
+                emitToast("فرستنده «${sender.senderAddress}» تأیید شد.")
+            }
+        }
+    }
+
+    fun resolveReviewItem(
+        item: ReviewQueueEntity,
+        approveAsTransaction: Boolean,
+        direction: String = "OUT",
+        amountToman: Long? = null,
+        merchant: String = ""
+    ) {
+        val repo = requireAccountingRepo() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val rial = amountToman?.takeIf { it > 0L }?.let { Money.tomanToRial(it) }
+            repo.resolveReviewItem(
+                item = item,
+                approveAsTransaction = approveAsTransaction,
+                direction = direction,
+                amountRial = rial,
+                merchant = merchant
+            )
+            emitToast(if (approveAsTransaction) "تراکنش تأیید و به دفتر کل افزوده شد." else "مورد بررسی نادیده گرفته شد.")
         }
     }
 
     fun rejectSender(sender: BankSenderEntity) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.rejectSender(sender)
+            repo.rejectSender(sender)
             emitToast("فرستنده به فهرست ردشده‌ها منتقل شد.")
         }
     }
 
     fun revokeSender(sender: BankSenderEntity) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.revokeSender(sender)
+            repo.revokeSender(sender)
             emitToast("تأیید فرستنده لغو شد و تاریخچه قبلی حفظ گردید.")
         }
     }
 
     fun updateBankAccount(acc: BankAccountEntity) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.updateBankAccount(acc)
+            repo.updateBankAccount(acc)
             emitToast("تغییرات حساب ذخیره شد.")
         }
     }
 
     fun updateTransaction(tx: BankTransactionEntity, categoryId: String?, reason: String) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.updateTransactionDetails(tx, categoryId, reason)
+            repo.updateTransactionDetails(tx, categoryId, reason)
             emitToast("جزئیات تراکنش ذخیره شد.")
         }
     }
 
     fun acceptSuggestion(tx: BankTransactionEntity) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.acceptSuggestedCategory(tx)
+            repo.acceptSuggestedCategory(tx)
             emitToast("دسته‌بندی پیشنهادی تأیید شد.")
         }
     }
 
     fun unmarkInternalTransfer(txId: String) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.unmarkInternalTransfer(txId)
+            repo.unmarkInternalTransfer(txId)
             emitToast("از حالت انتقال داخلی خارج شد.")
         }
     }
 
     fun confirmAdjustment(disc: DiscrepancyEntity) {
+        val repo = requireAccountingRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountingRepository?.confirmDiscrepancyAdjustment(disc)
+            repo.confirmDiscrepancyAdjustment(disc)
             emitToast("تعدیل خنثی تراز با تأیید شما ثبت شد.")
         }
     }
@@ -713,20 +925,25 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         amountToman: Long? = null,
         birthYear: Int? = null,
         notes: String = "",
+        existing: ReminderEntity? = null,
         onDone: (AppError?) -> Unit = {}
     ) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = container.notebookRepository ?: return
+        val accId = settings.value.activeAccountId ?: run {
+            emitToast("حساب فعالی یافت نشد.")
+            return
+        }
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val res = repo.saveReminder(
                 accountId = accId, title = title, kind = kind, date = date, hour = hour, minute = minute,
                 recurrence = recurrence, customDays = customDays, advanceNoticeMinutes = advanceMin,
-                amountRial = amountToman?.let { Money.tomanToRial(it) }, birthYearJalali = birthYear, notes = notes
+                amountRial = amountToman?.let { Money.tomanToRial(it) }, birthYearJalali = birthYear,
+                notes = notes, existing = existing
             )
             when (res) {
                 is AppResult.Ok -> {
-                    LocketNotifications.scheduleReminderAlarm(getApplication(), res.value)
-                    emitToast("یادآور ذخیره شد.")
+                    // T12: NotebookRepository already schedules the OS alarm via ReminderScheduler.
+                    emitToast(if (existing != null) "یادآور به‌روزرسانی شد." else "یادآور ذخیره شد.")
                     onDone(null)
                 }
                 is AppResult.Err -> onDone(res.error)
@@ -735,25 +952,35 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun snoozeReminder(r: ReminderEntity, minutes: Int) {
-        val repo = container.notebookRepository ?: return
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val updated = repo.snoozeReminder(r, minutes)
-            LocketNotifications.scheduleReminderAlarm(getApplication(), updated)
+            repo.snoozeReminder(r, minutes)
             emitToast("یادآور به تعویق افتاد.")
         }
     }
 
     fun completeReminder(r: ReminderEntity) {
-        val repo = container.notebookRepository ?: return
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val updated = repo.completeOrAdvanceReminder(r)
-            LocketNotifications.scheduleReminderAlarm(getApplication(), updated)
             emitToast(if (updated.completed) "یادآور انجام شد." else "نوبت بعدی یادآور تنظیم گردید.")
         }
     }
 
-    fun deleteReminder(id: String) {
-        viewModelScope.launch(Dispatchers.IO) { container.notebookRepository?.deleteReminder(id) }
+    fun deleteReminder(id: String, onDeleted: (ReminderEntity?) -> Unit = {}) {
+        val repo = requireNotebookRepo() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val snapshot = repo.deleteReminder(id)
+            kotlinx.coroutines.withContext(Dispatchers.Main) { onDeleted(snapshot) }
+        }
+    }
+
+    fun restoreReminder(snapshot: ReminderEntity) {
+        val repo = requireNotebookRepo() ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.restoreReminder(snapshot)
+            emitToast("یادآور بازگردانده شد.")
+        }
     }
 
     fun saveDebt(
@@ -767,18 +994,22 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         bankId: String? = null,
         checkTail: String? = null,
         note: String = "",
+        existing: DebtEntity? = null,
         onDone: (AppError?) -> Unit
     ) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = container.notebookRepository ?: return
+        val accId = settings.value.activeAccountId ?: run {
+            emitToast("حساب فعالی یافت نشد.")
+            return
+        }
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val res = repo.saveDebtOrCheck(
                 accId, itemKind, direction, personName, title, Money.tomanToRial(amountToman),
-                dueDate, installmentCount, bankId, checkTail, note
+                dueDate, installmentCount, bankId, checkTail, note, existing
             )
             when (res) {
                 is AppResult.Ok -> {
-                    emitToast("مورد با موفقیت ثبت شد.")
+                    emitToast(if (existing != null) "تغییرات ذخیره شد." else "مورد با موفقیت ثبت شد.")
                     onDone(null)
                 }
                 is AppResult.Err -> onDone(res.error)
@@ -787,8 +1018,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun recordCashSettlement(debtId: String, amountToman: Long, note: String, onDone: (AppError?) -> Unit) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = container.notebookRepository ?: return
+        val accId = settings.value.activeAccountId ?: run {
+            emitToast("حساب فعالی یافت نشد.")
+            return
+        }
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val res = repo.recordPayment(
                 accountId = accId, debtId = debtId, amountRial = Money.tomanToRial(amountToman),
@@ -805,8 +1039,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun confirmLinkSuggestion(s: LinkSuggestion) {
-        val accId = settings.value.activeAccountId ?: return
-        val repo = container.notebookRepository ?: return
+        val accId = settings.value.activeAccountId ?: run {
+            emitToast("حساب فعالی یافت نشد.")
+            return
+        }
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             val res = repo.recordPayment(
                 accountId = accId, debtId = s.debt.id, amountRial = s.transaction.amountRial
@@ -823,7 +1060,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
 
     fun rejectLinkSuggestion(s: LinkSuggestion) {
         val accId = settings.value.activeAccountId ?: return
-        val repo = container.notebookRepository ?: return
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
             repo.rejectLinkSuggestion(accId, s.transaction.id, s.debt.id)
             _linkSuggestions.value = _linkSuggestions.value.filterNot {
@@ -833,21 +1070,24 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun undoDebtPayment(paymentId: String) {
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.notebookRepository?.undoPayment(paymentId)
+            repo.undoPayment(paymentId)
             emitToast("پرداخت لغو شد و مانده بازگردانده شد.")
         }
     }
 
     fun updateCheckStatus(debt: DebtEntity, status: String) {
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.notebookRepository?.updateCheckStatus(debt, status)
+            repo.updateCheckStatus(debt, status)
         }
     }
 
     fun deleteDebt(debt: DebtEntity) {
+        val repo = requireNotebookRepo() ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.notebookRepository?.deleteDebtAndFreeLinks(debt)
+            repo.deleteDebtAndFreeLinks(debt)
             emitToast("حذف شد و تراکنش متصل آزاد گردید.")
         }
     }
@@ -902,10 +1142,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun deleteVaultForever(item: VaultItemEntity) { viewModelScope.launch(Dispatchers.IO) { container.vaultRepository?.deletePermanently(item) } }
 
     fun copySecret(label: String, secret: String) {
-        container.vaultRepository?.copySecretWithAutoClear(
+        val repo = requireVaultRepo() ?: return
+        repo.copySecretWithAutoClear(
             getApplication(), label, secret, settings.value.clipboardClearSeconds
         )
-        emitToast("کپی شد و پس از ${PersianFormat.formatInt(settings.value.clipboardClearSeconds)} ثانیه خودکار پاک می‌شود.")
+        emitToast("کپی شد و پس از ${PersianFormat.formatInt(settings.value.clipboardClearSeconds)} ثانیه حافظه کلیپ‌بورد پاک‌سازی می‌شود.")
     }
 
     // ---- Settings, Account, Admin, Devices, Sync, Backup ----
@@ -939,27 +1180,39 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun revokeInvite(inviteId: String) {
         val accId = settings.value.activeAccountId ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.accountAdminPort.revokeInvite(accId, inviteId)
-            refreshProfileAndAdminState()
-            emitToast("کد دعوت باطل شد.")
+            when (val res = container.accountAdminPort.revokeInvite(accId, inviteId)) {
+                is AppResult.Ok -> {
+                    refreshProfileAndAdminState()
+                    emitToast("کد دعوت باطل شد.")
+                }
+                is AppResult.Err -> emitToast(res.error.userMessageFa)
+            }
         }
     }
 
     fun renameDevice(deviceId: String, newName: String) {
         val accId = settings.value.activeAccountId ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.deviceSessionPort.renameDevice(accId, deviceId, newName)
-            refreshProfileAndAdminState()
-            emitToast("نام دستگاه تغییر کرد.")
+            when (val res = container.deviceSessionPort.renameDevice(accId, deviceId, newName)) {
+                is AppResult.Ok -> {
+                    refreshProfileAndAdminState()
+                    emitToast("نام دستگاه تغییر کرد.")
+                }
+                is AppResult.Err -> emitToast(res.error.userMessageFa)
+            }
         }
     }
 
     fun revokeDevice(deviceId: String) {
         val accId = settings.value.activeAccountId ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            container.deviceSessionPort.revokeDevice(accId, deviceId)
-            refreshProfileAndAdminState()
-            emitToast("دسترسی دستگاه لغو شد.")
+            when (val res = container.deviceSessionPort.revokeDevice(accId, deviceId)) {
+                is AppResult.Ok -> {
+                    refreshProfileAndAdminState()
+                    emitToast("دسترسی دستگاه لغو شد.")
+                }
+                is AppResult.Err -> emitToast(res.error.userMessageFa)
+            }
         }
     }
 
@@ -967,9 +1220,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         val accId = settings.value.activeAccountId ?: return
         val cur = settings.value.activeDeviceId
         viewModelScope.launch(Dispatchers.IO) {
-            container.deviceSessionPort.signOutEverywhere(accId, keepDeviceId = cur)
-            refreshProfileAndAdminState()
-            emitToast("نشست سایر دستگاه‌ها لغو شد.")
+            when (val res = container.deviceSessionPort.signOutEverywhere(accId, keepDeviceId = cur)) {
+                is AppResult.Ok -> {
+                    refreshProfileAndAdminState()
+                    emitToast("نشست سایر دستگاه‌ها لغو شد.")
+                }
+                is AppResult.Err -> emitToast(res.error.userMessageFa)
+            }
         }
     }
 
@@ -1025,50 +1282,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         val accId = settings.value.activeAccountId ?: return
         val dek = _activeDek.value ?: return
         val db = container.database ?: return
-        val noteRepo = container.notebookRepository ?: return
-        val vaultRepo = container.vaultRepository ?: return
+        val displayName = _profile.value?.displayName.orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
-            val txs = db.accountingDao().getTransactionsOnce(accId)
-            val ns = db.notebookDao().getNotesOnce(accId)
-            val rems = db.notebookDao().getRemindersOnce(accId)
-            val ds = db.notebookDao().getDebtsOnce(accId)
-            val vs = db.vaultDao().getVaultItemsOnce(accId)
-
-            val payload = JSONObject().apply {
-                put("transactions", JSONArray().apply {
-                    txs.forEach { t ->
-                        put(JSONObject().put("id", t.id).put("bankId", t.bankId).put("amountRial", t.amountRial)
-                            .put("direction", t.direction).put("occurredAt", t.occurredAt).put("reason", t.reason))
-                    }
-                })
-                put("notes", JSONArray().apply {
-                    ns.forEach { n ->
-                        val dec = noteRepo.decryptNote(n, dek)
-                        put(JSONObject().put("id", n.id).put("title", n.title).put("type", n.noteType).put("body", dec.bodyText))
-                    }
-                })
-                put("reminders", JSONArray().apply {
-                    rems.forEach { r ->
-                        put(JSONObject().put("id", r.id).put("title", r.title).put("type", r.reminderType)
-                            .put("y", r.targetJalaliYear).put("m", r.targetJalaliMonth).put("d", r.targetJalaliDay))
-                    }
-                })
-                put("debts", JSONArray().apply {
-                    ds.forEach { d ->
-                        put(JSONObject().put("id", d.id).put("person", d.personName).put("title", d.title)
-                            .put("totalRial", d.totalAmountRial).put("paidRial", d.paidAmountRial))
-                    }
-                })
-                put("vault", JSONArray().apply {
-                    vs.forEach { v ->
-                        val dec = vaultRepo.decryptItem(v, dek).getOrNull()
-                        put(JSONObject().put("id", v.id).put("kind", v.itemKind).put("title", v.title)
-                            .put("username", v.usernameOrLabel).put("website", v.websiteOrApp)
-                            .put("secret", dec?.secret.orEmpty()))
-                    }
-                })
+            val payload = EncryptedBackupManager.buildFullDatabasePayload(db, accId, dek)
+            val res = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                EncryptedBackupManager.exportEncrypted(payload, passphrase, displayName)
             }
-            when (val res = EncryptedBackupManager.exportEncrypted(payload, passphrase, _profile.value?.displayName.orEmpty())) {
+            when (res) {
                 is AppResult.Ok -> onDone(res.value, null)
                 is AppResult.Err -> onDone(null, res.error)
             }
@@ -1078,37 +1298,32 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun previewBackup(text: String, passphrase: String): AppResult<BackupPreview> =
         EncryptedBackupManager.decryptAndPreview(text, passphrase).map { it.preview }
 
+    /** U02: Offloads PBKDF2 + AES-GCM backup decryption to Dispatchers.Default. */
+    fun previewBackupAsync(text: String, passphrase: String, onDone: (AppResult<BackupPreview>) -> Unit) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val res = EncryptedBackupManager.decryptAndPreview(text, passphrase).map { it.preview }
+            kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
     fun restoreBackup(text: String, passphrase: String, onDone: (AppError?) -> Unit) {
         val accId = settings.value.activeAccountId ?: return
         val dek = _activeDek.value ?: return
-        val noteRepo = container.notebookRepository ?: return
-        val vaultRepo = container.vaultRepository ?: return
+        val db = container.database ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            when (val res = EncryptedBackupManager.decryptAndPreview(text, passphrase)) {
+            val res = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                EncryptedBackupManager.decryptAndPreview(text, passphrase)
+            }
+            when (res) {
                 is AppResult.Ok -> {
-                    val data = res.value.payloadJson
-                    data.optJSONArray("notes")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val o = arr.getJSONObject(i)
-                            noteRepo.saveNote(
-                                accId, dek, null, o.optString("title"), o.optString("type", "NOTE"), o.optString("body")
-                            )
-                        }
+                    try {
+                        val summary = EncryptedBackupManager.restoreFullDatabasePayload(db, accId, dek, res.value.payloadJson)
+                        emitToast("بازیابی پشتیبان با موفقیت انجام شد (${PersianFormat.formatInt(summary.total)} رکورد).")
+                        onDone(null)
+                    } catch (t: Throwable) {
+                        SafeLogger.e("LocketVM", "Backup restore failed", t.javaClass.simpleName)
+                        onDone(AppError.BackupError("بازیابی پشتیبان ناموفق بود و هیچ داده‌ای به‌صورت ناقص تغییر نکرد."))
                     }
-                    data.optJSONArray("vault")?.let { arr ->
-                        for (i in 0 until arr.length()) {
-                            val o = arr.getJSONObject(i)
-                            val secret = o.optString("secret")
-                            if (secret.isNotEmpty()) {
-                                vaultRepo.saveItem(
-                                    accId, dek, o.optString("kind", "LOGIN"), o.optString("title"),
-                                    o.optString("username"), o.optString("website"), secret, ""
-                                )
-                            }
-                        }
-                    }
-                    emitToast("بازیابی فایل پشتیبان با موفقیت انجام شد.")
-                    onDone(null)
                 }
                 is AppResult.Err -> onDone(res.error)
             }

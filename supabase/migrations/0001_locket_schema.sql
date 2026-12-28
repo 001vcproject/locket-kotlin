@@ -62,6 +62,8 @@ create table if not exists public.devices (
 
 create index if not exists idx_devices_account on public.devices (account_id);
 
+create sequence if not exists public.sync_records_seq start 1;
+
 -- 5. Sync Records (ciphertext only — server never sees readable amounts, notes, or secrets)
 create table if not exists public.sync_records (
     account_id uuid not null references public.profiles(id) on delete cascade,
@@ -73,11 +75,40 @@ create table if not exists public.sync_records (
     updated_at bigint not null,
     deleted boolean not null default false,
     origin_device_id uuid references public.devices(id) on delete set null,
+    server_seq bigint not null default nextval('public.sync_records_seq'),
     primary key (account_id, record_type, record_id)
 );
 
 create index if not exists idx_sync_records_pull
     on public.sync_records (account_id, updated_at, record_type);
+
+create index if not exists idx_sync_records_seq_pull
+    on public.sync_records (account_id, server_seq);
+
+-- I03: Enforce monotonic versions, non-resurrecting tombstones, and server-assigned sequence cursor
+create or replace function public.enforce_sync_record_monotonic()
+returns trigger language plpgsql as $$
+begin
+    if tg_op = 'UPDATE' then
+        if new.version < old.version then
+            raise exception 'STALE_VERSION';
+        end if;
+        if new.version = old.version and old.deleted = true and new.deleted = false then
+            raise exception 'TOMBSTONE_RESURRECTION_REJECTED';
+        end if;
+        if new.version = old.version and new.deleted = old.deleted and new.updated_at < old.updated_at then
+            raise exception 'STALE_TIMESTAMP';
+        end if;
+    end if;
+    new.server_seq := nextval('public.sync_records_seq');
+    return new;
+end;
+$$;
+
+drop trigger if exists trg_sync_record_monotonic on public.sync_records;
+create trigger trg_sync_record_monotonic
+    before insert or update on public.sync_records
+    for each row execute function public.enforce_sync_record_monotonic();
 
 -- Helper: returns true only if caller is an unrevoked device or valid session
 create or replace function public.is_main_admin(uid uuid)
@@ -190,14 +221,70 @@ create policy "key_wraps_own_all" on public.key_wraps
     for all using (account_id = auth.uid() and public.caller_device_is_active(auth.uid()))
     with check (account_id = auth.uid() and public.caller_device_is_active(auth.uid()));
 
--- Devices RLS
+-- I01: Devices lifecycle enforced exclusively through SECURITY DEFINER RPCs
+-- Direct INSERT/UPDATE is intentionally forbidden so a revoked device cannot clear revoked_at.
+create or replace function public.register_device(p_device_name text, p_platform text default 'android')
+returns public.devices language plpgsql security definer set search_path = public as $$
+declare
+    v_uid uuid := auth.uid();
+    v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+    v_dev public.devices%rowtype;
+begin
+    if v_uid is null then raise exception 'AUTH_REQUIRED'; end if;
+    insert into public.devices (account_id, device_name, platform, last_seen_at, created_at)
+    values (v_uid, left(trim(p_device_name), 80), coalesce(p_platform, 'android'), v_now, v_now)
+    returning * into v_dev;
+    return v_dev;
+end;
+$$;
+
+create or replace function public.rename_device(p_device_id uuid, p_new_name text)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+    v_uid uuid := auth.uid();
+begin
+    if v_uid is null then raise exception 'AUTH_REQUIRED'; end if;
+    if not public.caller_device_is_active(v_uid) then raise exception 'DEVICE_REVOKED'; end if;
+    update public.devices
+    set device_name = left(trim(p_new_name), 80)
+    where id = p_device_id and account_id = v_uid and revoked_at is null;
+end;
+$$;
+
+create or replace function public.revoke_device(p_device_id uuid)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+    v_uid uuid := auth.uid();
+    v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+begin
+    if v_uid is null then raise exception 'AUTH_REQUIRED'; end if;
+    if not public.caller_device_is_active(v_uid) then raise exception 'DEVICE_REVOKED'; end if;
+    -- Irreversible: only sets revoked_at when currently NULL
+    update public.devices
+    set revoked_at = v_now
+    where id = p_device_id and account_id = v_uid and revoked_at is null;
+end;
+$$;
+
+create or replace function public.sign_out_everywhere(p_keep_device_id uuid default null)
+returns void language plpgsql security definer set search_path = public as $$
+declare
+    v_uid uuid := auth.uid();
+    v_now bigint := (extract(epoch from now()) * 1000)::bigint;
+begin
+    if v_uid is null then raise exception 'AUTH_REQUIRED'; end if;
+    if not public.caller_device_is_active(v_uid) then raise exception 'DEVICE_REVOKED'; end if;
+    update public.devices
+    set revoked_at = v_now
+    where account_id = v_uid
+      and (p_keep_device_id is null or id <> p_keep_device_id)
+      and revoked_at is null;
+end;
+$$;
+
+-- Devices RLS: SELECT own rows only; mutations MUST go through RPCs above
 create policy "devices_own_select" on public.devices
     for select using (account_id = auth.uid());
-create policy "devices_own_insert" on public.devices
-    for insert with check (account_id = auth.uid());
-create policy "devices_own_update" on public.devices
-    for update using (account_id = auth.uid())
-    with check (account_id = auth.uid());
 
 -- Sync Records RLS (strict owner + active device + non-resurrecting version guard)
 create policy "sync_records_own_select" on public.sync_records

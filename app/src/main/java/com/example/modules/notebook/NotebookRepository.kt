@@ -81,11 +81,23 @@ enum class ReminderKind(val id: String, val labelFa: String, val exemptFromQuiet
     }
 }
 
+/** Single port for scheduling/cancelling OS reminder alarms (mockable in tests, AlarmManager in production). */
+interface ReminderScheduler {
+    fun schedule(reminder: ReminderEntity)
+    fun cancel(reminderId: String)
+}
+
+object NoOpReminderScheduler : ReminderScheduler {
+    override fun schedule(reminder: ReminderEntity) = Unit
+    override fun cancel(reminderId: String) = Unit
+}
+
 class NotebookRepository(
     private val notebookDao: NotebookDao,
     private val accountingDao: AccountingDao,
     private val alertsDao: AlertsDao,
-    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null
+    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
+    private val reminderScheduler: ReminderScheduler = NoOpReminderScheduler
 ) {
     private val paymentMutex = Mutex()
 
@@ -198,6 +210,7 @@ class NotebookRepository(
             targetJalaliYear = date.year,
             targetJalaliMonth = date.month,
             targetJalaliDay = date.day,
+            anchorDay = existing?.anchorDay?.takeIf { it in 1..31 } ?: date.day,
             hourOfDay = hour,
             minuteOfHour = minute,
             recurrence = recurrence,
@@ -212,6 +225,7 @@ class NotebookRepository(
         )
         notebookDao.upsertReminder(entity)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(entity))
+        reminderScheduler.schedule(entity)
         return AppResult.Ok(entity)
     }
 
@@ -220,19 +234,12 @@ class NotebookRepository(
         val updated = reminder.copy(snoozedUntil = until, nextTriggerAt = until, updatedAt = System.currentTimeMillis(), version = reminder.version + 1)
         notebookDao.upsertReminder(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
+        reminderScheduler.schedule(updated)
         return updated
     }
 
     suspend fun completeOrAdvanceReminder(reminder: ReminderEntity): ReminderEntity {
-        val baseDate = JalaliDate(reminder.targetJalaliYear, reminder.targetJalaliMonth, reminder.targetJalaliDay)
-        val nextDate: JalaliDate? = when (reminder.recurrence) {
-            "DAILY" -> JalaliCalendar.addDays(baseDate, 1)
-            "WEEKLY" -> JalaliCalendar.addDays(baseDate, 7)
-            "MONTHLY_JALALI" -> JalaliCalendar.addMonths(baseDate, 1)
-            "YEARLY_JALALI" -> JalaliCalendar.addYears(baseDate, 1)
-            "CUSTOM_DAYS" -> if (reminder.customIntervalDays > 0) JalaliCalendar.addDays(baseDate, reminder.customIntervalDays) else null
-            else -> null
-        }
+        val nextDate = computeNextOccurrenceDate(reminder)
         val updated = if (nextDate != null) {
             val trigger = JalaliCalendar.toEpochMillis(nextDate, reminder.hourOfDay, reminder.minuteOfHour, 0) -
                 reminder.advanceNoticeMinutes * 60_000L
@@ -251,15 +258,29 @@ class NotebookRepository(
         }
         notebookDao.upsertReminder(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
+        if (updated.completed) reminderScheduler.cancel(updated.id) else reminderScheduler.schedule(updated)
         return updated
     }
 
-    suspend fun deleteReminder(id: String) {
+    suspend fun deleteReminder(id: String): ReminderEntity? {
         val existing = notebookDao.findReminderById(id)
         notebookDao.deleteReminderPermanently(id)
+        reminderScheduler.cancel(id)
         if (existing != null) {
             onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(existing, deletedOverride = true, updatedAtOverride = System.currentTimeMillis()))
         }
+        return existing
+    }
+
+    suspend fun restoreReminder(snapshot: ReminderEntity) {
+        val restored = snapshot.copy(
+            deleted = false,
+            updatedAt = System.currentTimeMillis(),
+            version = snapshot.version + 1L
+        )
+        notebookDao.upsertReminder(restored)
+        onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(restored))
+        if (!restored.completed) reminderScheduler.schedule(restored)
     }
 
     /**
@@ -283,11 +304,50 @@ class NotebookRepository(
         installmentCount: Int = 1,
         bankId: String? = null,
         checkNumberTail: String? = null,
-        note: String = ""
+        note: String = "",
+        existing: DebtEntity? = null
     ): AppResult<DebtEntity> {
         if (personName.trim().isEmpty()) return AppResult.Err(AppError.Validation("نام شخص را وارد کنید."))
         if (totalAmountRial <= 0L) return AppResult.Err(AppError.Validation("مبلغ باید بزرگ‌تر از صفر باشد."))
         val now = System.currentTimeMillis()
+        if (existing != null) {
+            if (totalAmountRial < existing.paidAmountRial) {
+                return AppResult.Err(AppError.Validation("مبلغ کل نمی‌تواند کمتر از مبلغ پرداخت‌شده فعلی باشد."))
+            }
+            val keepSchedule = existing.paidAmountRial > 0L && existing.itemKind == itemKind
+            val updatedScheduleJson = when {
+                keepSchedule -> existing.installmentScheduleJson
+                itemKind == "INSTALLMENT_PLAN" && installmentCount > 1 ->
+                    serializeInstallments(generateExactInstallmentSchedule(totalAmountRial, installmentCount, dueDate))
+                else -> "[]"
+            }
+            val newStatus = when {
+                existing.paidAmountRial >= totalAmountRial -> if (itemKind == "CHECK") "CLEARED" else "SETTLED"
+                existing.status in listOf("SETTLED", "CLEARED") -> if (itemKind == "CHECK") "PENDING" else "OPEN"
+                else -> existing.status
+            }
+            val updatedDebt = existing.copy(
+                itemKind = itemKind,
+                direction = direction,
+                personName = personName.trim(),
+                title = title.trim().ifBlank { personName.trim() },
+                totalAmountRial = totalAmountRial,
+                dueJalaliYear = dueDate.year,
+                dueJalaliMonth = dueDate.month,
+                dueJalaliDay = dueDate.day,
+                bankId = bankId ?: existing.bankId,
+                checkNumberTail = checkNumberTail?.let { PersianFormat.toLatinDigits(it).filter(Char::isDigit).takeLast(4) },
+                note = note.trim(),
+                status = newStatus,
+                installmentScheduleJson = updatedScheduleJson,
+                updatedAt = now,
+                version = existing.version + 1L
+            )
+            notebookDao.upsertDebt(updatedDebt)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updatedDebt))
+            return AppResult.Ok(updatedDebt)
+        }
+
         val debtId = UUID.randomUUID().toString()
         val reminderId = UUID.randomUUID().toString()
         val schedule = if (itemKind == "INSTALLMENT_PLAN" && installmentCount > 1) {
@@ -319,26 +379,55 @@ class NotebookRepository(
         notebookDao.upsertDebt(debt)
         onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(debt))
 
-        // Automatically create a linked reminder for the due date
-        val dueMillis = JalaliCalendar.toEpochMillis(dueDate, 9, 0, 0)
-        val remEntity = ReminderEntity(
-            id = reminderId,
-            accountId = accountId,
-            title = "سررسید: ${debt.title} (${debt.personName})",
-            reminderType = ReminderKind.BILL_RENT.id,
-            amountRial = totalAmountRial,
-            targetJalaliYear = dueDate.year,
-            targetJalaliMonth = dueDate.month,
-            targetJalaliDay = dueDate.day,
-            hourOfDay = 9,
-            minuteOfHour = 0,
-            nextTriggerAt = dueMillis,
-            linkedDebtId = debtId,
-            createdAt = now,
-            updatedAt = now
-        )
-        notebookDao.upsertReminder(remEntity)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(remEntity))
+        // T12: Automatically create & schedule linked reminders (one per installment for INSTALLMENT_PLAN)
+        if (schedule.isNotEmpty()) {
+            schedule.forEachIndexed { idx, inst ->
+                val instRemId = if (idx == 0) reminderId else "${debtId}_inst_${idx + 1}"
+                val dueMillis = JalaliCalendar.toEpochMillis(inst.date, 9, 0, 0)
+                val remEntity = ReminderEntity(
+                    id = instRemId,
+                    accountId = accountId,
+                    title = "قسط ${PersianFormat.formatInt(idx + 1)} از ${PersianFormat.formatInt(schedule.size)}: ${debt.title} (${debt.personName})",
+                    reminderType = ReminderKind.BILL_RENT.id,
+                    amountRial = inst.amountRial,
+                    targetJalaliYear = inst.year,
+                    targetJalaliMonth = inst.month,
+                    targetJalaliDay = inst.day,
+                    anchorDay = dueDate.day,
+                    hourOfDay = 9,
+                    minuteOfHour = 0,
+                    nextTriggerAt = dueMillis,
+                    linkedDebtId = debtId,
+                    createdAt = now,
+                    updatedAt = now
+                )
+                notebookDao.upsertReminder(remEntity)
+                onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(remEntity))
+                reminderScheduler.schedule(remEntity)
+            }
+        } else {
+            val dueMillis = JalaliCalendar.toEpochMillis(dueDate, 9, 0, 0)
+            val remEntity = ReminderEntity(
+                id = reminderId,
+                accountId = accountId,
+                title = "سررسید: ${debt.title} (${debt.personName})",
+                reminderType = ReminderKind.BILL_RENT.id,
+                amountRial = totalAmountRial,
+                targetJalaliYear = dueDate.year,
+                targetJalaliMonth = dueDate.month,
+                targetJalaliDay = dueDate.day,
+                anchorDay = dueDate.day,
+                hourOfDay = 9,
+                minuteOfHour = 0,
+                nextTriggerAt = dueMillis,
+                linkedDebtId = debtId,
+                createdAt = now,
+                updatedAt = now
+            )
+            notebookDao.upsertReminder(remEntity)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(remEntity))
+            reminderScheduler.schedule(remEntity)
+        }
         return AppResult.Ok(debt)
     }
 
@@ -386,7 +475,8 @@ class NotebookRepository(
         onRecordChanged?.invoke(SyncRecordSerializer.fromDebtPayment(payment))
 
         val newPaid = alreadyPaid + amountRial
-        val updatedSchedule = applyPaymentToSchedule(parseInstallments(debt.installmentScheduleJson), amountRial, installmentIndex)
+        // T18: Paid state on installments is ALWAYS derived dynamically from active DebtPaymentEntity rows
+        // rather than persisted inside installmentScheduleJson, so undoPayment() stays 100% consistent!
         val newStatus = if (newPaid >= debt.totalAmountRial) {
             if (debt.itemKind == "CHECK") "CLEARED" else "SETTLED"
         } else debt.status
@@ -394,7 +484,6 @@ class NotebookRepository(
         val updatedDebt = debt.copy(
             paidAmountRial = newPaid,
             status = newStatus,
-            installmentScheduleJson = serializeInstallments(updatedSchedule),
             updatedAt = now,
             version = debt.version + 1
         )
@@ -475,12 +564,14 @@ class NotebookRepository(
         val deletedDebt = debt.copy(deleted = true, updatedAt = now, version = debt.version + 1)
         notebookDao.upsertDebt(deletedDebt)
         onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(deletedDebt))
-        debt.linkedReminderId?.let { remId ->
-            val existingRem = notebookDao.findReminderById(remId)
-            notebookDao.deleteReminderPermanently(remId)
-            if (existingRem != null) {
-                onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(existingRem, deletedOverride = true, updatedAtOverride = now))
-            }
+        // T12: Cancel & remove every reminder linked to this debt (single or per-installment)
+        val linkedReminders = notebookDao.getRemindersOnce(debt.accountId).filter {
+            it.linkedDebtId == debt.id || it.id == debt.linkedReminderId
+        }
+        linkedReminders.forEach { rem ->
+            notebookDao.deleteReminderPermanently(rem.id)
+            reminderScheduler.cancel(rem.id)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(rem, deletedOverride = true, updatedAtOverride = now))
         }
     }
 
@@ -556,6 +647,52 @@ class NotebookRepository(
     }
 
     companion object {
+        /** Computes the next Jalali occurrence preserving [ReminderEntity.anchorDay] across short months (T21). */
+        fun computeNextOccurrenceDate(reminder: ReminderEntity): JalaliDate? {
+            val baseDate = JalaliDate(reminder.targetJalaliYear, reminder.targetJalaliMonth, reminder.targetJalaliDay)
+            val anchor = reminder.anchorDay.takeIf { it in 1..31 } ?: reminder.targetJalaliDay
+            return when (reminder.recurrence) {
+                "DAILY" -> JalaliCalendar.addDays(baseDate, 1)
+                "WEEKLY" -> JalaliCalendar.addDays(baseDate, 7)
+                "MONTHLY_JALALI" -> JalaliCalendar.addMonthsWithAnchor(reminder.targetJalaliYear, reminder.targetJalaliMonth, anchor, 1)
+                "YEARLY_JALALI" -> JalaliCalendar.addYears(baseDate, 1)
+                "CUSTOM_DAYS" -> if (reminder.customIntervalDays > 0) JalaliCalendar.addDays(baseDate, reminder.customIntervalDays) else null
+                else -> null
+            }
+        }
+
+        /**
+         * Derives each installment's paid/remaining state dynamically from active non-undone payments (T18).
+         * Applies explicitly indexed payments first, then allocates unindexed payments in schedule order.
+         */
+        fun deriveInstallmentsWithPaidState(
+            schedule: List<JalaliInstallment>,
+            activePayments: List<DebtPaymentEntity>
+        ): List<JalaliInstallment> {
+            if (schedule.isEmpty()) return emptyList()
+            val validPayments = activePayments.filter { !it.undone && it.amountRial > 0L }
+            val result = schedule.map { it.copy(paidRial = 0L) }.toMutableList()
+            // 1. Explicitly targeted installment payments
+            for (p in validPayments.filter { it.installmentIndex != null }) {
+                val targetPos = result.indexOfFirst { it.index == p.installmentIndex }
+                if (targetPos >= 0) {
+                    val cur = result[targetPos]
+                    val applied = minOf(p.amountRial, cur.remainingRial)
+                    result[targetPos] = cur.copy(paidRial = cur.paidRial + applied)
+                }
+            }
+            // 2. Unindexed payments allocated FIFO
+            var pool = validPayments.filter { it.installmentIndex == null }.sumOf { it.amountRial }
+            for (i in result.indices) {
+                if (pool <= 0L) break
+                val cur = result[i]
+                val applied = minOf(pool, cur.remainingRial)
+                result[i] = cur.copy(paidRial = cur.paidRial + applied)
+                pool -= applied
+            }
+            return result
+        }
+
         fun buildExactInstallmentSchedule(
             totalRial: Long,
             count: Int,
@@ -565,9 +702,9 @@ class NotebookRepository(
             val base = totalRial / count
             val remainder = totalRial - (base * count)
             return (0 until count).map { i ->
-                val due = JalaliCalendar.addMonths(firstDueDate, i)
+                val due = JalaliCalendar.addMonthsWithAnchor(firstDueDate.year, firstDueDate.month, firstDueDate.day, i)
                 val amt = if (i == count - 1) base + remainder else base
-                JalaliInstallment(index = i, year = due.year, month = due.month, day = due.day, amountRial = amt)
+                JalaliInstallment(index = i, year = due.year, month = due.month, day = due.day, amountRial = amt, paidRial = 0L)
             }
         }
 
@@ -599,16 +736,17 @@ class NotebookRepository(
                     month = o.getInt("month"),
                     day = o.getInt("day"),
                     amountRial = o.getLong("amountRial"),
-                    paidRial = o.optLong("paidRial", 0L)
+                    paidRial = 0L
                 )
             }
         }.getOrDefault(emptyList())
 
+        /** Persists only static schedule metadata (no mutable paidRial — derived from active payments). */
         fun serializeInstallments(items: List<JalaliInstallment>): String = JSONArray().apply {
             items.forEach {
                 put(JSONObject()
                     .put("index", it.index).put("year", it.year).put("month", it.month)
-                    .put("day", it.day).put("amountRial", it.amountRial).put("paidRial", it.paidRial))
+                    .put("day", it.day).put("amountRial", it.amountRial))
             }
         }.toString()
     }

@@ -103,5 +103,22 @@ class SenderApprovalAndReconciliationTest {
         val revoked = listOf(sender("982000123", "saman", "REJECTED"))
         assertEquals(SenderDecision.KEEP_REJECTED, SenderApprovalEngine.evaluateNewSender("982000123", "saman", revoked))
     }
+
+    @Test
+    fun `T10 internal transfer flags keep original direction so reconciliation stays exact`() {
+        val outMarked = tx("out1", "ba1", "OUT", 500_000L, 500_000L, 2_000L).copy(
+            isInternalTransfer = true, internalTransferPairId = "in1"
+        )
+        val prev = tx("p0", "ba1", "IN", 1_000_000L, 1_000_000L, 1_000L)
+        val (_, discs) = ReconciliationEngine.reconcileAccount("ba1", listOf(prev, outMarked), fullHistory = true)
+        assertTrue("Expected zero discrepancy when OUT direction is preserved on internal transfer", discs.isEmpty())
+
+        val inMarked = tx("in1", "ba2", "IN", 500_000L, 1_500_000L, 2_500L).copy(
+            isInternalTransfer = true, internalTransferPairId = "out1"
+        )
+        val prev2 = tx("p1", "ba2", "IN", 1_000_000L, 1_000_000L, 1_000L)
+        val (_, discs2) = ReconciliationEngine.reconcileAccount("ba2", listOf(prev2, inMarked), fullHistory = true)
+        assertTrue("Expected zero discrepancy when IN direction is preserved on internal transfer", discs2.isEmpty())
+    }
 }
 

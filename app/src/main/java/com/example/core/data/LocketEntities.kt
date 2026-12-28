@@ -81,6 +81,8 @@ data class BankTransactionEntity(
     val internalTransferExcluded: Boolean = false,
     val isAdjustment: Boolean = false,
     val linkedDebtId: String? = null,
+    val pendingApproval: Boolean = false,
+    val senderAddress: String = "",
     val createdAt: Long,
     val updatedAt: Long,
     val version: Long = 1L,
@@ -206,6 +208,7 @@ data class ReminderEntity(
     val targetJalaliYear: Int,
     val targetJalaliMonth: Int,
     val targetJalaliDay: Int,
+    val anchorDay: Int = targetJalaliDay,
     val hourOfDay: Int = 9,
     val minuteOfHour: Int = 0,
     val recurrence: String = "ONCE", // ONCE, DAILY, WEEKLY, MONTHLY_JALALI, YEARLY_JALALI, CUSTOM_DAYS
@@ -361,6 +364,7 @@ data class SyncQuarantineEntity(
 @Entity(tableName = "sync_meta")
 data class SyncMetaEntity(
     @PrimaryKey val accountId: String,
-    val lastPulledAt: Long
+    val lastPulledAt: Long,
+    val lastPulledSeq: Long = 0L
 )
 

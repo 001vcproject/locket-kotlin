@@ -314,4 +314,141 @@ class LocketSecurityAndSyncTest {
             context.deleteDatabase(dbName)
         }
     }
+
+    @Test
+    fun `T01 sign out clears pin keys while preserving per-account DB key recovery for re-sign-in`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val pinLock = PinLockManager(context, InMemoryKeystoreProvider(), pinKdfIterations = 1_000)
+        val accA = "acc_a_t01"
+        val accB = "acc_b_t01"
+        val dekA = CryptoEngine.generateDek()
+        val dbKeyA = pinLock.generateDatabaseKey()
+        val dekB = CryptoEngine.generateDek()
+
+        // Account names map to distinct isolated DB files
+        assertNotEquals(
+            LocketDatabase.databaseNameForAccount(accA),
+            LocketDatabase.databaseNameForAccount(accB)
+        )
+
+        pinLock.setPin("2468")
+        pinLock.storePinWrappedKeys(accA, "2468", dekA, dbKeyA)
+        pinLock.storeDekWrappedDatabaseKey(accA, dekA, dbKeyA)
+
+        // Sign-out clears PIN/biometric wrapping so device unlock is blocked
+        pinLock.clearAccountKeys(accA)
+        assertFalse(pinLock.hasPinWrappedKeys(accA))
+
+        // Signing back in with wrong DEK fails; right DEK recovers EXACT same DB key
+        assertNull(pinLock.unwrapDatabaseKeyWithDek(accA, dekB))
+        val recovered = pinLock.unwrapDatabaseKeyWithDek(accA, dekA)
+        assertNotNull(recovered)
+        assertArrayEquals(dbKeyA, recovered)
+        pinLock.deleteDekWrappedDatabaseKey(accA)
+        assertFalse(pinLock.hasDekWrappedDatabaseKey(accA))
+    }
+
+    @Test
+    fun `T02 orphan account database files are deleted cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val accId = "acc_orphan_t02"
+        val dbFile = LocketDatabase.databaseFileForAccount(context, accId)
+        dbFile.parentFile?.mkdirs()
+        dbFile.writeText("orphan")
+        File(dbFile.path + "-wal").writeText("wal")
+        assertTrue(dbFile.exists())
+
+        LocketDatabase.deleteDatabaseFilesForAccount(context, accId)
+        assertFalse(dbFile.exists())
+        assertFalse(File(dbFile.path + "-wal").exists())
+    }
+
+    @Test
+    fun `T03 full database backup exports wipes and restores all 9 record types idempotently`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "locket_t03_backup_test.db"
+        val db = LocketDatabase.buildForTests(context, name = dbName)
+        try {
+            val accId = "acc_t03"
+            val dek = CryptoEngine.generateDek()
+            val accounting = AccountingRepository(db.accountingDao(), db.alertsDao())
+            val notebook = NotebookRepository(db.notebookDao(), db.accountingDao(), db.alertsDao())
+            val vault = VaultRepository(db.vaultDao(), CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+
+            // Populate ALL 9 record types (including trashed note, checklist, TOTP meta, vault notes, debt payment)
+            accounting.ingestRawTextBlock(accId, "BANKMELLAT", "واریز مبلغ 1,500,000 ریال مانده 4,500,000 ریال حساب ***4567")
+            val sender = db.accountingDao().getSendersOnce(accId).first()
+            accounting.approveSender(sender)
+            accounting.ingestRawTextBlock(accId, "BANKMELLAT", "برداشت مبلغ 500,000 ریال مانده 4,000,000 ریال فروشگاه: کافه تست حساب ***4567")
+            val trashedNote = notebook.saveNote(accId, dek, null, "یادداشت سطل زباله", "NOTE", "متن داخل زباله‌دان")
+            notebook.moveToTrash(trashedNote)
+            notebook.saveNote(
+                accId, dek, null, "چک‌لیست خرید", "CHECKLIST", "",
+                listOf(com.example.modules.notebook.ChecklistItem(text = "شیر", checked = true), com.example.modules.notebook.ChecklistItem(text = "نان", checked = false))
+            )
+            notebook.saveReminder(accId, "تولد دوست", ReminderKind.BIRTHDAY, JalaliDate(1404, 6, 12), 10, 15, "YEARLY_JALALI", birthYearJalali = 1370)
+            val debt = notebook.saveDebtOrCheck(accId, "DEBT", "I_OWE", "مریم", "وام آزمایشی", 3_000_000L, JalaliDate(1404, 8, 1)).getOrNull()!!
+            notebook.recordPayment(accId, debt.id, 1_000_000L, "CASH", note = "قسط اول")
+            vault.saveItem(
+                accId, dek, "TOTP", "ورود تستی", "user@test.ir", "https://test.ir",
+                "JBSWY3DPEHPK3PXP", "یادداشت خصوصی گاوصندوق", TotpAlgorithm.SHA256, totpDigits = 8, totpPeriod = 60
+            )
+
+            // Export with full codec
+            val payload = EncryptedBackupManager.buildFullDatabasePayload(db, accId, dek)
+            val blob = EncryptedBackupManager.exportEncrypted(payload, "پاس‌فریزـبکاپـقوی", "سارا", kdfIterations = 1_500).getOrNull()!!
+            assertFalse(blob.contains("JBSWY3DPEHPK3PXP"))
+            assertFalse(blob.contains("متن داخل زباله‌دان"))
+
+            // Wipe DB completely
+            kotlinx.coroutines.withContext(Dispatchers.IO) { db.clearAllTables() }
+            assertTrue(db.accountingDao().getTransactionsOnce(accId).isEmpty())
+            assertTrue(db.notebookDao().getNotesOnce(accId).isEmpty())
+            assertTrue(db.vaultDao().getVaultItemsOnce(accId).isEmpty())
+
+            // Restore using a DIFFERENT account DEK (simulating fresh device/account)
+            val freshDek = CryptoEngine.generateDek()
+            val decrypted = EncryptedBackupManager.decryptAndPreview(blob, "پاس‌فریزـبکاپـقوی").getOrNull()!!
+            assertEquals(1, decrypted.preview.senderCount)
+            assertEquals(1, decrypted.preview.bankAccountCount)
+            assertTrue(decrypted.preview.categoryCount > 0)
+            assertEquals(2, decrypted.preview.transactionCount)
+            assertEquals(2, decrypted.preview.noteCount)
+            assertEquals(2, decrypted.preview.reminderCount)
+            assertEquals(1, decrypted.preview.debtCount)
+            assertEquals(1, decrypted.preview.debtPaymentCount)
+            assertEquals(1, decrypted.preview.vaultCount)
+
+            val summary1 = EncryptedBackupManager.restoreFullDatabasePayload(db, accId, freshDek, decrypted.payloadJson)
+            assertTrue(summary1.total >= 9)
+
+            // Re-run restore -> strictly idempotent (zero duplicates)
+            EncryptedBackupManager.restoreFullDatabasePayload(db, accId, freshDek, decrypted.payloadJson)
+            assertEquals(1, db.accountingDao().getSendersOnce(accId).size)
+            assertEquals(1, db.accountingDao().getBankAccountsOnce(accId).size)
+            assertEquals(2, db.accountingDao().getTransactionsOnce(accId).size)
+            assertEquals(2, db.notebookDao().getNotesOnce(accId).size)
+            assertEquals(2, db.notebookDao().getRemindersOnce(accId).size)
+            assertEquals(1, db.notebookDao().getDebtsOnce(accId).size)
+            assertEquals(1, db.notebookDao().getActivePaymentsForDebt(debt.id).size)
+            assertEquals(1, db.vaultDao().getVaultItemsOnce(accId).size)
+
+            // Verify trashed state, checklist items, TOTP metadata, and vault notes survived intact
+            val restoredTrashed = db.notebookDao().getNotesOnce(accId).first { it.trashed }
+            assertEquals("متن داخل زباله‌دان", notebook.decryptNote(restoredTrashed, freshDek).bodyText)
+            val restoredChecklist = db.notebookDao().getNotesOnce(accId).first { it.noteType == "CHECKLIST" }
+            assertEquals(2, notebook.decryptNote(restoredChecklist, freshDek).checklistItems.size)
+            val restoredVault = db.vaultDao().getVaultItemsOnce(accId).first()
+            val decVault = vault.decryptItem(restoredVault, freshDek).getOrNull()!!
+            assertEquals("JBSWY3DPEHPK3PXP", decVault.secret)
+            assertEquals("یادداشت خصوصی گاوصندوق", decVault.notes)
+            val totpCfg = decVault.totpConfig!!
+            assertEquals(TotpAlgorithm.SHA256, totpCfg.algorithm)
+            assertEquals(8, totpCfg.digits)
+            assertEquals(60, totpCfg.periodSeconds)
+        } finally {
+            db.close()
+            context.deleteDatabase(dbName)
+        }
+    }
 }

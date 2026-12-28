@@ -36,6 +36,7 @@ data class LocketSettings(
     val fingerprintEnabled: Boolean = false,
     val autoLockMinutes: Int = 1, // 0 = immediate, 1, 5, 15
     val clipboardClearSeconds: Int = 30, // 10, 30, 60
+    val screenProtectionEnabled: Boolean = true, // T17: whole-activity FLAG_SECURE (device-local)
     val autoSyncEnabled: Boolean = true,
     val wifiOnlySync: Boolean = true,
     val smsTrackingEnabled: Boolean = true,
@@ -88,6 +89,7 @@ class AppSettingsStore(context: Context) {
             fingerprintEnabled = prefs.getBoolean("device_fingerprint", false),
             autoLockMinutes = prefs.getInt("device_autolock_min", 1),
             clipboardClearSeconds = prefs.getInt("device_clip_sec", 30),
+            screenProtectionEnabled = prefs.getBoolean("device_screen_protect", true),
             autoSyncEnabled = prefs.getBoolean("device_auto_sync", true),
             wifiOnlySync = prefs.getBoolean("device_wifi_only", true),
             smsTrackingEnabled = prefs.getBoolean("device_sms_tracking", true),
@@ -116,6 +118,7 @@ class AppSettingsStore(context: Context) {
             .putBoolean("device_fingerprint", next.fingerprintEnabled)
             .putInt("device_autolock_min", next.autoLockMinutes)
             .putInt("device_clip_sec", next.clipboardClearSeconds)
+            .putBoolean("device_screen_protect", next.screenProtectionEnabled)
             .putBoolean("device_auto_sync", next.autoSyncEnabled)
             .putBoolean("device_wifi_only", next.wifiOnlySync)
             .putBoolean("device_sms_tracking", next.smsTrackingEnabled)

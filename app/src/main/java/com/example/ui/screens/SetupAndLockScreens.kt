@@ -1,9 +1,12 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.AlarmManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -61,6 +64,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.util.Money
 import com.example.core.util.PersianFormat
@@ -188,19 +194,52 @@ fun SetupWizardScreen(vm: LocketViewModel) {
 @Composable
 private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomiOk: Boolean) {
     val context = LocalContext.current
-    var smsGranted by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED &&
-                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) ==
-                android.content.pm.PackageManager.PERMISSION_GRANTED
-        )
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun checkSms(): Boolean =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+
+    fun checkNotif(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    fun checkExactAlarm(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            runCatching { context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true }.getOrDefault(false)
+
+    fun checkBatteryExempt(): Boolean =
+        runCatching { context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true }.getOrDefault(false)
+
+    var smsGranted by remember { mutableStateOf(checkSms()) }
+    var notifGranted by remember { mutableStateOf(checkNotif()) }
+    var exactAlarmGranted by remember { mutableStateOf(checkExactAlarm()) }
+    var batteryExempt by remember { mutableStateOf(checkBatteryExempt()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                smsGranted = checkSms()
+                notifGranted = checkNotif()
+                exactAlarmGranted = checkExactAlarm()
+                val exemptNow = checkBatteryExempt()
+                batteryExempt = exemptNow
+                if (exemptNow && !batteryOk) {
+                    vm.confirmBatteryGuide()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
     val smsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
         smsGranted = results[Manifest.permission.RECEIVE_SMS] == true &&
             results[Manifest.permission.READ_SMS] == true
     }
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notifGranted = granted || checkNotif()
+    }
     val isXiaomi = remember {
         Build.MANUFACTURER.contains("xiaomi", true) ||
             Build.MANUFACTURER.contains("redmi", true) ||
@@ -230,11 +269,13 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                     icon = Icons.Rounded.NotificationsActive,
                     tint = LocketColors.SapphirePulse,
                     title = "اعلان‌ها و یادآورها",
-                    subtitle = "نمایش بی‌صدای تراکنش و یادآور دارو",
-                    actionLabel = "اجازه اعلان",
+                    subtitle = if (notifGranted) "مجوز اعلان توسط سیستم فعال است" else "نمایش بی‌صدای تراکنش و یادآور دارو",
+                    actionLabel = if (notifGranted) "تأیید شد ✓" else "اجازه اعلان",
                     onAction = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            notifGranted = true
                         }
                     }
                 )
@@ -246,8 +287,8 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                     icon = Icons.Rounded.Alarm,
                     tint = LocketColors.IrisViolet,
                     title = "زنگ دقیق یادآور",
-                    subtitle = "هشدار به‌موقع در ساعت تنظیم‌شده",
-                    actionLabel = "تنظیم",
+                    subtitle = if (exactAlarmGranted) "مجوز هشدار دقیق فعال است" else "هشدار به‌موقع در ساعت تنظیم‌شده",
+                    actionLabel = if (exactAlarmGranted) "تأیید شد ✓" else "تنظیم",
                     onAction = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             runCatching {
@@ -255,6 +296,8 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                                     data = Uri.parse("package:${context.packageName}")
                                 })
                             }
+                        } else {
+                            exactAlarmGranted = true
                         }
                     }
                 )
@@ -266,13 +309,18 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                     icon = Icons.Rounded.BatteryChargingFull,
                     tint = LocketColors.AuroraMint,
                     title = "اجرای پایدار پس‌زمینه",
-                    subtitle = if (batteryOk) "خارج از محدودیت باتری تأیید شد" else "جلوگیری از توقف یادآورها",
-                    actionLabel = if (batteryOk) "تأیید شد ✓" else "تنظیم",
+                    subtitle = if (batteryExempt) "خارج از محدودیت باتری (تأیید سیستم)" else "در تنظیمات باتری، حالت بدون محدودیت را بزنید",
+                    actionLabel = if (batteryExempt) "تأیید شد ✓" else "تنظیم",
                     onAction = {
                         runCatching {
-                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            })
+                        }.onFailure {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                            }
                         }
-                        vm.confirmBatteryGuide()
                     }
                 )
                 if (isXiaomi) {
@@ -284,8 +332,8 @@ private fun SetupPermissionsStep(vm: LocketViewModel, batteryOk: Boolean, xiaomi
                         icon = Icons.Rounded.Bolt,
                         tint = LocketColors.SolarAmber,
                         title = "شروع خودکار شیائومی",
-                        subtitle = if (xiaomiOk) "فعال‌سازی تأیید شد" else "برای گوشی‌های Xiaomi / Redmi / POCO",
-                        actionLabel = if (xiaomiOk) "تأیید شد ✓" else "فعال",
+                        subtitle = if (xiaomiOk) "تأیید دستی کاربر (اندروید وضعیت را گزارش نمی‌دهد)" else "برای گوشی‌های Xiaomi / Redmi / POCO",
+                        actionLabel = if (xiaomiOk) "تأیید دستی ✓" else "باز کردن",
                         onAction = {
                             runCatching {
                                 context.startActivity(Intent().setClassName(
@@ -623,12 +671,87 @@ private fun SetupRecoveryStep(vm: LocketViewModel, recoveryKey: String?) {
 
 @Composable
 private fun SetupPinStep(vm: LocketViewModel) {
+    val context = LocalContext.current
     var pinLen by remember { mutableIntStateOf(4) }
     var firstPin by remember { mutableStateOf("") }
     var confirmPin by remember { mutableStateOf("") }
     var isConfirming by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
+    var showBiometricOffer by remember { mutableStateOf(false) }
     val currentValue = if (isConfirming) confirmPin else firstPin
+
+    val biometricAvailable = remember(context) {
+        BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
+            BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    fun launchBiometricEnroll() {
+        val activity = context as? FragmentActivity ?: run {
+            vm.advanceSetupStep(4)
+            return
+        }
+        val cipher = vm.pinLock.prepareBiometricEnrollCipher() ?: run {
+            vm.emitToast("سخت‌افزار اثر انگشت آماده نیست؛ می‌توانید بعداً از تنظیمات فعال کنید.")
+            vm.advanceSetupStep(4)
+            return
+        }
+        val prompt = BiometricPrompt(
+            activity,
+            ContextCompat.getMainExecutor(context),
+            object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    result.cryptoObject?.cipher?.let { vm.enrollBiometricWithCipher(it) }
+                    vm.advanceSetupStep(4)
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    vm.advanceSetupStep(4)
+                }
+            }
+        )
+        val info = BiometricPrompt.PromptInfo.Builder()
+            .setTitle("فعال‌سازی اثر انگشت لاکت")
+            .setSubtitle("برای بازگشایی سریع‌تر و امن‌تر حساب")
+            .setNegativeButtonText("بعداً")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+            .build()
+        prompt.authenticate(info, BiometricPrompt.CryptoObject(cipher))
+    }
+
+    if (showBiometricOffer) {
+        GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    Icons.Rounded.Fingerprint,
+                    contentDescription = "اثر انگشت",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(56.dp)
+                )
+                Text("ورود با اثر انگشت؟", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "کلید رمزنگاری پایگاه‌داده با اثر انگشت سخت‌افزاری دستگاه محافظت می‌شود تا سریع‌تر وارد شوید.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                LocketPrimaryButton(
+                    text = "فعال‌سازی اثر انگشت",
+                    onClick = { launchBiometricEnroll() },
+                    modifier = Modifier.testTag("setup_biometric_enroll")
+                )
+                TextButton(
+                    onClick = { vm.advanceSetupStep(4) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text("فعلاً با پین ادامه می‌دهم", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        return
+    }
 
     GlassCard(elevated = true, padding = 20.dp, modifier = Modifier.fillMaxWidth()) {
         Text("تنظیم پین ورود روزانه", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
@@ -712,7 +835,13 @@ private fun SetupPinStep(vm: LocketViewModel) {
                         errorText = "پین و تکرار آن یکسان نیستند."
                         confirmPin = ""
                     } else {
-                        vm.setupPin(firstPin) { err -> errorText = err?.userMessageFa }
+                        vm.setupPin(firstPin, advanceStep = !biometricAvailable) { err ->
+                            if (err != null) {
+                                errorText = err.userMessageFa
+                            } else if (biometricAvailable) {
+                                showBiometricOffer = true
+                            }
+                        }
                     }
                 }
             },
@@ -939,6 +1068,14 @@ fun LockScreen(vm: LocketViewModel) {
             BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG) ==
             BiometricManager.BIOMETRIC_SUCCESS
     }
+    var autoPromptedBiometric by remember { mutableStateOf(false) }
+    LaunchedEffect(canShowBiometric) {
+        if (canShowBiometric && !autoPromptedBiometric && lockoutSecs == 0) {
+            autoPromptedBiometric = true
+            delay(250)
+            launchBiometric()
+        }
+    }
 
     LocketAmbientBackground {
         Column(
@@ -1071,16 +1208,117 @@ fun LockScreen(vm: LocketViewModel) {
     }
 
     if (showForgotDialog) {
+        val accId = settings.activeAccountId
+        val hasRecovery = accId != null && vm.pinLock.hasRecoveryWrappedKeys(accId)
+        var mode by remember { mutableIntStateOf(if (hasRecovery) 0 else 1) } // 0=recover, 1=wipe
+        var recoveryInput by remember { mutableStateOf("") }
+        var newPin by remember { mutableStateOf("") }
+        var confirmNewPin by remember { mutableStateOf("") }
+        var wipeStepConfirm by remember { mutableStateOf(false) }
+        var err by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(false) }
+
         AlertDialog(
-            onDismissRequest = { showForgotDialog = false },
-            title = { Text("راهنمای فراموشی پین") },
+            onDismissRequest = { if (!busy) showForgotDialog = false },
+            title = { Text("بازیابی یا پاک‌سازی قفل", fontWeight = FontWeight.Bold) },
             text = {
-                Text(
-                    "برای حفظ امنیت داده‌های شما، گزینه حذف اطلاعات از صفحه قفل وجود ندارد. پین دستگاه به‌صورت امن و بدون ذخیره متن خام روی گوشی نگه‌داری می‌شود. لطفاً پس از پایان تأخیر امنیتی دوباره با دقت امتحان کنید."
-                )
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LiquidSegmentedControl(
+                        options = listOf("کلید بازیابی", "پاک‌سازی کامل"),
+                        selectedIndex = mode,
+                        onSelect = { mode = it; err = null; wipeStepConfirm = false }
+                    )
+                    if (mode == 0) {
+                        Text(
+                            if (hasRecovery)
+                                "کلید بازیابی یک‌بارنمایش را وارد کنید و یک پین ۴ یا ۶ رقمی جدید بسازید. تمام داده‌های رمزنگاری‌شده حفظ می‌شوند."
+                            else
+                                "برای این حساب کلید بازیابی محلی ذخیره نشده است؛ برای حفظ اطلاعات می‌توانید پس از نصب مجدد از پشتیبان رمزنگاری‌شده استفاده کنید.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (hasRecovery) {
+                            OutlinedTextField(
+                                value = recoveryInput,
+                                onValueChange = { recoveryInput = it; err = null },
+                                label = { Text("کلید بازیابی") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("lock_recovery_key_input")
+                            )
+                            OutlinedTextField(
+                                value = newPin,
+                                onValueChange = { newPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                label = { Text("پین جدید (۴ یا ۶ رقم)") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = confirmNewPin,
+                                onValueChange = { confirmNewPin = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(6); err = null },
+                                label = { Text("تکرار پین جدید") },
+                                singleLine = true,
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    } else {
+                        Text(
+                            if (!wipeStepConfirm)
+                                "اگر هم پین و هم کلید بازیابی را فراموش کرده‌اید، تنها راه استفاده مجدد پاک‌سازی کامل داده‌های محلی این دستگاه است. این عمل قابل بازگشت نیست."
+                            else
+                                "تأیید نهایی: تمام تراکنش‌ها، یادداشت‌ها، یادآورها و کلیدهای این گوشی برای همیشه حذف می‌شوند.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    err?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             },
             confirmButton = {
-                TextButton(onClick = { showForgotDialog = false }) { Text("متوجه شدم") }
+                if (mode == 0 && hasRecovery) {
+                    Button(
+                        enabled = !busy && recoveryInput.isNotBlank() && (newPin.length == 4 || newPin.length == 6),
+                        onClick = {
+                            if (newPin != confirmNewPin) {
+                                err = "پین جدید و تکرار آن یکسان نیستند."
+                            } else {
+                                busy = true
+                                err = null
+                                vm.recoverWithKeyAndSetNewPin(recoveryInput, newPin) { e ->
+                                    busy = false
+                                    if (e == null) showForgotDialog = false else err = e.userMessageFa
+                                }
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("بازگشایی و ثبت پین") }
+                } else if (mode == 1) {
+                    Button(
+                        onClick = {
+                            if (!wipeStepConfirm) {
+                                wipeStepConfirm = true
+                            } else {
+                                showForgotDialog = false
+                                vm.wipeLocalAccountAndReset()
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text(if (!wipeStepConfirm) "ادامه پاک‌سازی" else "تأیید حذف کامل") }
+                }
+            },
+            dismissButton = {
+                TextButton(enabled = !busy, onClick = { showForgotDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("بستن")
+                }
             }
         )
     }

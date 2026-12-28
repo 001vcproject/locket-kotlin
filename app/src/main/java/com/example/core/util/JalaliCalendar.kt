@@ -240,11 +240,15 @@ object JalaliCalendar {
     }
 
     /** Adds months with proper short-month and leap-year clamping (e.g. 31 Farvardin + 6 -> 30 Mehr). */
-    fun addMonths(date: JalaliDate, months: Int): JalaliDate {
-        val total = (date.year * 12 + (date.month - 1)) + months
+    fun addMonths(date: JalaliDate, months: Int): JalaliDate =
+        addMonthsWithAnchor(date.year, date.month, date.day, months)
+
+    /** Adds months preserving the original [anchorDay] so 31 -> 30 -> 31 never permanently drifts. */
+    fun addMonthsWithAnchor(year: Int, month: Int, anchorDay: Int, months: Int): JalaliDate {
+        val total = (year * 12 + (month - 1)) + months
         val newYear = Math.floorDiv(total, 12)
         val newMonth = Math.floorMod(total, 12) + 1
-        val clampedDay = date.day.coerceAtMost(monthLength(newYear, newMonth))
+        val clampedDay = anchorDay.coerceIn(1, monthLength(newYear, newMonth))
         return JalaliDate(newYear, newMonth, clampedDay)
     }
 

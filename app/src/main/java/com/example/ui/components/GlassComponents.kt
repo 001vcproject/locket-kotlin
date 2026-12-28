@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.app.Activity
 import android.os.Build
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
@@ -16,7 +17,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -66,30 +69,50 @@ import com.example.ui.theme.LocketMotion
  * inspired by iOS 27 spatial liquid depth.
  */
 @Composable
+private fun rememberAnimationsEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+        }.getOrDefault(true)
+    }
+}
+
+@Composable
 fun LocketAmbientBackground(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     val glass = LocalLocketGlass.current
-    val infinite = rememberInfiniteTransition(label = "ambient_aurora")
-    val driftA by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16_000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_drift_a"
-    )
-    val driftB by infinite.animateFloat(
-        initialValue = 1f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 20_000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_drift_b"
-    )
+    val animationsEnabled = rememberAnimationsEnabled()
+    val driftA: Float
+    val driftB: Float
+    if (animationsEnabled) {
+        val infinite = rememberInfiniteTransition(label = "ambient_aurora")
+        val a by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 16_000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_drift_a"
+        )
+        val b by infinite.animateFloat(
+            initialValue = 1f,
+            targetValue = 0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 20_000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_drift_b"
+        )
+        driftA = a
+        driftB = b
+    } else {
+        driftA = 0.25f
+        driftB = 0.75f
+    }
 
     Box(
         modifier = modifier
@@ -265,7 +288,7 @@ fun LocketPrimaryButton(
     val shape = RoundedCornerShape(18.dp)
     val bgBrush = if (enabled) {
         Brush.horizontalGradient(
-            listOf(Color(0xFF3B82F6), Color(0xFF2563EB))
+            listOf(Color(0xFF2563EB), Color(0xFF1D4ED8))
         )
     } else {
         Brush.horizontalGradient(
@@ -727,7 +750,7 @@ fun LiquidPillNavBar(
                 items.forEach { item ->
                     val selected = item.id == selectedId
                     val tint by animateColorAsState(
-                        if (selected) primaryColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        if (selected) glass.accentText else MaterialTheme.colorScheme.onSurfaceVariant,
                         animationSpec = LocketMotion.snappySpring(),
                         label = "nav_tint"
                     )
@@ -736,12 +759,22 @@ fun LiquidPillNavBar(
                         animationSpec = LocketMotion.bouncySpring(),
                         label = "nav_icon_scale"
                     )
+                    val a11yDesc = if (item.badgeCount > 0) {
+                        "${item.label}، ${PersianFormat.formatInt(item.badgeCount)} مورد نیاز به بررسی"
+                    } else {
+                        item.label
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(27.dp))
-                            .clickable(
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = a11yDesc
+                            }
+                            .selectable(
+                                selected = selected,
+                                role = Role.Tab,
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
                                 onClick = { onSelect(item.id) }
@@ -756,7 +789,7 @@ fun LiquidPillNavBar(
                             Box {
                                 Icon(
                                     imageVector = item.icon,
-                                    contentDescription = item.label,
+                                    contentDescription = null,
                                     tint = tint,
                                     modifier = Modifier
                                         .size(22.dp)
@@ -1021,7 +1054,8 @@ fun LocketMarkBadge(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val tertiary = MaterialTheme.colorScheme.tertiary
-    val pulse by if (animate) {
+    val animationsEnabled = rememberAnimationsEnabled()
+    val pulse by if (animate && animationsEnabled) {
         rememberInfiniteTransition(label = "locket_halo").animateFloat(
             initialValue = 0.20f,
             targetValue = 0.44f,

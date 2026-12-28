@@ -44,7 +44,7 @@ import java.io.File
         SyncQuarantineEntity::class,
         SyncMetaEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
@@ -108,9 +108,26 @@ abstract class LocketDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
+        /**
+         * Explicit versioned migration 2 -> 3:
+         * - bank_transactions: adds pendingApproval & senderAddress for safe deferred sender approval (T08).
+         * - reminders: adds anchorDay to eliminate short-month recurrence drift (T21).
+         * - sync_meta: adds lastPulledSeq for monotonic server sequence pagination (T14).
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `bank_transactions` ADD COLUMN `pendingApproval` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `bank_transactions` ADD COLUMN `senderAddress` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `reminders` ADD COLUMN `anchorDay` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `reminders` SET `anchorDay` = `targetJalaliDay` WHERE `anchorDay` = 0")
+                db.execSQL("ALTER TABLE `sync_meta` ADD COLUMN `lastPulledSeq` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
 
         @Volatile private var instance: LocketDatabase? = null
+        @Volatile private var activeDbName: String? = null
 
         @Volatile private var nativeSqlCipherLoaded = false
 
@@ -125,7 +142,42 @@ abstract class LocketDatabase : RoomDatabase() {
             }
         }
 
+        /** Deterministic, path-safe per-account database filename (prevents cross-account DB collisions). */
+        fun databaseNameForAccount(accountId: String): String {
+            val hash = com.example.core.crypto.CryptoEngine.sha256Hex(accountId).take(16)
+            return "locket_acc_$hash.db"
+        }
+
         fun databaseFile(context: Context): File = context.getDatabasePath(DB_NAME)
+
+        fun databaseFileForAccount(context: Context, accountId: String): File =
+            context.getDatabasePath(databaseNameForAccount(accountId))
+
+        /** Deletes database file and SQLite sidecar files (-wal, -shm, -journal) for an account. */
+        fun deleteDatabaseFilesForAccount(context: Context, accountId: String) {
+            val dbName = databaseNameForAccount(accountId)
+            val base = context.getDatabasePath(dbName)
+            synchronized(this) {
+                if (activeDbName == dbName) {
+                    runCatching { instance?.close() }
+                    instance = null
+                    activeDbName = null
+                }
+            }
+            listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
+                val f = File(base.path + suffix)
+                if (f.exists()) runCatching { f.delete() }
+            }
+        }
+
+        /** Deletes legacy single-file DB if an incomplete setup left it behind. */
+        fun deleteLegacyDatabaseFiles(context: Context) {
+            val base = context.getDatabasePath(DB_NAME)
+            listOf("", "-wal", "-shm", "-journal").forEach { suffix ->
+                val f = File(base.path + suffix)
+                if (f.exists()) runCatching { f.delete() }
+            }
+        }
 
         /** Returns the currently open encrypted database handle, or null while locked. */
         fun getOpenInstanceOrNull(): LocketDatabase? = instance
@@ -134,17 +186,47 @@ abstract class LocketDatabase : RoomDatabase() {
 
         /**
          * Opens (or returns) the SQLCipher-encrypted database using [passphraseBytes].
-         * Passphrase bytes are copied internally and cleared by SQLCipher; caller should
-         * zeroize its own array when locking. NEVER falls back to unencrypted SQLite.
+         * When [accountId] is provided, opens that account's isolated DB file.
+         * Immediately runs `SELECT 1` to prove the key unlocks the file; on failure, closes
+         * cleanly and rethrows so callers never swallow a corrupted/wrong-key open.
+         * NEVER falls back to unencrypted SQLite.
          */
-        fun openEncrypted(context: Context, passphraseBytes: ByteArray): LocketDatabase {
+        fun openEncrypted(
+            context: Context,
+            passphraseBytes: ByteArray,
+            accountId: String? = null
+        ): LocketDatabase {
             require(passphraseBytes.isNotEmpty()) { "Database key must not be empty" }
             ensureSqlCipherLoaded()
+            val dbName = if (!accountId.isNullOrBlank()) databaseNameForAccount(accountId) else DB_NAME
             return synchronized(this) {
-                instance ?: buildWithFactory(
+                val existing = instance
+                if (existing != null && activeDbName == dbName) {
+                    return@synchronized existing
+                }
+                if (existing != null) {
+                    runCatching { existing.close() }
+                    instance = null
+                    activeDbName = null
+                }
+                val db = buildWithFactory(
                     context = context.applicationContext,
+                    dbName = dbName,
                     factory = SupportOpenHelperFactory(passphraseBytes.copyOf())
-                ).also { instance = it }
+                )
+                try {
+                    db.openHelper.writableDatabase.query("SELECT 1").use { cursor ->
+                        check(cursor.moveToFirst()) { "Encrypted database verification query returned empty." }
+                    }
+                    instance = db
+                    activeDbName = dbName
+                    db
+                } catch (t: Throwable) {
+                    runCatching { db.close() }
+                    instance = null
+                    activeDbName = null
+                    throw t
+                }
             }
         }
 
@@ -167,12 +249,13 @@ abstract class LocketDatabase : RoomDatabase() {
 
         private fun buildWithFactory(
             context: Context,
+            dbName: String,
             factory: SupportSQLiteOpenHelper.Factory
         ): LocketDatabase =
             Room.databaseBuilder(
                 context.applicationContext,
                 LocketDatabase::class.java,
-                DB_NAME
+                dbName
             )
                 .openHelperFactory(factory)
                 .addMigrations(*ALL_MIGRATIONS)
@@ -183,6 +266,7 @@ abstract class LocketDatabase : RoomDatabase() {
             synchronized(this) {
                 runCatching { instance?.close() }
                 instance = null
+                activeDbName = null
             }
         }
 

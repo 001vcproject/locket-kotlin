@@ -101,6 +101,8 @@ object SyncRecordSerializer {
             put("internalTransferExcluded", e.internalTransferExcluded)
             put("isAdjustment", e.isAdjustment)
             e.linkedDebtId?.let { put("linkedDebtId", it) }
+            put("pendingApproval", e.pendingApproval)
+            put("senderAddress", e.senderAddress)
             put("createdAt", e.createdAt)
             put("updatedAt", e.updatedAt)
             put("version", e.version)
@@ -171,6 +173,7 @@ object SyncRecordSerializer {
                 put("targetJalaliYear", e.targetJalaliYear)
                 put("targetJalaliMonth", e.targetJalaliMonth)
                 put("targetJalaliDay", e.targetJalaliDay)
+                put("anchorDay", e.anchorDay)
                 put("hourOfDay", e.hourOfDay)
                 put("minuteOfHour", e.minuteOfHour)
                 put("recurrence", e.recurrence)

@@ -22,6 +22,10 @@ import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,12 +73,16 @@ fun NotebookScreen(vm: LocketViewModel) {
     val payments by vm.debtPayments.collectAsStateWithLifecycle()
     val linkSuggestions by vm.linkSuggestions.collectAsStateWithLifecycle()
 
-    var subTab by remember { mutableIntStateOf(0) } // 0=notes, 1=reminders, 2=debts
+    var subTab by rememberSaveable { mutableIntStateOf(0) } // 0=notes, 1=reminders, 2=debts
     var editingNote by remember { mutableStateOf<NoteEntity?>(null) }
     var creatingNoteType by remember { mutableStateOf<String?>(null) }
     var showReminderDialog by remember { mutableStateOf(false) }
+    var editingReminder by remember { mutableStateOf<ReminderEntity?>(null) }
     var showDebtDialog by remember { mutableStateOf(false) }
+    var editingDebt by remember { mutableStateOf<DebtEntity?>(null) }
     var settlingDebt by remember { mutableStateOf<DebtEntity?>(null) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     val activeNotesCount = remember(notes) { notes.count { !it.trashed && !it.archived } }
     val pendingRemindersCount = remember(reminders) { reminders.count { !it.completed } }
@@ -85,89 +93,144 @@ fun NotebookScreen(vm: LocketViewModel) {
         else -> "${PersianFormat.formatInt(activeDebtsCount)} مورد باز"
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        LocketHeaderBar(
-            title = "دفترچه",
-            subtitle = headerSubtitle,
-            trailingContent = {
-                FilledTonalButton(
-                    onClick = {
-                        when (subTab) {
-                            0 -> creatingNoteType = "NOTE"
-                            1 -> showReminderDialog = true
-                            else -> showDebtDialog = true
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            LocketHeaderBar(
+                title = "دفترچه",
+                subtitle = headerSubtitle,
+                trailingContent = {
+                    FilledTonalButton(
+                        onClick = {
+                            when (subTab) {
+                                0 -> creatingNoteType = "NOTE"
+                                1 -> { editingReminder = null; showReminderDialog = true }
+                                else -> { editingDebt = null; showDebtDialog = true }
+                            }
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(when (subTab) { 0 -> "یادداشت"; 1 -> "یادآور"; else -> "مورد جدید" })
+                    }
+                }
+            )
+
+            LiquidSegmentedControl(
+                options = listOf("یادداشت‌ها", "یادآورها", "بدهی و چک"),
+                selectedIndex = subTab,
+                onSelect = { subTab = it },
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
+            Spacer(Modifier.height(10.dp))
+
+            AnimatedContent(
+                targetState = subTab,
+                transitionSpec = {
+                    val forward = targetState > initialState
+                    (fadeIn(LocketMotion.smoothTween(200)) +
+                        slideInHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) -it / 6 else it / 6 } +
+                        scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring()))
+                        .togetherWith(
+                            fadeOut(LocketMotion.smoothTween(140)) +
+                                slideOutHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) it / 6 else -it / 6 }
+                        )
+                },
+                label = "notebook_subtab",
+                modifier = Modifier.weight(1f)
+            ) { tab ->
+                when (tab) {
+                    0 -> NotesTab(
+                        vm, notes,
+                        onEdit = { editingNote = it },
+                        onCreateChecklist = { creatingNoteType = "CHECKLIST" }
+                    )
+                    1 -> RemindersTab(
+                        vm = vm,
+                        reminders = reminders,
+                        hideAmounts = settings.hideAmounts,
+                        onEdit = { editingReminder = it; showReminderDialog = true },
+                        onDeletedWithUndo = { snapshot ->
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "یادآور «${snapshot.title}» حذف شد.",
+                                    actionLabel = "لغو حذف",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.restoreReminder(snapshot)
+                                }
+                            }
                         }
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.heightIn(min = 48.dp)
-                ) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(when (subTab) { 0 -> "یادداشت"; 1 -> "یادآور"; else -> "مورد جدید" })
+                    )
+                    2 -> DebtsTab(
+                        vm = vm,
+                        debts = debts,
+                        payments = payments,
+                        linkSuggestions = linkSuggestions,
+                        hideAmounts = settings.hideAmounts,
+                        onCashSettle = { settlingDebt = it },
+                        onEditDebt = { editingDebt = it; showDebtDialog = true }
+                    )
                 }
             }
-        )
-
-        LiquidSegmentedControl(
-            options = listOf("یادداشت‌ها", "یادآورها", "بدهی و چک"),
-            selectedIndex = subTab,
-            onSelect = { subTab = it },
-            modifier = Modifier.padding(horizontal = 16.dp)
-        )
-        Spacer(Modifier.height(10.dp))
-
-        AnimatedContent(
-            targetState = subTab,
-            transitionSpec = {
-                val forward = targetState > initialState
-                (fadeIn(LocketMotion.smoothTween(200)) +
-                    slideInHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) -it / 6 else it / 6 } +
-                    scaleIn(initialScale = 0.98f, animationSpec = LocketMotion.fluidSpring()))
-                    .togetherWith(
-                        fadeOut(LocketMotion.smoothTween(140)) +
-                            slideOutHorizontally(LocketMotion.slideOffsetSpring()) { if (forward) it / 6 else -it / 6 }
-                    )
-            },
-            label = "notebook_subtab",
-            modifier = Modifier.weight(1f)
-        ) { tab ->
-            when (tab) {
-                0 -> NotesTab(
-                    vm, notes,
-                    onEdit = { editingNote = it },
-                    onCreateChecklist = { creatingNoteType = "CHECKLIST" }
-                )
-                1 -> RemindersTab(vm, reminders, settings.hideAmounts)
-                2 -> DebtsTab(
-                    vm, debts, payments, linkSuggestions, settings.hideAmounts,
-                    onCashSettle = { settlingDebt = it }
-                )
-            }
         }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 104.dp)
+        )
     }
 
     if (editingNote != null || creatingNoteType != null) {
         val existing = editingNote
-        val initialDecrypted = remember(existing) { existing?.let { vm.decryptNoteSafe(it) } }
-        NoteEditorDialog(
-            noteType = existing?.noteType ?: creatingNoteType ?: "NOTE",
-            initialTitle = existing?.title.orEmpty(),
-            initialBody = initialDecrypted?.bodyText.orEmpty(),
-            initialChecklist = initialDecrypted?.checklistItems.orEmpty(),
-            onDismiss = { editingNote = null; creatingNoteType = null },
-            onSave = { title, body, items ->
-                vm.saveNote(existing, title, existing?.noteType ?: creatingNoteType ?: "NOTE", body, items)
-                editingNote = null; creatingNoteType = null
-            }
-        )
+        val initialDecrypted by produceState<com.example.modules.notebook.DecryptedNote?>(
+            initialValue = null,
+            existing?.id,
+            existing?.updatedAt
+        ) {
+            value = existing?.let { n -> withContext(Dispatchers.Default) { vm.decryptNoteSafe(n) } }
+        }
+        if (existing == null || initialDecrypted != null) {
+            NoteEditorDialog(
+                noteType = existing?.noteType ?: creatingNoteType ?: "NOTE",
+                initialTitle = existing?.title.orEmpty(),
+                initialBody = initialDecrypted?.bodyText.orEmpty(),
+                initialChecklist = initialDecrypted?.checklistItems.orEmpty(),
+                onDismiss = { editingNote = null; creatingNoteType = null },
+                onSave = { title, body, items ->
+                    vm.saveNote(existing, title, existing?.noteType ?: creatingNoteType ?: "NOTE", body, items)
+                    editingNote = null; creatingNoteType = null
+                }
+            )
+        }
     }
 
     if (showReminderDialog) {
         AddReminderDialog(
-            onDismiss = { showReminderDialog = false },
-            onSave = { title, kind, date, hour, min, rec, advMin, birthYear, amtToman ->
-                vm.saveReminder(title, kind, date, hour, min, rec, advanceMin = advMin, birthYear = birthYear, amountToman = amtToman) {
-                    if (it == null) showReminderDialog = false
+            existing = editingReminder,
+            onDismiss = { showReminderDialog = false; editingReminder = null },
+            onSave = { title, kind, date, hour, min, rec, customDays, advMin, birthYear, amtToman, notesText ->
+                vm.saveReminder(
+                    title = title,
+                    kind = kind,
+                    date = date,
+                    hour = hour,
+                    minute = min,
+                    recurrence = rec,
+                    customDays = customDays,
+                    advanceMin = advMin,
+                    birthYear = birthYear,
+                    amountToman = amtToman,
+                    notes = notesText,
+                    existing = editingReminder
+                ) {
+                    if (it == null) {
+                        showReminderDialog = false
+                        editingReminder = null
+                    }
                 }
             }
         )
@@ -175,10 +238,26 @@ fun NotebookScreen(vm: LocketViewModel) {
 
     if (showDebtDialog) {
         AddDebtDialog(
-            onDismiss = { showDebtDialog = false },
+            existing = editingDebt,
+            onDismiss = { showDebtDialog = false; editingDebt = null },
             onSave = { kind, dir, person, title, amountToman, date, count, bankId, checkTail, note ->
-                vm.saveDebt(kind, dir, person, title, amountToman, date, count, bankId, checkTail, note) {
-                    if (it == null) showDebtDialog = false
+                vm.saveDebt(
+                    itemKind = kind,
+                    direction = dir,
+                    personName = person,
+                    title = title,
+                    amountToman = amountToman,
+                    dueDate = date,
+                    installmentCount = count,
+                    bankId = bankId,
+                    checkTail = checkTail,
+                    note = note,
+                    existing = editingDebt
+                ) {
+                    if (it == null) {
+                        showDebtDialog = false
+                        editingDebt = null
+                    }
                 }
             }
         )
@@ -253,7 +332,14 @@ private fun NotesTab(
             }
         } else {
             items(filtered, key = { it.id }) { note ->
-                val dec = remember(note) { vm.decryptNoteSafe(note) }
+                val dec by produceState<com.example.modules.notebook.DecryptedNote?>(
+                    initialValue = null,
+                    note.id,
+                    note.updatedAt,
+                    note.bodyEncrypted
+                ) {
+                    value = withContext(Dispatchers.Default) { vm.decryptNoteSafe(note) }
+                }
                 val isChecklist = note.noteType == "CHECKLIST"
                 val tileTint = if (isChecklist) LocketColors.AuroraMint else MaterialTheme.colorScheme.primary
                 GlassCard(
@@ -292,13 +378,15 @@ private fun NotesTab(
                                 }
                             }
                             if (isChecklist) {
+                                val doneCount = dec?.checklistDoneCount ?: 0
+                                val totalCount = dec?.checklistTotalCount ?: 0
                                 LocketBadgePill(
-                                    text = "چک‌لیست • ${PersianFormat.formatInt(dec.checklistDoneCount)} از ${PersianFormat.formatInt(dec.checklistTotalCount)}",
+                                    text = if (dec == null) "چک‌لیست..." else "چک‌لیست • ${PersianFormat.formatInt(doneCount)} از ${PersianFormat.formatInt(totalCount)}",
                                     tint = LocketColors.AuroraMint
                                 )
-                            } else if (dec.bodyText.isNotBlank()) {
+                            } else if (dec?.bodyText?.isNotBlank() == true) {
                                 Text(
-                                    dec.bodyText.take(120),
+                                    dec!!.bodyText.take(120),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 2,
@@ -310,11 +398,11 @@ private fun NotesTab(
                     if (isChecklist) {
                         Spacer(Modifier.height(10.dp))
                         val progress by animateFloatAsState(
-                            targetValue = dec.checklistProgress.coerceIn(0f, 1f),
+                            targetValue = (dec?.checklistProgress ?: 0f).coerceIn(0f, 1f),
                             animationSpec = LocketMotion.fluidSpring(),
                             label = "checklist_progress_${note.id}"
                         )
-                        val percent = (dec.checklistProgress.coerceIn(0f, 1f) * 100f).toInt()
+                        val percent = ((dec?.checklistProgress ?: 0f).coerceIn(0f, 1f) * 100f).toInt()
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -378,8 +466,15 @@ private fun NotesTab(
 }
 
 @Composable
-private fun RemindersTab(vm: LocketViewModel, reminders: List<ReminderEntity>, hideAmounts: Boolean) {
+private fun RemindersTab(
+    vm: LocketViewModel,
+    reminders: List<ReminderEntity>,
+    hideAmounts: Boolean,
+    onEdit: (ReminderEntity) -> Unit,
+    onDeletedWithUndo: (ReminderEntity) -> Unit
+) {
     val glass = LocalLocketGlass.current
+    var reminderToDelete by remember { mutableStateOf<ReminderEntity?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
@@ -473,8 +568,13 @@ private fun RemindersTab(vm: LocketViewModel, reminders: List<ReminderEntity>, h
                                 }
                             }
                         }
-                        IconButton(onClick = { vm.deleteReminder(r.id) }) {
-                            Icon(Icons.Rounded.DeleteOutline, "حذف یادآور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row {
+                            IconButton(onClick = { onEdit(r) }) {
+                                Icon(Icons.Rounded.Edit, "ویرایش یادآور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { reminderToDelete = r }) {
+                                Icon(Icons.Rounded.DeleteOutline, "حذف یادآور", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                     if (!r.completed) {
@@ -492,6 +592,27 @@ private fun RemindersTab(vm: LocketViewModel, reminders: List<ReminderEntity>, h
             }
         }
     }
+
+    reminderToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { reminderToDelete = null },
+            shape = LocketDialogShape,
+            title = { Text("حذف یادآور", fontWeight = FontWeight.Bold) },
+            text = { Text("آیا یادآور «${target.title}» حذف شود؟") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        reminderToDelete = null
+                        vm.deleteReminder(target.id) { snapshot ->
+                            if (snapshot != null) onDeletedWithUndo(snapshot)
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("حذف") }
+            },
+            dismissButton = { TextButton(onClick = { reminderToDelete = null }) { Text("انصراف") } }
+        )
+    }
 }
 
 @Composable
@@ -501,7 +622,8 @@ private fun DebtsTab(
     payments: List<DebtPaymentEntity>,
     linkSuggestions: List<com.example.modules.notebook.LinkSuggestion>,
     hideAmounts: Boolean,
-    onCashSettle: (DebtEntity) -> Unit
+    onCashSettle: (DebtEntity) -> Unit,
+    onEditDebt: (DebtEntity) -> Unit
 ) {
     val glass = LocalLocketGlass.current
     val positions = remember(debts) { vm.computePerPersonPositions(debts) }
@@ -600,8 +722,9 @@ private fun DebtsTab(
             items(debts, key = { it.id }) { d ->
                 val remaining = (d.totalAmountRial - d.paidAmountRial).coerceAtLeast(0L)
                 val due = JalaliDate(d.dueJalaliYear, d.dueJalaliMonth, d.dueJalaliDay)
-                val insts = remember(d.installmentScheduleJson) { NotebookRepository.parseInstallments(d.installmentScheduleJson) }
-                val activePays = payments.filter { it.debtId == d.id && !it.undone }
+                val rawInsts = remember(d.installmentScheduleJson) { NotebookRepository.parseInstallments(d.installmentScheduleJson) }
+                val activePays = remember(payments, d.id) { payments.filter { it.debtId == d.id && !it.undone } }
+                val insts = remember(rawInsts, activePays) { NotebookRepository.deriveInstallmentsWithPaidState(rawInsts, activePays) }
                 val statusTone = when (d.status) {
                     "SETTLED", "CLEARED" -> glass.depositColor
                     "OVERDUE", "BOUNCED" -> glass.withdrawColor
@@ -649,8 +772,13 @@ private fun DebtsTab(
                                 Text("اقساط جلالی: ${PersianFormat.formatInt(insts.count { it.isPaid })} از ${PersianFormat.formatInt(insts.size)} پرداخت‌شده", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                             }
                         }
-                        IconButton(onClick = { debtToDelete = d }) {
-                            Icon(Icons.Rounded.DeleteOutline, "حذف و آزادسازی اتصال", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row {
+                            IconButton(onClick = { onEditDebt(d) }) {
+                                Icon(Icons.Rounded.Edit, "ویرایش بدهی یا چک", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { debtToDelete = d }) {
+                                Icon(Icons.Rounded.DeleteOutline, "حذف و آزادسازی اتصال", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                     if (d.totalAmountRial > 0L) {
@@ -720,10 +848,10 @@ private fun NoteEditorDialog(
     onDismiss: () -> Unit,
     onSave: (String, String, List<ChecklistItem>) -> Unit
 ) {
-    var title by remember { mutableStateOf(initialTitle) }
-    var body by remember { mutableStateOf(initialBody) }
+    var title by rememberSaveable(initialTitle) { mutableStateOf(initialTitle) }
+    var body by rememberSaveable(initialBody) { mutableStateOf(initialBody) }
     var items by remember { mutableStateOf(initialChecklist) }
-    var newItemText by remember { mutableStateOf("") }
+    var newItemText by rememberSaveable { mutableStateOf("") }
     var confirmDiscard by remember { mutableStateOf(false) }
 
     val dirty = title != initialTitle || body != initialBody || items != initialChecklist
@@ -780,25 +908,50 @@ private fun NoteEditorDialog(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AddReminderDialog(
+    existing: ReminderEntity? = null,
     onDismiss: () -> Unit,
-    onSave: (String, ReminderKind, JalaliDate, Int, Int, String, Int, Int?, Long?) -> Unit
+    onSave: (String, ReminderKind, JalaliDate, Int, Int, String, Int, Int, Int?, Long?, String) -> Unit
 ) {
-    var title by remember { mutableStateOf("") }
-    var kind by remember { mutableStateOf(ReminderKind.APPOINTMENT) }
-    var date by remember { mutableStateOf(JalaliCalendar.today()) }
-    var hour by remember { mutableIntStateOf(9) }
-    var minute by remember { mutableIntStateOf(0) }
+    val initialDate = remember(existing) {
+        if (existing != null) JalaliDate(existing.targetJalaliYear, existing.targetJalaliMonth, existing.targetJalaliDay)
+        else JalaliCalendar.today()
+    }
+    var title by rememberSaveable(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
+    var kind by remember(existing?.id) { mutableStateOf(existing?.let { ReminderKind.fromId(it.reminderType) } ?: ReminderKind.APPOINTMENT) }
+    var date by remember(existing?.id) { mutableStateOf(initialDate) }
+    var hour by rememberSaveable(existing?.id) { mutableIntStateOf(existing?.hourOfDay ?: 9) }
+    var minute by rememberSaveable(existing?.id) { mutableIntStateOf(existing?.minuteOfHour ?: 0) }
     var showDatePicker by remember { mutableStateOf(false) }
-    var recurrence by remember { mutableStateOf("ONCE") }
-    var birthYearText by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
+    var showTimePicker by remember { mutableStateOf(false) }
+    var recurrence by rememberSaveable(existing?.id) { mutableStateOf(existing?.recurrence ?: "ONCE") }
+    var customDaysText by rememberSaveable(existing?.id) { mutableStateOf(existing?.customIntervalDays?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var advanceMinText by rememberSaveable(existing?.id) { mutableStateOf(existing?.advanceNoticeMinutes?.takeIf { it > 0 }?.toString().orEmpty()) }
+    var birthYearText by rememberSaveable(existing?.id) { mutableStateOf(existing?.birthYearJalali?.toString().orEmpty()) }
+    var amountText by rememberSaveable(existing?.id) { mutableStateOf(existing?.amountRial?.let { Money.rialToToman(it).toString() }.orEmpty()) }
+    var notesText by rememberSaveable(existing?.id) { mutableStateOf(existing?.notes.orEmpty()) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val dirty = if (existing == null) {
+        title.isNotBlank() || notesText.isNotBlank() || birthYearText.isNotBlank() || amountText.isNotBlank()
+    } else {
+        title != existing.title ||
+            kind.id != existing.reminderType ||
+            date != initialDate ||
+            hour != existing.hourOfDay ||
+            minute != existing.minuteOfHour ||
+            recurrence != existing.recurrence ||
+            notesText != existing.notes ||
+            (PersianFormat.toLatinDigits(advanceMinText).toIntOrNull() ?: 0) != existing.advanceNoticeMinutes ||
+            (PersianFormat.toLatinDigits(customDaysText).toIntOrNull() ?: 0) != existing.customIntervalDays
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
         shape = LocketDialogShape,
-        title = { Text("یادآور جدید", fontWeight = FontWeight.Bold) },
+        title = { Text(if (existing != null) "ویرایش یادآور" else "یادآور جدید", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -815,31 +968,49 @@ private fun AddReminderDialog(
                     Spacer(Modifier.width(6.dp))
                     Text("تاریخ: ${date.formatLong()}")
                 }
-                Text(
-                    "ساعت یادآور: ${PersianFormat.pad2(hour)}:${PersianFormat.pad2(minute)}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { hour = (hour + 23) % 24 }) { Icon(Icons.Rounded.Remove, "ساعت قبل") }
-                        Text("${PersianFormat.pad2(hour)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { hour = (hour + 1) % 24 }) { Icon(Icons.Rounded.Add, "ساعت بعد") }
-                    }
-                    Text(":", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { minute = (minute + 45) % 60 }) { Icon(Icons.Rounded.Remove, "دقیقه قبل") }
-                        Text("${PersianFormat.pad2(minute)}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        IconButton(onClick = { minute = (minute + 15) % 60 }) { Icon(Icons.Rounded.Add, "دقیقه بعد") }
-                    }
+                OutlinedButton(onClick = { showTimePicker = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Icon(Icons.Rounded.Schedule, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("ساعت دقیق: ${PersianFormat.pad2(hour)}:${PersianFormat.pad2(minute)}")
                 }
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("ONCE" to "یک‌بار", "DAILY" to "روزانه", "WEEKLY" to "هفتگی", "MONTHLY_JALALI" to "ماهانه جلالی", "YEARLY_JALALI" to "سالانه جلالی").forEach { (id, label) ->
+                    listOf(
+                        "ONCE" to "یک‌بار",
+                        "DAILY" to "روزانه",
+                        "WEEKLY" to "هفتگی",
+                        "MONTHLY_JALALI" to "ماهانه جلالی",
+                        "YEARLY_JALALI" to "سالانه جلالی",
+                        "CUSTOM_DAYS" to "هر چند روز"
+                    ).forEach { (id, label) ->
                         FilterChip(selected = recurrence == id, onClick = { recurrence = id }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
+                    }
+                }
+                if (recurrence == "CUSTOM_DAYS") {
+                    OutlinedTextField(
+                        value = customDaysText,
+                        onValueChange = { customDaysText = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(4) },
+                        label = { Text("تکرار هر چند روز؟") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                OutlinedTextField(
+                    value = advanceMinText,
+                    onValueChange = { advanceMinText = PersianFormat.toLatinDigits(it).filter(Char::isDigit).take(5) },
+                    label = { Text("اعلان زودتر (دقیقه قبل، اختیاری)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "به‌موقع", 15 to "۱۵د قبل", 60 to "۱س قبل", 1440 to "۱روز قبل").forEach { (m, lbl) ->
+                        FilterChip(
+                            selected = (advanceMinText.toIntOrNull() ?: 0) == m,
+                            onClick = { advanceMinText = if (m == 0) "" else m.toString() },
+                            label = { Text(lbl) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
                     }
                 }
                 if (kind == ReminderKind.BIRTHDAY) {
@@ -848,44 +1019,103 @@ private fun AddReminderDialog(
                 if (kind == ReminderKind.BILL_RENT) {
                     OutlinedTextField(value = amountText, onValueChange = { amountText = it }, label = { Text("مبلغ (تومان)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 }
+                OutlinedTextField(value = notesText, onValueChange = { notesText = it }, label = { Text("توضیحات (اختیاری)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
-            Button(enabled = title.isNotBlank(), onClick = {
+            Button(enabled = title.isNotBlank() && (recurrence != "CUSTOM_DAYS" || (customDaysText.toIntOrNull() ?: 0) > 0), onClick = {
                 onSave(
-                    title, kind, date, hour, minute, recurrence, 0,
+                    title,
+                    kind,
+                    date,
+                    hour,
+                    minute,
+                    recurrence,
+                    customDaysText.toIntOrNull() ?: 0,
+                    advanceMinText.toIntOrNull() ?: 0,
                     PersianFormat.toLatinDigits(birthYearText).toIntOrNull(),
-                    Money.parseTomanInput(amountText)
+                    Money.parseTomanInput(amountText),
+                    notesText
                 )
-            }) { Text("ثبت یادآور") }
+            }) { Text(if (existing != null) "ذخیره تغییرات" else "ثبت یادآور") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("انصراف") } }
+        dismissButton = { TextButton(onClick = { if (dirty) confirmDiscard = true else onDismiss() }) { Text("انصراف") } }
     )
 
     if (showDatePicker) {
         JalaliDatePickerDialog(initialDate = date, onDismiss = { showDatePicker = false }, onConfirm = { date = it; showDatePicker = false })
     }
+    if (showTimePicker) {
+        val tpState = rememberTimePickerState(initialHour = hour, initialMinute = minute, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            shape = LocketDialogShape,
+            title = { Text("انتخاب ساعت دقیق", fontWeight = FontWeight.Bold) },
+            text = {
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    TimePicker(state = tpState)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { hour = tpState.hour; minute = tpState.minute; showTimePicker = false }) { Text("تأیید") }
+            },
+            dismissButton = { TextButton(onClick = { showTimePicker = false }) { Text("انصراف") } }
+        )
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            shape = LocketDialogShape,
+            title = { Text("خروج بدون ذخیره؟", fontWeight = FontWeight.Bold) },
+            text = { Text("تغییرات یادآور ذخیره نشده است.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onDismiss() }) { Text("دور انداختن", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { Button(onClick = { confirmDiscard = false }) { Text("ادامه ویرایش") } }
+        )
+    }
 }
 
 @Composable
 private fun AddDebtDialog(
+    existing: DebtEntity? = null,
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, Long, JalaliDate, Int, String?, String?, String) -> Unit
 ) {
-    var kind by remember { mutableStateOf("DEBT") } // DEBT, INSTALLMENT_PLAN, CHECK
-    var direction by remember { mutableStateOf("I_OWE") }
-    var person by remember { mutableStateOf("") }
-    var title by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var instCountText by remember { mutableStateOf("1") }
-    var checkTail by remember { mutableStateOf("") }
-    var date by remember { mutableStateOf(JalaliCalendar.today()) }
+    val initialDate = remember(existing) {
+        if (existing != null) JalaliDate(existing.dueJalaliYear, existing.dueJalaliMonth, existing.dueJalaliDay)
+        else JalaliCalendar.today()
+    }
+    val initialInstCount = remember(existing) {
+        existing?.let { NotebookRepository.parseInstallments(it.installmentScheduleJson).size.coerceAtLeast(1) } ?: 1
+    }
+    val hasPayments = (existing?.paidAmountRial ?: 0L) > 0L
+
+    var kind by rememberSaveable(existing?.id) { mutableStateOf(existing?.itemKind ?: "DEBT") } // DEBT, INSTALLMENT_PLAN, CHECK
+    var direction by rememberSaveable(existing?.id) { mutableStateOf(existing?.direction ?: "I_OWE") }
+    var person by rememberSaveable(existing?.id) { mutableStateOf(existing?.personName.orEmpty()) }
+    var title by rememberSaveable(existing?.id) { mutableStateOf(existing?.title.orEmpty()) }
+    var amountText by rememberSaveable(existing?.id) { mutableStateOf(existing?.totalAmountRial?.let { Money.rialToToman(it).toString() }.orEmpty()) }
+    var instCountText by rememberSaveable(existing?.id) { mutableStateOf(initialInstCount.toString()) }
+    var checkTail by rememberSaveable(existing?.id) { mutableStateOf(existing?.checkNumberTail.orEmpty()) }
+    var note by rememberSaveable(existing?.id) { mutableStateOf(existing?.note.orEmpty()) }
+    var date by remember(existing?.id) { mutableStateOf(initialDate) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val dirty = if (existing == null) {
+        person.isNotBlank() || title.isNotBlank() || amountText.isNotBlank() || checkTail.isNotBlank() || note.isNotBlank()
+    } else {
+        person != existing.personName ||
+            title != existing.title ||
+            amountText != Money.rialToToman(existing.totalAmountRial).toString() ||
+            date != initialDate ||
+            note != existing.note ||
+            checkTail != existing.checkNumberTail.orEmpty()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
         shape = LocketDialogShape,
-        title = { Text("ثبت بدهی، قسط یا چک", fontWeight = FontWeight.Bold) },
+        title = { Text(if (existing != null) "ویرایش بدهی، قسط یا چک" else "ثبت بدهی، قسط یا چک", fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -895,6 +1125,7 @@ private fun AddDebtDialog(
                     listOf("DEBT" to "بدهی", "INSTALLMENT_PLAN" to "اقساط", "CHECK" to "چک").forEach { (id, lbl) ->
                         FilterChip(
                             selected = kind == id,
+                            enabled = !hasPayments,
                             onClick = {
                                 kind = id
                                 direction = if (id == "CHECK") "CHECK_ISSUED" else "I_OWE"
@@ -917,7 +1148,15 @@ private fun AddDebtDialog(
                 OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("عنوان") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = amountText, onValueChange = { amountText = it }, label = { Text("مبلغ کل (تومان)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
                 if (kind == "INSTALLMENT_PLAN") {
-                    OutlinedTextField(value = instCountText, onValueChange = { instCountText = it }, label = { Text("تعداد اقساط ماهانه جلالی") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = instCountText,
+                        onValueChange = { instCountText = it },
+                        enabled = !hasPayments,
+                        label = { Text(if (hasPayments) "تعداد اقساط (دارای پرداخت ثبت‌شده)" else "تعداد اقساط ماهانه جلالی") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
                 if (kind == "CHECK") {
                     OutlinedTextField(value = checkTail, onValueChange = { checkTail = it }, label = { Text("۴ رقم آخر چک") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
@@ -925,6 +1164,7 @@ private fun AddDebtDialog(
                 OutlinedButton(onClick = { showDatePicker = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text("سررسید: ${date.formatLong()}")
                 }
+                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("یادداشت (اختیاری)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
             }
         },
         confirmButton = {
@@ -933,14 +1173,24 @@ private fun AddDebtDialog(
                 onSave(
                     kind, direction, person, title, amt!!, date,
                     PersianFormat.toLatinDigits(instCountText).toIntOrNull()?.coerceAtLeast(1) ?: 1,
-                    null, checkTail.takeIf { it.isNotBlank() }, ""
+                    existing?.bankId, checkTail.takeIf { it.isNotBlank() }, note
                 )
-            }) { Text("ثبت") }
+            }) { Text(if (existing != null) "ذخیره تغییرات" else "ثبت") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("انصراف") } }
+        dismissButton = { TextButton(onClick = { if (dirty) confirmDiscard = true else onDismiss() }) { Text("انصراف") } }
     )
     if (showDatePicker) {
         JalaliDatePickerDialog(initialDate = date, onDismiss = { showDatePicker = false }, onConfirm = { date = it; showDatePicker = false })
+    }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            shape = LocketDialogShape,
+            title = { Text("خروج بدون ذخیره؟", fontWeight = FontWeight.Bold) },
+            text = { Text("تغییرات واردشده ذخیره نشده است.") },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; onDismiss() }) { Text("دور انداختن", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { Button(onClick = { confirmDiscard = false }) { Text("ادامه ویرایش") } }
+        )
     }
 }
 

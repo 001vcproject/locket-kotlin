@@ -44,7 +44,8 @@ data class LocketGlassTokens(
     val heroEnd: Color,
     val depositColor: Color,
     val withdrawColor: Color,
-    val warningColor: Color
+    val warningColor: Color,
+    val accentText: Color = LocketColors.ElectricSky
 )
 
 val LocalLocketGlass = staticCompositionLocalOf {
@@ -67,7 +68,8 @@ val LocalLocketGlass = staticCompositionLocalOf {
         heroEnd = LocketColors.HeroDarkEnd,
         depositColor = LocketColors.DepositGreenDark,
         withdrawColor = LocketColors.WithdrawRedDark,
-        warningColor = LocketColors.SolarAmber
+        warningColor = LocketColors.SolarAmber,
+        accentText = LocketColors.ElectricSky
     )
 }
 
@@ -105,17 +107,17 @@ object LocketMotion {
 }
 
 private val LocketDarkScheme = darkColorScheme(
-    primary = LocketColors.SapphirePulse,
+    primary = LocketColors.RoyalBlue,
     onPrimary = Color.White,
     primaryContainer = Color(0xFF1A2B4D),
     onPrimaryContainer = Color(0xFFDCEBFF),
-    secondary = LocketColors.SapphirePulse,
+    secondary = LocketColors.RoyalBlue,
     onSecondary = Color.White,
     secondaryContainer = Color(0xFF1A2F56),
     onSecondaryContainer = Color(0xFFDCEBFF),
     tertiary = LocketColors.IrisViolet,
     onTertiary = Color.White,
-    error = LocketColors.CoralRose,
+    error = LocketColors.ErrorDarkFill,
     onError = Color.White,
     background = LocketColors.MidnightVoid,
     onBackground = LocketColors.TextOnDark,
@@ -181,7 +183,8 @@ fun LocketTheme(
             heroEnd = LocketColors.HeroDarkEnd,
             depositColor = LocketColors.DepositGreenDark,
             withdrawColor = LocketColors.WithdrawRedDark,
-            warningColor = LocketColors.SolarAmber
+            warningColor = LocketColors.SolarAmber,
+            accentText = LocketColors.ElectricSky
         )
     } else {
         LocketGlassTokens(
@@ -203,7 +206,8 @@ fun LocketTheme(
             heroEnd = LocketColors.HeroLightEnd,
             depositColor = LocketColors.DepositGreenLight,
             withdrawColor = LocketColors.WithdrawRedLight,
-            warningColor = Color(0xFFD97706)
+            warningColor = LocketColors.WarningAmberLight,
+            accentText = LocketColors.RoyalBlue
         )
     }
 

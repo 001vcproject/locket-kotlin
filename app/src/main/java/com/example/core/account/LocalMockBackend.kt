@@ -43,6 +43,11 @@ class LocalMockBackend(
     private val invites = linkedMapOf<String, InviteRecord>()
     private val devices = linkedMapOf<String, DeviceSession>()
     private val envelopes = linkedMapOf<String, EncryptedEnvelope>() // key = accountId|type|recordId
+    private var nextSeq: Long = 1L
+
+    /** Non-null if the mock remote store file on disk was unreadable/corrupted and quarantined (I04). */
+    @Volatile var lastLoadErrorFa: String? = null
+        private set
 
     override val isCloudConnected: Boolean = false
 
@@ -298,9 +303,14 @@ class LocalMockBackend(
             val key = "${incoming.accountId}|${incoming.recordType}|${incoming.recordId}"
             val existing = this.envelopes[key]
             val winner = resolveDeterministicWinner(existing, incoming)
-            this.envelopes[key] = winner
-            accepted.add(winner)
-            if (realtimeActive) changesFlow.tryEmit(winner)
+            val stored = if (existing == null || winner !== existing) {
+                winner.copy(serverSeq = nextSeq++)
+            } else {
+                existing
+            }
+            this.envelopes[key] = stored
+            accepted.add(stored)
+            if (realtimeActive) changesFlow.tryEmit(stored)
         }
         device?.let { devices[deviceId] = it.copy(lastSeenAt = clockMillis()) }
         persistToDisk()
@@ -319,6 +329,23 @@ class LocalMockBackend(
         val items = envelopes.values
             .filter { it.accountId == accountId && it.updatedAt > sinceUpdatedAt }
             .sortedBy { it.updatedAt }
+        AppResult.Ok(items)
+    }
+
+    override suspend fun pullSinceSeq(
+        accountId: String,
+        deviceId: String,
+        sinceSeq: Long,
+        limit: Int
+    ): AppResult<List<EncryptedEnvelope>> = mutex.withLock {
+        val device = devices[deviceId]
+        if (device != null && (device.accountId != accountId || device.revokedAt != null)) {
+            return@withLock AppResult.Err(AppError.DeviceRevoked)
+        }
+        val items = envelopes.values
+            .filter { it.accountId == accountId && it.serverSeq > sinceSeq }
+            .sortedBy { it.serverSeq }
+            .take(limit.coerceAtLeast(1))
         AppResult.Ok(items)
     }
 
@@ -432,17 +459,35 @@ class LocalMockBackend(
                 put("ct", e.ciphertextBase64); put("iv", e.ivBase64)
                 put("version", e.version); put("updatedAt", e.updatedAt)
                 put("deleted", e.deleted); put("originDeviceId", e.originDeviceId)
+                put("serverSeq", e.serverSeq)
             })
         }
         root.put("envelopes", eArr)
+        root.put("nextSeq", nextSeq)
 
-        storeFile.writeText(root.toString())
+        // I04: Atomic temp-file write + rename so crashes never leave half-written JSON
+        val tmp = File(storeFile.parentFile, "${storeFile.name}.tmp")
+        java.io.FileOutputStream(tmp).use { out ->
+            out.write(root.toString().toByteArray(Charsets.UTF_8))
+            out.flush()
+            runCatching { out.fd.sync() }
+        }
+        if (storeFile.exists() && !tmp.renameTo(storeFile)) {
+            storeFile.delete()
+            if (!tmp.renameTo(storeFile)) {
+                tmp.copyTo(storeFile, overwrite = true)
+                tmp.delete()
+            }
+        } else if (!storeFile.exists()) {
+            tmp.renameTo(storeFile)
+        }
     }
 
     private fun loadFromDisk() {
         if (!storeFile.exists()) return
-        runCatching {
-            val root = JSONObject(storeFile.readText())
+        try {
+            val root = JSONObject(storeFile.readText(Charsets.UTF_8))
+            nextSeq = root.optLong("nextSeq", 1L).coerceAtLeast(1L)
             root.optJSONArray("profiles")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
@@ -522,11 +567,19 @@ class LocalMockBackend(
                         version = o.getLong("version"),
                         updatedAt = o.getLong("updatedAt"),
                         deleted = o.getBoolean("deleted"),
-                        originDeviceId = o.getString("originDeviceId")
+                        originDeviceId = o.getString("originDeviceId"),
+                        serverSeq = o.optLong("serverSeq", nextSeq++)
                     )
                     envelopes["${e.accountId}|${e.recordType}|${e.recordId}"] = e
+                    if (e.serverSeq >= nextSeq) nextSeq = e.serverSeq + 1L
                 }
             }
+        } catch (t: Throwable) {
+            // I04: Quarantine corrupted file loudly instead of silently pretending it was empty
+            val backup = File(storeFile.parentFile, "${storeFile.name}.corrupt-${clockMillis()}")
+            runCatching { storeFile.renameTo(backup) }
+            com.example.core.util.SafeLogger.e("LocalMockBackend", "Corrupt mock store quarantined", t.javaClass.simpleName)
+            lastLoadErrorFa = "فایل مخزن محلی آزمایشی آسیب‌دیده بود و در قرنطینه جداگانه نگه‌داری شد."
         }
     }
 
