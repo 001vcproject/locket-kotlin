@@ -259,7 +259,7 @@ fun VaultScreen(vm: LocketViewModel) {
     if (showGenerator) {
         PasswordGeneratorDialog(
             onDismiss = { showGenerator = false },
-            onCopy = { pwd -> vm.copySecret("Generated Password", pwd) }
+            onCopy = { pwd -> vm.copySecret("رمز تولیدشده", pwd) }
         )
     }
 }
@@ -416,7 +416,7 @@ internal fun VaultItemCard(
                     itemId = item.id,
                     cfg = decrypted?.totpConfig,
                     kindTint = kindTint,
-                    onCopy = { liveCode -> vm.copySecret("TOTP", liveCode) }
+                    onCopy = { liveCode -> vm.copySecret("کد یک‌بارمصرف", liveCode) }
                 )
             } else {
                 // Login / Service Token: sleek frosted reveal box (auto-hides in 30s)

@@ -136,6 +136,9 @@ interface AccountingDao {
     @Query("DELETE FROM sms_review_queue WHERE accountId = :accountId AND senderAddress = :sender AND receivedAt = :receivedAt")
     suspend fun deleteReviewItemsFor(accountId: String, sender: String, receivedAt: Long)
 
+    @Query("DELETE FROM sms_review_queue WHERE accountId = :accountId AND senderAddress = :senderAddress")
+    suspend fun deleteReviewItemsForSender(accountId: String, senderAddress: String): Int
+
     @Query("SELECT * FROM balance_discrepancies WHERE accountId = :accountId AND resolved = 0 ORDER BY detectedAt DESC")
     fun observeDiscrepancies(accountId: String): Flow<List<DiscrepancyEntity>>
 
@@ -328,6 +331,9 @@ interface SyncDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertQuarantine(item: SyncQuarantineEntity)
+
+    @Query("DELETE FROM sync_quarantine WHERE accountId = :accountId AND recordType = :recordType AND recordId = :recordId")
+    suspend fun deleteQuarantineItem(accountId: String, recordType: String, recordId: String)
 
     @Query("SELECT lastPulledAt FROM sync_meta WHERE accountId = :accountId LIMIT 1")
     suspend fun getLastPulledAt(accountId: String): Long?

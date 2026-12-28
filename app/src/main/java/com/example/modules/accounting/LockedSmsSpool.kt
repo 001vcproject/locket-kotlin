@@ -40,8 +40,18 @@ class LockedSmsSpool(
             return File(spoolDir, "pending_encrypted_sms_v1.json")
         }
 
-    fun enqueue(input: RawSmsInput) {
-        synchronized(lock) {
+    /**
+     * Encrypts and appends a non-OTP bank SMS entry to the spool.
+     * Returns the stable entry ID for commit-before-delete ([removeByIds]),
+     * or null if rejected by the defense-in-depth OTP guard (H-01).
+     */
+    fun enqueue(input: RawSmsInput): String? {
+        if (IranianBankSmsParser.isOtpMessage(input.body)) {
+            SafeLogger.w("LockedSmsSpool", "Rejected OTP payload from encrypted spool")
+            return null
+        }
+        return synchronized(lock) {
+            val id = UUID.randomUUID().toString()
             val json = JSONObject()
                 .put("sender", input.sender)
                 .put("body", input.body)
@@ -54,11 +64,12 @@ class LockedSmsSpool(
             val entries = readArrayLocked()
             entries.put(
                 JSONObject()
-                    .put("id", UUID.randomUUID().toString())
+                    .put("id", id)
                     .put("ct", encrypted.ciphertextBase64)
                     .put("iv", encrypted.ivBase64)
             )
             writeAtomicLocked(entries.toString())
+            id
         }
     }
 
@@ -143,7 +154,15 @@ class LockedSmsSpool(
     private fun readArrayLocked(): JSONArray {
         val f = spoolFile
         if (!f.exists()) return JSONArray()
-        return runCatching { JSONArray(f.readText()) }.getOrDefault(JSONArray())
+        return runCatching { JSONArray(f.readText()) }.getOrElse {
+            val bad = File(spoolDir, "${f.name}.bad")
+            runCatching {
+                if (bad.exists()) bad.delete()
+                f.renameTo(bad)
+            }
+            SafeLogger.e("LockedSmsSpool", "Corrupt spool preserved as ${bad.name}")
+            JSONArray()
+        }
     }
 
     private fun writeAtomicLocked(content: String) {

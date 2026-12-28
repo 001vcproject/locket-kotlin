@@ -450,7 +450,7 @@ internal fun SetupRecoveryStep(vm: LocketViewModel, recoveryKey: String?) {
             }
             Spacer(Modifier.height(10.dp))
             OutlinedButton(
-                onClick = { vm.copySecret("Locket Recovery Key", recoveryKey) },
+                onClick = { vm.copySecret("کلید بازیابی لاکت", recoveryKey) },
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {

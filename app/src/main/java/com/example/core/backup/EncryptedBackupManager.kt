@@ -180,7 +180,7 @@ object EncryptedBackupManager {
         val senders = db.accountingDao().getSendersOnce(accountId)
         val bankAccounts = db.accountingDao().getBankAccountsOnce(accountId)
         val categories = db.accountingDao().getCategoriesOnce(accountId)
-        val txs = db.accountingDao().getTransactionsOnce(accountId)
+        val txs = db.accountingDao().getTransactionsIncludingDeleted(accountId).filter { !it.deleted }
         val notes = db.notebookDao().getNotesOnce(accountId)
         val reminders = db.notebookDao().getRemindersOnce(accountId)
         val debts = db.notebookDao().getDebtsOnce(accountId)
@@ -351,6 +351,10 @@ object EncryptedBackupManager {
         var skipped = 0
         val now = System.currentTimeMillis()
         val appliedRecords = mutableListOf<PlainSyncRecord>()
+        // H-07: remap foreign bank-account and transaction IDs onto canonical local IDs
+        // when restoring into a non-empty database that already has the same card/tx.
+        val bankAccountIdRemap = mutableMapOf<String, String>()
+        val txIdRemap = mutableMapOf<String, String>()
 
         db.withTransaction {
             data.optJSONArray("senders")?.let { arr ->
@@ -406,11 +410,15 @@ object EncryptedBackupManager {
                         deleted = o.optBoolean("deleted", false)
                     )
                     val existing = db.accountingDao().findBankAccountById(id)
+                        ?: db.accountingDao().findBankAccountByKey(accountId, entity.bankId, entity.maskedTail)
+                    val targetId = existing?.id ?: id
+                    bankAccountIdRemap[id] = targetId
                     if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
                         skipped++; continue
                     }
-                    db.accountingDao().upsertBankAccount(entity)
-                    appliedRecords.add(SyncRecordSerializer.fromBankAccount(entity))
+                    val toSave = if (targetId != id) entity.copy(id = targetId) else entity
+                    db.accountingDao().upsertBankAccount(toSave)
+                    appliedRecords.add(SyncRecordSerializer.fromBankAccount(toSave))
                     rAccounts++
                 }
             }
@@ -443,22 +451,29 @@ object EncryptedBackupManager {
             }
 
             data.optJSONArray("transactions")?.let { arr ->
+                val remappedPairs = mutableListOf<Pair<String, String>>()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
                     val id = o.optString("id").ifBlank { continue }
-                    val bankAccountId = o.optString("bankAccountId").ifBlank { "restored_default" }
+                    val bankId = o.optString("bankId", "unknown")
+                    val maskedTail = o.optStringOrNull("maskedTail")
+                    val rawBankAccountId = o.optString("bankAccountId").ifBlank { "restored_default" }
+                    val bankAccountId = bankAccountIdRemap[rawBankAccountId]
+                        ?: db.accountingDao().findBankAccountByKey(accountId, bankId, maskedTail ?: "0000")?.id
+                        ?: rawBankAccountId
                     val fp = o.optString("fingerprint").ifBlank { "RESTORED_$id" }
+                    val rawPairId = o.optStringOrNull("internalTransferPairId")
                     val entity = BankTransactionEntity(
                         id = id,
                         accountId = accountId,
                         bankAccountId = bankAccountId,
-                        bankId = o.optString("bankId", "unknown"),
+                        bankId = bankId,
                         fingerprint = fp,
                         direction = o.optString("direction", "OUT"),
                         amountRial = o.optLong("amountRial", 0L),
                         resultingBalanceRial = o.optLongOrNull("resultingBalanceRial"),
                         feeRial = o.optLong("feeRial", 0L),
-                        maskedTail = o.optStringOrNull("maskedTail"),
+                        maskedTail = maskedTail,
                         occurredAt = o.optLong("occurredAt", now),
                         arrivalAt = o.optLong("arrivalAt", o.optLong("occurredAt", now)),
                         txType = o.optString("txType", "OTHER"),
@@ -468,7 +483,7 @@ object EncryptedBackupManager {
                         suggestedCategoryId = remapCategoryId(o.optStringOrNull("suggestedCategoryId"), accountId),
                         reason = o.optString("reason", ""),
                         isInternalTransfer = o.optBoolean("isInternalTransfer", false),
-                        internalTransferPairId = o.optStringOrNull("internalTransferPairId"),
+                        internalTransferPairId = rawPairId,
                         internalTransferExcluded = o.optBoolean("internalTransferExcluded", false),
                         isAdjustment = o.optBoolean("isAdjustment", false),
                         linkedDebtId = o.optStringOrNull("linkedDebtId"),
@@ -480,15 +495,32 @@ object EncryptedBackupManager {
                         deleted = o.optBoolean("deleted", false)
                     )
                     val existing = db.accountingDao().findTransactionById(id)
-                    if (existing == null && db.accountingDao().hasFingerprint(accountId, fp)) {
-                        skipped++; continue
-                    }
+                        ?: db.accountingDao().findTransactionByFingerprint(accountId, fp)
+                    val targetId = existing?.id ?: id
+                    txIdRemap[id] = targetId
                     if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
                         skipped++; continue
                     }
-                    db.accountingDao().upsertTransaction(entity)
-                    appliedRecords.add(SyncRecordSerializer.fromTransaction(entity))
+                    val toSave = if (targetId != id) entity.copy(id = targetId) else entity
+                    db.accountingDao().upsertTransaction(toSave)
+                    if (rawPairId != null) {
+                        remappedPairs.add(targetId to rawPairId)
+                    }
+                    appliedRecords.add(SyncRecordSerializer.fromTransaction(toSave))
                     rTxs++
+                }
+                for ((txId, rawPairId) in remappedPairs) {
+                    val mappedPairId = txIdRemap[rawPairId] ?: continue
+                    if (mappedPairId != rawPairId) {
+                        db.accountingDao().findTransactionById(txId)?.let { tx ->
+                            val fixed = tx.copy(internalTransferPairId = mappedPairId)
+                            db.accountingDao().upsertTransaction(fixed)
+                            val idx = appliedRecords.indexOfLast {
+                                it.recordType == SyncRecordSerializer.TYPE_BANK_TRANSACTION && it.recordId == txId
+                            }
+                            if (idx >= 0) appliedRecords[idx] = SyncRecordSerializer.fromTransaction(fixed)
+                        }
+                    }
                 }
             }
 
@@ -616,7 +648,7 @@ object EncryptedBackupManager {
                         debtId = o.getString("debtId"),
                         amountRial = o.optLong("amountRial", 0L),
                         sourceKind = o.optString("sourceKind", "CASH"),
-                        linkedTransactionId = o.optStringOrNull("linkedTransactionId"),
+                        linkedTransactionId = o.optStringOrNull("linkedTransactionId")?.let { txIdRemap[it] ?: it },
                         installmentIndex = if (o.has("installmentIndex") && !o.isNull("installmentIndex")) o.getInt("installmentIndex") else null,
                         paidAt = o.optLong("paidAt", now),
                         note = o.optString("note", ""),
@@ -711,7 +743,8 @@ object EncryptedBackupManager {
                     .map { "${it.transactionId}|${it.debtId}" }.toSet()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
-                    val txId = o.optString("transactionId").ifBlank { continue }
+                    val rawTxId = o.optString("transactionId").ifBlank { continue }
+                    val txId = txIdRemap[rawTxId] ?: rawTxId
                     val debtId = o.optString("debtId").ifBlank { continue }
                     if ("$txId|$debtId" in existingKeys) {
                         skipped++; continue

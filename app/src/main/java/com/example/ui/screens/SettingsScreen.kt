@@ -373,7 +373,13 @@ fun SettingsScreen(vm: LocketViewModel) {
                     }
                 }
                 SettingSwitchRow("مسدودسازی اسکرین‌شات و ضبط صفحه", settings.screenProtectionEnabled, badge = "دستگاه", badgeTint = LocalLocketGlass.current.amberText) { wantOn ->
-                    vm.settingsStore.update { it.copy(screenProtectionEnabled = wantOn) }
+                    if (!wantOn) {
+                        showPinGateForLock = {
+                            vm.settingsStore.update { it.copy(screenProtectionEnabled = false) }
+                        }
+                    } else {
+                        vm.settingsStore.update { it.copy(screenProtectionEnabled = true) }
+                    }
                 }
                 Spacer(Modifier.height(6.dp))
                 Text("قفل خودکار پس از:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -575,7 +581,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                                     letterSpacing = 0.8.sp
                                 )
                             )
-                            TextButton(onClick = { vm.copySecret("Invite", code) }) { Text("کپی کد") }
+                            TextButton(onClick = { vm.copySecret("کد دعوت", code) }) { Text("کپی کد") }
                         }
                     }
                     err?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
@@ -611,6 +617,7 @@ fun SettingsScreen(vm: LocketViewModel) {
     }
 
     if (showDevicesDialog) {
+        var confirmRevoke by remember { mutableStateOf<com.example.core.account.DeviceSession?>(null) }
         AlertDialog(
             onDismissRequest = { showDevicesDialog = false },
             shape = LocketDialogShape,
@@ -625,7 +632,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                             Text(d.deviceName + if (d.isCurrent) " (همین گوشی)" else "", fontWeight = FontWeight.Bold)
                             Text("آخرین فعالیت: ${JalaliCalendar.relativeDayLabel(d.lastSeenAt)} • ${if (d.revokedAt != null) "لغوشده" else "فعال"}", style = MaterialTheme.typography.labelSmall)
                             if (!d.isCurrent && d.revokedAt == null) {
-                                TextButton(onClick = { vm.revokeDevice(d.id) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو دسترسی", color = MaterialTheme.colorScheme.error) }
+                                TextButton(onClick = { confirmRevoke = d }, modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو دسترسی", color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
@@ -636,6 +643,26 @@ fun SettingsScreen(vm: LocketViewModel) {
             },
             confirmButton = { TextButton(onClick = { showDevicesDialog = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") } }
         )
+        confirmRevoke?.let { target ->
+            AlertDialog(
+                onDismissRequest = { confirmRevoke = null },
+                shape = LocketDialogShape,
+                title = { Text("لغو دسترسی دستگاه؟", fontWeight = FontWeight.Bold) },
+                text = { Text("آیا مطمئن هستید که می‌خواهید دسترسی «${target.deviceName}» را لغو کنید؟ این دستگاه دیگر نمی‌تواند همگام‌سازی کند.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.revokeDevice(target.id)
+                            confirmRevoke = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                    ) { Text("لغو دسترسی") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmRevoke = null }) { Text("انصراف") }
+                }
+            )
+        }
     }
 
     if (showChangePwDialog) {
@@ -853,7 +880,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                                 Spacer(Modifier.width(6.dp))
                                 Text("ذخیره به‌عنوان فایل پشتیبان")
                             }
-                            TextButton(onClick = { vm.copySecret("Locket Backup", exportedText!!) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("کپی متن رمزنگاری‌شده (گزینه اضافی)") }
+                            TextButton(onClick = { vm.copySecret("پشتیبان لاکت", exportedText!!) }, modifier = Modifier.heightIn(min = 48.dp)) { Text("کپی متن رمزنگاری‌شده (گزینه اضافی)") }
                         }
                     } else {
                         OutlinedButton(
@@ -879,14 +906,15 @@ fun SettingsScreen(vm: LocketViewModel) {
                         )
                         preview?.let { p ->
                             val totalItems = p.senderCount + p.bankAccountCount + p.categoryCount +
-                                p.transactionCount + p.noteCount + p.reminderCount + p.debtCount + p.debtPaymentCount + p.vaultCount
+                                p.transactionCount + p.noteCount + p.reminderCount + p.debtCount +
+                                p.debtPaymentCount + p.vaultCount + p.otherAssetCount
                             GlassCard(padding = 10.dp) {
                                 Text("پیش‌نمایش پشتیبان (${p.accountDisplayName.ifBlank { "لاکت" }})", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelMedium)
                                 Text(
                                     "تعداد کل: ${PersianFormat.formatInt(totalItems)} مورد\n" +
                                         "فرستنده: ${PersianFormat.formatInt(p.senderCount)} • حساب: ${PersianFormat.formatInt(p.bankAccountCount)} • دسته: ${PersianFormat.formatInt(p.categoryCount)}\n" +
                                         "تراکنش: ${PersianFormat.formatInt(p.transactionCount)} • یادداشت: ${PersianFormat.formatInt(p.noteCount)} • یادآور: ${PersianFormat.formatInt(p.reminderCount)}\n" +
-                                        "بدهی/چک: ${PersianFormat.formatInt(p.debtCount)} • پرداخت: ${PersianFormat.formatInt(p.debtPaymentCount)} • گاوصندوق: ${PersianFormat.formatInt(p.vaultCount)}",
+                                        "بدهی/چک: ${PersianFormat.formatInt(p.debtCount)} • پرداخت: ${PersianFormat.formatInt(p.debtPaymentCount)} • گاوصندوق: ${PersianFormat.formatInt(p.vaultCount)} • سایر دارایی‌ها: ${PersianFormat.formatInt(p.otherAssetCount)}",
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }

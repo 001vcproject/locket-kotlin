@@ -95,6 +95,9 @@ internal fun AddVaultItemDialog(
     var digits by remember(existing?.id) {
         mutableIntStateOf(initialDecrypted?.totpConfig?.digits ?: 6)
     }
+    var period by remember(existing?.id) {
+        mutableIntStateOf(initialDecrypted?.totpConfig?.periodSeconds ?: 30)
+    }
     var errorText by remember { mutableStateOf<String?>(null) }
     var confirmDiscard by remember { mutableStateOf(false) }
 
@@ -133,6 +136,7 @@ internal fun AddVaultItemDialog(
                                 if (user.isBlank()) user = parsed.label
                                 algo = parsed.algorithm
                                 digits = parsed.digits
+                                period = parsed.periodSeconds
                                 errorText = null
                             }
                         },
@@ -180,6 +184,20 @@ internal fun AddVaultItemDialog(
                             FilterChip(selected = digits == d, onClick = { digits = d }, label = { Text("${PersianFormat.formatInt(d)} رقم") }, modifier = Modifier.heightIn(min = 48.dp))
                         }
                     }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val periodChoices = buildList {
+                            add(15); add(30); add(60)
+                            if (period !in this) add(period)
+                        }
+                        periodChoices.forEach { p ->
+                            FilterChip(
+                                selected = period == p,
+                                onClick = { period = p },
+                                label = { Text("${PersianFormat.formatInt(p)} ثانیه") },
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("totp_period_$p")
+                            )
+                        }
+                    }
                 }
                 LocketTextField(
                     value = notes,
@@ -194,7 +212,7 @@ internal fun AddVaultItemDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(kind, title, user, site, secret, notes, algo, digits, initialDecrypted?.totpConfig?.periodSeconds ?: 30) { errorText = it } }) {
+            Button(onClick = { onSave(kind, title, user, site, secret, notes, algo, digits, period) { errorText = it } }) {
                 Text("ذخیره امن")
             }
         },

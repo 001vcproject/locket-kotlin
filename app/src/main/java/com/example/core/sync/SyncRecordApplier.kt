@@ -3,6 +3,7 @@ package com.example.core.sync
 import androidx.room.withTransaction
 import com.example.core.data.*
 import com.example.core.util.SafeLogger
+import com.example.modules.notebook.ReminderScheduler
 import org.json.JSONObject
 
 /**
@@ -12,27 +13,144 @@ import org.json.JSONObject
  * 2. On equal version, tombstone (deleted = true) wins so deleted records never resurrect.
  * 3. On equal version and deletion state, newer updatedAt wins; ties break deterministically by originDeviceId.
  */
-class SyncRecordApplier(private val db: LocketDatabase) {
+class SyncRecordApplier(
+    private val db: LocketDatabase,
+    private val reminderScheduler: ReminderScheduler? = null
+) {
+
+    /** Outcome of atomically applying a pulled page and committing the sync cursor (C-03). */
+    data class PageApplyResult(
+        val appliedCount: Int,
+        val succeededSeqs: Set<Long>,
+        val failedRecords: List<QuarantinedRecord>,
+        val fatalError: Throwable? = null
+    )
 
     suspend fun applyPulledRecords(records: List<PlainSyncRecord>): Int {
         // Apply parent records before dependents so bank accounts exist before
         // their transactions are mapped onto canonical IDs inside the same batch.
         val ordered = records.sortedBy { typeApplyOrder(it.recordType) }
         var applied = 0
+        val appliedReminders = mutableListOf<ReminderEntity>()
         for (record in ordered) {
+            var reminderToNotify: ReminderEntity? = null
             val ok = runCatching {
-                db.withTransaction { applySingle(record) }
+                db.withTransaction { applySingle(record) { reminderToNotify = it } }
             }
                 .onFailure {
                     SafeLogger.w("SyncApply", "Skipped malformed pulled record type=${record.recordType}")
                 }
                 .getOrDefault(false)
-            if (ok) applied++
+            if (ok) {
+                applied++
+                reminderToNotify?.let { appliedReminders.add(it) }
+            }
         }
+        dispatchReminderSchedules(appliedReminders)
         return applied
     }
 
-    private suspend fun applySingle(record: PlainSyncRecord): Boolean {
+    /**
+     * C-03: Applies an entire pulled page and persists the updated `sync_meta`
+     * cursor inside a SINGLE SQLite transaction. If the process dies or the
+     * transaction fails mid-pull, neither partial records nor the cursor advance
+     * are committed, so no record can ever be lost silently.
+     *
+     * Records whose payload fails to apply are excluded from [succeededSeqs],
+     * quarantined visibly, and never advance the committed cursor past their seq.
+     */
+    suspend fun applyPageAndCommitCursor(
+        accountId: String,
+        items: List<Pair<Long, PlainSyncRecord>>,
+        previousSeqCursor: Long,
+        previousWatermark: Long,
+        previousSeenSeqs: Set<Long>,
+        minDecryptFailedSeq: Long?,
+        nowMillis: Long = System.currentTimeMillis()
+    ): PageApplyResult {
+        val ordered = items.sortedBy { typeApplyOrder(it.second.recordType) }
+        val succeededSeqs = mutableSetOf<Long>()
+        val failedRecords = mutableListOf<QuarantinedRecord>()
+        var minFailedSeq: Long? = minDecryptFailedSeq
+        var appliedCount = 0
+        var maxWatermark = previousWatermark
+        var maxAppliedSeq = previousSeqCursor
+
+        val appliedReminders = mutableListOf<ReminderEntity>()
+
+        return try {
+            db.withTransaction {
+                for ((seq, record) in ordered) {
+                    var reminderToNotify: ReminderEntity? = null
+                    val ok = try {
+                        applySingle(record) { reminderToNotify = it }
+                        true
+                    } catch (t: Throwable) {
+                        SafeLogger.w("SyncApply", "Failed pulled record type=${record.recordType}")
+                        failedRecords.add(
+                            QuarantinedRecord(
+                                recordType = record.recordType,
+                                recordId = record.recordId,
+                                reasonFa = "اعمال رکورد دریافت‌شده ناموفق بود و برای تلاش مجدد نگه داشته شد.",
+                                timestamp = nowMillis
+                            )
+                        )
+                        if (seq > 0L) {
+                            minFailedSeq = minFailedSeq?.let { minOf(it, seq) } ?: seq
+                        }
+                        false
+                    }
+                    if (ok) {
+                        appliedCount++
+                        reminderToNotify?.let { appliedReminders.add(it) }
+                        if (seq > 0L) {
+                            succeededSeqs.add(seq)
+                            if (seq > maxAppliedSeq) maxAppliedSeq = seq
+                        }
+                        if (record.updatedAt > maxWatermark) maxWatermark = record.updatedAt
+                    }
+                }
+                val committedSeq = minFailedSeq?.let { minOf(maxAppliedSeq, (it - 1L).coerceAtLeast(previousSeqCursor)) }
+                    ?: maxAppliedSeq
+                val windowStart = SyncEngine.pullStartSeq(committedSeq)
+                val nextSeen = (previousSeenSeqs + succeededSeqs).filter { it > windowStart }.toSet()
+                db.syncDao().upsertMeta(
+                    SyncMetaEntity(
+                        accountId = accountId,
+                        lastPulledAt = maxWatermark,
+                        lastPulledSeq = committedSeq,
+                        recentPulledSeqs = nextSeen.sorted().joinToString(",")
+                    )
+                )
+            }
+            // H-09: schedule or cancel OS alarms strictly AFTER the transaction commits.
+            dispatchReminderSchedules(appliedReminders)
+            PageApplyResult(appliedCount, succeededSeqs, failedRecords)
+        } catch (t: Throwable) {
+            SafeLogger.w("SyncApply", "Atomic page transaction aborted: ${t.javaClass.simpleName}")
+            PageApplyResult(0, emptySet(), failedRecords, fatalError = t)
+        }
+    }
+
+    private fun dispatchReminderSchedules(reminders: List<ReminderEntity>) {
+        val scheduler = reminderScheduler ?: return
+        for (reminder in reminders) {
+            runCatching {
+                if (reminder.deleted || reminder.completed) {
+                    scheduler.cancel(reminder.id)
+                } else {
+                    scheduler.schedule(reminder)
+                }
+            }.onFailure {
+                SafeLogger.w("SyncApply", "Failed to update alarm for reminder=${reminder.id}")
+            }
+        }
+    }
+
+    private suspend fun applySingle(
+        record: PlainSyncRecord,
+        onReminderApplied: ((ReminderEntity) -> Unit)? = null
+    ): Boolean {
         val o = JSONObject(record.jsonPayload)
         val accId = record.accountId
         return when (record.recordType) {
@@ -315,34 +433,34 @@ class SyncRecordApplier(private val db: LocketDatabase) {
             SyncRecordSerializer.TYPE_REMINDER -> {
                 val existing = db.notebookDao().findReminderById(record.recordId)
                 if (!shouldAccept(existing?.version, existing?.deleted, existing?.updatedAt, record)) return false
-                db.notebookDao().upsertReminder(
-                    ReminderEntity(
-                        id = record.recordId,
-                        accountId = accId,
-                        title = o.getString("title"),
-                        reminderType = o.optString("reminderType", "APPOINTMENT"),
-                        notes = o.optString("notes", ""),
-                        amountRial = o.optLongOrNull("amountRial"),
-                        birthYearJalali = if (o.has("birthYearJalali") && !o.isNull("birthYearJalali")) o.getInt("birthYearJalali") else null,
-                        targetJalaliYear = o.getInt("targetJalaliYear"),
-                        targetJalaliMonth = o.getInt("targetJalaliMonth"),
-                        targetJalaliDay = o.getInt("targetJalaliDay"),
-                        anchorDay = o.optInt("anchorDay", o.getInt("targetJalaliDay")).let { if (it in 1..31) it else o.getInt("targetJalaliDay") },
-                        hourOfDay = o.optInt("hourOfDay", 9),
-                        minuteOfHour = o.optInt("minuteOfHour", 0),
-                        recurrence = o.optString("recurrence", "ONCE"),
-                        customIntervalDays = o.optInt("customIntervalDays", 0),
-                        advanceNoticeMinutes = o.optInt("advanceNoticeMinutes", 0),
-                        nextTriggerAt = o.optLong("nextTriggerAt", record.updatedAt),
-                        snoozedUntil = o.optLongOrNull("snoozedUntil"),
-                        completed = o.optBoolean("completed", false),
-                        linkedDebtId = o.optStringOrNull("linkedDebtId"),
-                        createdAt = o.optLong("createdAt", record.updatedAt),
-                        updatedAt = record.updatedAt,
-                        version = record.version,
-                        deleted = record.deleted
-                    )
+                val entity = ReminderEntity(
+                    id = record.recordId,
+                    accountId = accId,
+                    title = o.getString("title"),
+                    reminderType = o.optString("reminderType", "APPOINTMENT"),
+                    notes = o.optString("notes", ""),
+                    amountRial = o.optLongOrNull("amountRial"),
+                    birthYearJalali = if (o.has("birthYearJalali") && !o.isNull("birthYearJalali")) o.getInt("birthYearJalali") else null,
+                    targetJalaliYear = o.getInt("targetJalaliYear"),
+                    targetJalaliMonth = o.getInt("targetJalaliMonth"),
+                    targetJalaliDay = o.getInt("targetJalaliDay"),
+                    anchorDay = o.optInt("anchorDay", o.getInt("targetJalaliDay")).let { if (it in 1..31) it else o.getInt("targetJalaliDay") },
+                    hourOfDay = o.optInt("hourOfDay", 9),
+                    minuteOfHour = o.optInt("minuteOfHour", 0),
+                    recurrence = o.optString("recurrence", "ONCE"),
+                    customIntervalDays = o.optInt("customIntervalDays", 0),
+                    advanceNoticeMinutes = o.optInt("advanceNoticeMinutes", 0),
+                    nextTriggerAt = o.optLong("nextTriggerAt", record.updatedAt),
+                    snoozedUntil = o.optLongOrNull("snoozedUntil"),
+                    completed = o.optBoolean("completed", false),
+                    linkedDebtId = o.optStringOrNull("linkedDebtId"),
+                    createdAt = o.optLong("createdAt", record.updatedAt),
+                    updatedAt = record.updatedAt,
+                    version = record.version,
+                    deleted = record.deleted
                 )
+                db.notebookDao().upsertReminder(entity)
+                onReminderApplied?.invoke(entity)
                 true
             }
             SyncRecordSerializer.TYPE_DEBT -> {
@@ -373,17 +491,21 @@ class SyncRecordApplier(private val db: LocketDatabase) {
                         deleted = record.deleted
                     )
                 )
+                // H-06: recompute paid total & status from active payment rows so
+                // concurrent payments from two phones never overwrite each other.
+                reconcileDebtFromPayments(record.recordId)
                 true
             }
             SyncRecordSerializer.TYPE_DEBT_PAYMENT -> {
                 val existing = db.notebookDao().findPaymentById(record.recordId)
                 val existingVersion = existing?.let { if (it.undone) 2L else 1L }
                 if (!shouldAccept(existingVersion, existing?.undone, existing?.paidAt, record)) return false
+                val debtId = o.getString("debtId")
                 db.notebookDao().upsertPayment(
                     DebtPaymentEntity(
                         id = record.recordId,
                         accountId = accId,
-                        debtId = o.getString("debtId"),
+                        debtId = debtId,
                         amountRial = o.getLong("amountRial"),
                         sourceKind = o.optString("sourceKind", "CASH"),
                         linkedTransactionId = o.optStringOrNull("linkedTransactionId"),
@@ -394,6 +516,8 @@ class SyncRecordApplier(private val db: LocketDatabase) {
                         createdAt = o.optLong("createdAt", record.updatedAt)
                     )
                 )
+                // H-06: keep parent debt's paid sum & status consistent with union of payments.
+                reconcileDebtFromPayments(debtId)
                 true
             }
             SyncRecordSerializer.TYPE_VAULT_ITEM -> {
@@ -447,6 +571,108 @@ class SyncRecordApplier(private val db: LocketDatabase) {
             }
             else -> false
         }
+    }
+
+    /**
+     * H-06: Recomputes [DebtEntity.paidAmountRial] and status from all active
+     * (non-undone) [DebtPaymentEntity] rows so concurrent payments arriving
+     * from multiple devices converge to their union instead of last-write-wins.
+     */
+    private suspend fun reconcileDebtFromPayments(debtId: String) {
+        val debt = db.notebookDao().findDebtById(debtId) ?: return
+        val allPayments = db.notebookDao().getAllPaymentsForDebt(debtId)
+        if (allPayments.isEmpty()) return
+        val activePaid = allPayments.filter { !it.undone }.sumOf { it.amountRial }
+        val newStatus = when {
+            debt.itemKind == "CHECK" && debt.status in setOf("RETURNED", "BOUNCED") -> debt.status
+            activePaid >= debt.totalAmountRial -> if (debt.itemKind == "CHECK") "CLEARED" else "SETTLED"
+            debt.status in setOf("SETTLED", "CLEARED") -> if (debt.itemKind == "CHECK") "PENDING" else "OPEN"
+            else -> debt.status
+        }
+        if (debt.paidAmountRial != activePaid || debt.status != newStatus) {
+            db.notebookDao().upsertDebt(
+                debt.copy(paidAmountRial = activePaid, status = newStatus)
+            )
+        }
+    }
+
+    /**
+     * C-02: Builds bumped re-enqueue records for rows whose push was rejected
+     * as [com.example.core.account.PushRowResult.Superseded]. After the pull
+     * phase applies/merges the remote record, re-enqueueing local state with
+     * `version = max(local, remote) + 1` converges both devices cleanly.
+     */
+    suspend fun buildSupersededRequeueRecords(
+        accountId: String,
+        superseded: List<com.example.core.account.EncryptedEnvelope>,
+        remoteRecords: List<PlainSyncRecord>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<PlainSyncRecord> = db.withTransaction {
+        val remoteByKey = remoteRecords.associateBy { "${it.recordType}|${it.recordId}" }
+        val out = mutableListOf<PlainSyncRecord>()
+        for (env in superseded) {
+            val remoteVersion = remoteByKey["${env.recordType}|${env.recordId}"]?.version ?: env.version
+            val nextVersion = maxOf(env.version, remoteVersion) + 1L
+            val rec: PlainSyncRecord? = when (env.recordType) {
+                SyncRecordSerializer.TYPE_NOTE ->
+                    db.notebookDao().findNoteById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.notebookDao().upsertNote(bumped)
+                        SyncRecordSerializer.fromNote(bumped)
+                    }
+                SyncRecordSerializer.TYPE_REMINDER ->
+                    db.notebookDao().findReminderById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.notebookDao().upsertReminder(bumped)
+                        SyncRecordSerializer.fromReminder(bumped)
+                    }
+                SyncRecordSerializer.TYPE_DEBT ->
+                    db.notebookDao().findDebtById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.notebookDao().upsertDebt(bumped)
+                        SyncRecordSerializer.fromDebt(bumped)
+                    }
+                SyncRecordSerializer.TYPE_VAULT_ITEM ->
+                    db.vaultDao().findById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.vaultDao().upsertItem(bumped)
+                        SyncRecordSerializer.fromVaultItem(bumped)
+                    }
+                SyncRecordSerializer.TYPE_OTHER_ASSET ->
+                    db.assetsDao().findOtherAssetById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.assetsDao().upsertOtherAsset(bumped)
+                        SyncRecordSerializer.fromOtherAsset(bumped)
+                    }
+                SyncRecordSerializer.TYPE_BANK_ACCOUNT ->
+                    db.accountingDao().findBankAccountById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.accountingDao().upsertBankAccount(bumped)
+                        SyncRecordSerializer.fromBankAccount(bumped)
+                    }
+                SyncRecordSerializer.TYPE_BANK_SENDER ->
+                    db.accountingDao().findSenderById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.accountingDao().upsertSender(bumped)
+                        SyncRecordSerializer.fromSender(bumped)
+                    }
+                SyncRecordSerializer.TYPE_BANK_TRANSACTION ->
+                    db.accountingDao().findTransactionById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.accountingDao().upsertTransaction(bumped)
+                        SyncRecordSerializer.fromTransaction(bumped)
+                    }
+                SyncRecordSerializer.TYPE_CATEGORY ->
+                    db.accountingDao().findCategoryById(env.recordId)?.let {
+                        val bumped = it.copy(version = nextVersion, updatedAt = maxOf(it.updatedAt, nowMillis))
+                        db.accountingDao().upsertCategory(bumped)
+                        SyncRecordSerializer.fromCategory(bumped)
+                    }
+                else -> null
+            }
+            if (rec != null && rec.accountId == accountId) out.add(rec)
+        }
+        out
     }
 
     companion object {

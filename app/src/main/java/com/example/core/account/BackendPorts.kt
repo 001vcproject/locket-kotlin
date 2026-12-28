@@ -1,6 +1,7 @@
 package com.example.core.account
 
 import com.example.core.crypto.WrappedKey
+import com.example.core.util.AppError
 import com.example.core.util.AppResult
 import kotlinx.coroutines.flow.Flow
 
@@ -172,6 +173,34 @@ interface AccountAdminPort {
     suspend fun revokeInvite(adminAccountId: String, inviteId: String): AppResult<Unit>
 }
 
+/**
+ * Typed per-row outcome for a sync push (C-02).
+ * Only [Accepted] rows may be deleted from the local outbox.
+ */
+sealed interface PushRowResult {
+    val envelope: EncryptedEnvelope
+
+    data class Accepted(
+        override val envelope: EncryptedEnvelope,
+        val stored: EncryptedEnvelope
+    ) : PushRowResult
+
+    data class Superseded(
+        override val envelope: EncryptedEnvelope,
+        val reasonFa: String
+    ) : PushRowResult
+
+    data class RetryableFailure(
+        override val envelope: EncryptedEnvelope,
+        val error: AppError
+    ) : PushRowResult
+
+    data class PermanentFailure(
+        override val envelope: EncryptedEnvelope,
+        val error: AppError
+    ) : PushRowResult
+}
+
 /** Port 3: Ciphertext-only remote record storage. */
 interface RemoteStorePort {
     suspend fun pushBatch(
@@ -179,6 +208,31 @@ interface RemoteStorePort {
         deviceId: String,
         envelopes: List<EncryptedEnvelope>
     ): AppResult<List<EncryptedEnvelope>>
+
+    /**
+     * C-02: Per-row typed push contract so callers never mistake validation,
+     * auth, quota, schema mismatch, or clock skew failures for accepted writes.
+     */
+    suspend fun pushBatchTyped(
+        accountId: String,
+        deviceId: String,
+        envelopes: List<EncryptedEnvelope>
+    ): AppResult<List<PushRowResult>> {
+        if (envelopes.isEmpty()) return AppResult.Ok(emptyList())
+        return when (val res = pushBatch(accountId, deviceId, envelopes)) {
+            is AppResult.Ok -> {
+                val acceptedByKey = res.value.associateBy { "${it.accountId}|${it.recordType}|${it.recordId}" }
+                AppResult.Ok(
+                    envelopes.map { env ->
+                        val stored = acceptedByKey["${env.accountId}|${env.recordType}|${env.recordId}"]
+                        if (stored != null) PushRowResult.Accepted(env, stored)
+                        else PushRowResult.RetryableFailure(env, AppError.ServerUnavailable)
+                    }
+                )
+            }
+            is AppResult.Err -> AppResult.Err(res.error)
+        }
+    }
 
     suspend fun pullSince(
         accountId: String,

@@ -546,7 +546,12 @@ fun LiquidSegmentedControl(
     }
 }
 
-/** Displays integer Toman from exact Rial or fixed dots with smooth rolling crossfade (respects reduced motion). */
+/**
+ * Displays integer Toman from exact Rial or fixed dots with smooth rolling
+ * crossfade (respects reduced motion). Renders the numeric value larger than
+ * the «تومان» unit and automatically shrinks font size so amounts never
+ * ellipsize on narrow 360dp screens or 1.3x font scale.
+ */
 @Composable
 fun PrivacyAmountText(
     rial: Long,
@@ -557,43 +562,94 @@ fun PrivacyAmountText(
     color: Color = MaterialTheme.colorScheme.onSurface,
     style: androidx.compose.ui.text.TextStyle = MaterialTheme.typography.titleMedium
 ) {
-    val text = remember(rial, hideAmounts, showUnit, showSign) {
+    val displayNumber = remember(rial, hideAmounts, showSign) {
         Money.formatTomanFromRial(
             rial = rial,
             hideAmounts = hideAmounts,
-            showUnit = showUnit,
+            showUnit = false,
             showSign = showSign
         )
     }
+    val unitSuffix = if (showUnit && !hideAmounts) "تومان" else ""
+    val key = "$displayNumber|$unitSuffix"
     val animationsEnabled = LocalAnimationsEnabled.current
+
     if (!animationsEnabled) {
-        Text(
-            text = text,
+        FitAmountLine(
+            numberText = displayNumber,
+            unitText = unitSuffix,
             color = color,
             style = style,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = modifier
         )
         return
     }
     AnimatedContent(
-        targetState = text,
+        targetState = key,
         transitionSpec = {
             (fadeIn(LocketMotion.smoothTween(190, true)) + slideInVertically(LocketMotion.smoothTween(220, true)) { it / 5 }) togetherWith
                 (fadeOut(LocketMotion.exitTween(120, true)) + slideOutVertically(LocketMotion.exitTween(120, true)) { -it / 5 })
         },
         modifier = modifier,
         label = "privacy_amount_crossfade"
-    ) { display ->
-        Text(
-            text = display,
+    ) { _ ->
+        FitAmountLine(
+            numberText = displayNumber,
+            unitText = unitSuffix,
             color = color,
-            style = style,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            style = style
         )
     }
+}
+
+@Composable
+private fun FitAmountLine(
+    numberText: String,
+    unitText: String,
+    color: Color,
+    style: androidx.compose.ui.text.TextStyle,
+    modifier: Modifier = Modifier
+) {
+    val baseSize = if (style.fontSize.value.isFinite() && style.fontSize.value > 0f) style.fontSize else 16.sp
+    var scale by remember(numberText, unitText, baseSize) { mutableFloatStateOf(1f) }
+    val effectiveSize = (baseSize.value * scale).sp
+    val unitSize = (effectiveSize.value * 0.66f).coerceAtLeast(10f).sp
+
+    val annotated = remember(numberText, unitText, effectiveSize, unitSize, color) {
+        androidx.compose.ui.text.buildAnnotatedString {
+            append(numberText)
+            if (unitText.isNotEmpty()) {
+                append(" ")
+                pushStyle(
+                    androidx.compose.ui.text.SpanStyle(
+                        fontSize = unitSize,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
+                        color = color.copy(alpha = (color.alpha * 0.78f).coerceIn(0f, 1f))
+                    )
+                )
+                append(unitText)
+                pop()
+            }
+        }
+    }
+
+    Text(
+        text = annotated,
+        color = color,
+        style = style.copy(
+            fontSize = effectiveSize,
+            fontFeatureSettings = "tnum"
+        ),
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Clip,
+        onTextLayout = { result ->
+            if (result.didOverflowWidth && scale > 0.62f) {
+                scale = (scale - 0.08f).coerceAtLeast(0.62f)
+            }
+        },
+        modifier = modifier
+    )
 }
 
 /** Subtle frosted shimmer placeholder card for loading states (respects reduced motion). */

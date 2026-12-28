@@ -161,6 +161,19 @@ class AppContainer(
         records.forEach { syncEngine.enqueueEncrypted(it, dek, deviceId) }
     }
 
+    /**
+     * C-01: Re-enqueues all local other_asset rows once after the server
+     * schema migration enables syncing them, so nothing created earlier is lost.
+     */
+    suspend fun enqueueAllOtherAssetsForSync(accountId: String): Int {
+        val db = _database.value ?: return 0
+        val dek = activeDekProvider() ?: return 0
+        val deviceId = activeDeviceIdProvider()
+        val assets = db.assetsDao().getOtherAssetsIncludingDeleted(accountId)
+        assets.forEach { syncEngine.enqueueEncrypted(SyncRecordSerializer.fromOtherAsset(it), dek, deviceId) }
+        return assets.size
+    }
+
     /** Opens the SQLCipher database for [accountId] with [databaseKey] and constructs module repositories. */
     fun openEncryptedDatabase(databaseKey: ByteArray, accountId: String? = null): LocketDatabase {
         val db = LocketDatabase.openEncrypted(appContext, databaseKey, accountId)
@@ -184,19 +197,20 @@ class AppContainer(
                         SyncRecordSerializer.fromReminder(reminder)
                     )
                 }
+            val reminderScheduler = object : com.example.modules.notebook.ReminderScheduler {
+                override fun schedule(reminder: com.example.core.data.ReminderEntity) {
+                    com.example.core.notifications.LocketNotifications.scheduleReminderAlarm(appContext, reminder)
+                }
+                override fun cancel(reminderId: String) {
+                    com.example.core.notifications.LocketNotifications.cancelReminderAlarm(appContext, reminderId)
+                }
+            }
             notebookRepository = NotebookRepository(
                 notebookDao = db.notebookDao(),
                 accountingDao = db.accountingDao(),
                 alertsDao = db.alertsDao(),
                 onRecordChanged = syncHook,
-                reminderScheduler = object : com.example.modules.notebook.ReminderScheduler {
-                    override fun schedule(reminder: com.example.core.data.ReminderEntity) {
-                        com.example.core.notifications.LocketNotifications.scheduleReminderAlarm(appContext, reminder)
-                    }
-                    override fun cancel(reminderId: String) {
-                        com.example.core.notifications.LocketNotifications.cancelReminderAlarm(appContext, reminderId)
-                    }
-                }
+                reminderScheduler = reminderScheduler
             )
             vaultRepository = VaultRepository(
                 vaultDao = db.vaultDao(),
@@ -210,7 +224,7 @@ class AppContainer(
             marketRatesRepository = MarketRatesRepository(
                 assetsDao = db.assetsDao()
             )
-            syncRecordApplier = SyncRecordApplier(db)
+            syncRecordApplier = SyncRecordApplier(db, reminderScheduler)
         }
         return db
     }

@@ -420,6 +420,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (_gate.value == AppGateState.UNLOCKED) {
             assetsActions.refreshMarketRates(force = false)
+            if (s.autoSyncEnabled) {
+                viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = false) }
+            }
         }
         container.realtimePort.startForeground()
     }
@@ -673,13 +676,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             when (val res = pinLock.unlockKeysWithPin(accId, pin)) {
                 is AppResult.Ok -> {
                     val devId = settings.value.activeDeviceId
-                    if (devId != null && container.deviceSessionPort.isDeviceRevoked(accId, devId)) {
-                        res.value.zeroize()
-                        onResult(false, AppError.DeviceRevoked.userMessageFa)
-                        return@launch
-                    }
                     val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey)
-                    if (opened) onResult(true, null) else onResult(false, AppError.EncryptionFailed.userMessageFa)
+                    if (opened) {
+                        onResult(true, null)
+                        checkDeviceRevocationInBackground(accId, devId)
+                    } else {
+                        onResult(false, AppError.EncryptionFailed.userMessageFa)
+                    }
                 }
                 is AppResult.Err -> {
                     val waitSec = ((pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
@@ -692,6 +695,24 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     onResult(false, msg)
                 }
+            }
+        }
+    }
+
+    /** H-10: Check device revocation asynchronously so offline/slow networks never stall unlock. */
+    private fun checkDeviceRevocationInBackground(accountId: String, deviceId: String?) {
+        if (deviceId.isNullOrBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val revoked = runCatching {
+                container.deviceSessionPort.isDeviceRevoked(accountId, deviceId)
+            }.getOrDefault(false)
+            if (revoked &&
+                _gate.value == AppGateState.UNLOCKED &&
+                settings.value.activeAccountId == accountId &&
+                settings.value.activeDeviceId == deviceId
+            ) {
+                lockNow()
+                emitToast(AppError.DeviceRevoked.userMessageFa)
             }
         }
     }
@@ -729,8 +750,14 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             when (val res = pinLock.finishBiometricUnlock(accId, authenticatedCipher)) {
                 is AppResult.Ok -> {
+                    val devId = settings.value.activeDeviceId
                     val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey)
-                    if (opened) onResult(true, null) else onResult(false, AppError.EncryptionFailed.userMessageFa)
+                    if (opened) {
+                        onResult(true, null)
+                        checkDeviceRevocationInBackground(accId, devId)
+                    } else {
+                        onResult(false, AppError.EncryptionFailed.userMessageFa)
+                    }
                 }
                 is AppResult.Err -> {
                     if (res.error is AppError.BiometricInvalidated) {
@@ -1278,30 +1305,63 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun runSyncCycle(force: Boolean) {
         val accId = settings.value.activeAccountId ?: return
         val devId = settings.value.activeDeviceId ?: "local"
-        val dek = _activeDek.value ?: return
-        run {
+        // Copy DEK so lockNow() zeroing _activeDek cannot corrupt an in-flight sync operation.
+        val dek = _activeDek.value?.copyOf() ?: return
+        try {
             // If this device has never completed a pull for this account yet,
             // seed all existing local rows into the encrypted outbox so signing
             // in on a second phone merges local accounts/assets upward.
             if (container.syncEngine.lastPulledSeq(accId) == 0L) {
                 container.enqueueAllLocalRecordsForSync(accId)
+                container.settingsStore.update { it.copy(otherAssetsReseededV1 = true) }
+            } else if (!settings.value.otherAssetsReseededV1) {
+                // C-01: re-enqueue all local other_assets once after the schema fix.
+                container.enqueueAllOtherAssetsForSync(accId)
+                container.settingsStore.update { it.copy(otherAssetsReseededV1 = true) }
+            }
+            val applier = container.syncRecordApplier
+            val pageApplier = applier?.let { a ->
+                com.example.core.sync.SyncPageApplier { aId, items, prevSeq, prevWm, prevSeen, minFail, now ->
+                    a.applyPageAndCommitCursor(aId, items, prevSeq, prevWm, prevSeen, minFail, now)
+                }
             }
             val res = container.syncEngine.syncOnce(
                 accId, devId, dek,
                 isOnWifi = isOnWifi(),
                 wifiOnly = settings.value.wifiOnlySync,
-                force = force
+                force = force,
+                pageApplier = pageApplier,
+                onResolveSuperseded = applier?.let { a ->
+                    { aId, superseded, remote ->
+                        a.buildSupersededRequeueRecords(aId, superseded, remote)
+                    }
+                }
             )
-            val applied = if (res.pulledRecords.isNotEmpty()) {
-                container.syncRecordApplier?.applyPulledRecords(res.pulledRecords) ?: 0
+            val applied = if (pageApplier != null) {
+                res.appliedCount
+            } else if (res.pulledRecords.isNotEmpty()) {
+                applier?.applyPulledRecords(res.pulledRecords) ?: 0
             } else 0
-            val msg = if (SupabaseConfig.isConfigured) {
-                "همگام‌سازی انجام شد (${PersianFormat.formatInt(res.pushedCount)} ارسال • ${PersianFormat.formatInt(applied)} دریافت)."
-            } else {
-                "صف محلی رمزنگاری‌شده پردازش شد (${PersianFormat.formatInt(res.pushedCount)} بسته • ${PersianFormat.formatInt(applied)} اعمال). هیچ سروری متصل نیست."
+            val msg = buildString {
+                if (SupabaseConfig.isConfigured) {
+                    append("همگام‌سازی انجام شد (${PersianFormat.formatInt(res.pushedCount)} ارسال • ${PersianFormat.formatInt(applied)} دریافت)")
+                } else {
+                    append("صف محلی رمزنگاری‌شده پردازش شد (${PersianFormat.formatInt(res.pushedCount)} بسته • ${PersianFormat.formatInt(applied)} اعمال). هیچ سروری متصل نیست")
+                }
+                if (res.permanentFailures.isNotEmpty()) {
+                    append(" • ${PersianFormat.formatInt(res.permanentFailures.size)} خطای قرنطینه‌شده")
+                } else if (res.quarantined.isNotEmpty()) {
+                    append(" • ${PersianFormat.formatInt(res.quarantined.size)} مورد در قرنطینه")
+                }
+                if (res.supersededEnvelopes.isNotEmpty()) {
+                    append(" • ${PersianFormat.formatInt(res.supersededEnvelopes.size)} تعارض در انتظار ادغام")
+                }
+                append(".")
             }
             // Automatic cycles stay silent; the manual button reports.
             if (force) emitToast(msg)
+        } finally {
+            dek.fill(0)
         }
     }
 

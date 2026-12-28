@@ -61,7 +61,43 @@ object IranianBankSmsParser {
 
     private val PROMO_LINK_REGEX = Regex("(?i)(https?://|www\\.|bit\\.ly|\\.ir/|\\.com/|تخفیف|قرعه‌کشی|قرعه کشی|جشنواره|تبلیغ|لینک)")
     private val SERVICE_ONLY_REGEX = Regex("(خوش آمدید|خوش‌آمدید|ورود به|وارد شد|تحویل کارت|صدور کارت|رمز دوم|تغییر رمز|فعال شد|غیرفعال شد|به سامانه)")
-    private val OTP_REGEX = Regex("(?i)(رمز\\s*(پویا|یکبار\\s*مصرف|یک‌بار\\s*مصرف|دوم)?\\s*[:：\\-]?\\s*\\d{4,8}|code\\s*[:：\\-]?\\s*\\d{4,8}|otp\\s*[:：\\-]?\\s*\\d{4,8}|رمز\\d{4,8})")
+    private val OTP_REGEX = Regex(
+        "(?i)(?:" +
+            "رمز\\s*(?:دوم\\s*)?(?:پویا(?:ی\\s*شما)?|یک\\s*بار\\s*مصرف|یک‌بار\\s*مصرف|تراکنش|شما|دوم)?\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|پویا(?:ی\\s*شما)?\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|کد\\s*(?:تایید|تأیید|ورود|یک\\s*بار\\s*مصرف|یک‌بار\\s*مصرف|احراز\\s*هویت|امنیتی|فعال\\s*سازی|فعال‌سازی)\\s*(?:شما)?\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|کد\\s*[:：]\\s*\\d{4,8}" +
+            "|verification\\s*code\\s*(?:is)?\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|one[\\s\\-]?time\\s*(?:password|code)\\s*(?:is)?\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|passcode\\s*(?:is)?\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|\\bcode\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|\\botp\\s*[:：\\-]?\\s*\\d{4,8}" +
+            "|رمز\\d{4,8}" +
+            ")"
+    )
+    private val TX_STRUCTURE_REGEX = Regex("(مانده|موجودی|حساب|کارت|واریز|برداشت|خرید|پرداخت|انتقال|کارمزد|ش\\s*ح|سپرده)")
+    private val EXPLICIT_BANK_PHRASE_REGEX = Regex("(بانک|بلوبانک|بلو بانک|موسسه|پست بانک|پست‌بانک|blubank)")
+    private val NORMALIZED_BANK_KEYWORDS: List<Pair<IranianBank, List<String>>> by lazy {
+        IranianBanks.ALL.map { bank ->
+            bank to bank.bodyKeywords.map { kw ->
+                val trailingNl = kw.endsWith('\n')
+                val trailingSpace = kw.endsWith(' ')
+                val norm = PersianFormat.toLatinDigits(PersianFormat.normalizePersian(kw)).lowercase()
+                when {
+                    trailingNl -> "$norm\n"
+                    trailingSpace -> "$norm "
+                    else -> norm
+                }
+            }
+        }
+    }
+
+    /** H-01 / H-02: Shared OTP classifier used by both parser and LockedSmsSpool defense-in-depth. */
+    fun isOtpMessage(bodyRaw: String): Boolean {
+        if (bodyRaw.isBlank()) return false
+        val bodyNorm = PersianFormat.toLatinDigits(PersianFormat.normalizePersian(bodyRaw))
+        return OTP_REGEX.containsMatchIn(bodyNorm)
+    }
 
     private val BALANCE_TRAP_WORDS = Regex("(موجودی\\s+انبار|موجودی\\s+کالا|موجودی\\s+ظرفیت|باقیمانده\\s+ظرفیت|درمانده|فرمانده|بازمانده)")
     private val BALANCE_LABEL_REGEX = Regex("(?:موجودی|مانده[ \\t\\u00A0]*(?:حساب|فعلی|کل|قابل[ \\t\\u00A0]*برداشت|نهایی)?|باقیمانده|م[ \\t\\u00A0]*:)[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([+\\-]?[\\d,٬ \\t\\u00A0\\.]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال|Rial|IRR)?")
@@ -102,6 +138,9 @@ object IranianBankSmsParser {
 
         if (bodyNorm.isBlank()) return SmsParseOutcome.Ignored
 
+        // 0. H-03: Personal mobile phone numbers are never auto-parsed or stored.
+        if (PersianFormat.isPersonalMobileNumber(senderNorm)) return SmsParseOutcome.Ignored
+
         // 1. Handle OTP purchase messages strictly without storing the OTP code
         if (OTP_REGEX.containsMatchIn(bodyNorm)) {
             val merchant = extractMerchant(bodyNorm)
@@ -121,8 +160,7 @@ object IranianBankSmsParser {
 
         // 2. Ignore promotions with links / non-transaction advertising SMS
         val hasStrongBankSignal = IranianBanks.findByExactSender(senderNorm) != null ||
-            bodyNorm.contains("موجودی") || bodyNorm.contains("مانده") ||
-            bodyNorm.contains("واریز") || bodyNorm.contains("برداشت")
+            bodyNorm.contains("موجودی") || bodyNorm.contains("مانده")
         if (PROMO_LINK_REGEX.containsMatchIn(bodyNorm) &&
             !(bodyNorm.contains("مانده") && Regex("\\d{4,}").containsMatchIn(bodyNorm))
         ) {
@@ -228,11 +266,31 @@ object IranianBankSmsParser {
         // Priority 1: Exact sender match (prevents destination bank in transfer text from stealing identity)
         IranianBanks.findByExactSender(sender)?.let { return it.id }
 
-        // Priority 2: Bank name at the very beginning of message body (first 40 chars = originating bank header)
-        val head = body.take(45).lowercase()
-        IranianBanks.ALL.firstOrNull { bank ->
-            bank.bodyKeywords.any { kw -> head.contains(kw.lowercase()) }
-        }?.let { return it.id }
+        val hasTxStructure = TX_STRUCTURE_REGEX.containsMatchIn(body)
+
+        // Priority 2: Bank header at the start of message body (first 45 chars).
+        // Bare words (e.g., "سامان", "مسکن", "ملت") only match when they appear as a standalone
+        // header line or explicit bank/institution phrase, never inside conversational prose.
+        if (hasTxStructure) {
+            val head = body.take(45).lowercase()
+            val firstLine = body.lineSequence().firstOrNull().orEmpty().trim('*', ' ', '\t').lowercase()
+            NORMALIZED_BANK_KEYWORDS.firstOrNull { (_, keywords) ->
+                keywords.any { kw ->
+                    val kwTrim = kw.trim()
+                    val isExplicitHeader = kwTrim.contains("بانک") || kwTrim.contains("موسسه") ||
+                        kwTrim.contains("بلو") || kwTrim.contains("blu") ||
+                        kwTrim.contains("پست") || kwTrim.contains("دیما") ||
+                        kwTrim.contains("dima") || kwTrim.contains("ویپاد") ||
+                        kwTrim.contains("بام") || kwTrim.contains("صاپ") ||
+                        kwTrim.contains("بهپرداخت") || kwTrim.contains("به‌پرداخت")
+                    if (isExplicitHeader) {
+                        head.contains(kw)
+                    } else {
+                        firstLine == kwTrim || firstLine.startsWith("بانک $kwTrim") || firstLine.startsWith("موسسه $kwTrim")
+                    }
+                }
+            }?.let { return it.first.id }
+        }
 
         // Priority 3: Card BIN prefix in message
         CARD_NUMBER_REGEX.find(body)?.let { match ->
@@ -247,12 +305,18 @@ object IranianBankSmsParser {
             return "mellat"
         }
 
-        // Priority 5: Bank name anywhere in body EXCEPT immediately after "به بانک" / "مقصد"
-        val strippedDestination = body.replace(Regex("(به|مقصد|گیرنده)\\s+بانک\\s+[\\u0600-\\u06FF]+"), " ")
-        val lower = strippedDestination.lowercase()
-        IranianBanks.ALL.firstOrNull { bank ->
-            bank.bodyKeywords.any { kw -> lower.contains(kw.lowercase()) }
-        }?.let { return it.id }
+        // Priority 5 (H-03): Explicit bank/institution header phrase (NOT bare words like "سامان"/"مسکن"/"ملت"
+        // and NOT destination bank mentions) combined with real bank transaction structure.
+        if (hasTxStructure && EXPLICIT_BANK_PHRASE_REGEX.containsMatchIn(body)) {
+            val strippedDestination = body.replace(Regex("(به|مقصد|گیرنده)\\s+بانک\\s+[\\u0600-\\u06FF]+"), " ")
+            val lower = strippedDestination.lowercase()
+            NORMALIZED_BANK_KEYWORDS.firstOrNull { (_, keywords) ->
+                keywords.any { kw ->
+                    (kw.contains("بانک") || kw.contains("موسسه") || kw.contains("بلو") || kw.contains("blu")) &&
+                        lower.contains(kw)
+                }
+            }?.let { return it.first.id }
+        }
 
         return null
     }
@@ -432,9 +496,16 @@ object IranianBankSmsParser {
         SHORT_DATE_REGEX.find(text)?.let { ym ->
             val m = ym.groupValues[1].toIntOrNull() ?: return@let
             val d = ym.groupValues[2].toIntOrNull() ?: return@let
-            val year = fallbackJalali.year
+            var year = fallbackJalali.year
             if (d in 1..JalaliCalendar.monthLength(year, m)) {
-                return JalaliCalendar.toEpochMillis(JalaliDate(year, m, d), hour, minute, second)
+                val candidate = JalaliCalendar.toEpochMillis(JalaliDate(year, m, d), hour, minute, second)
+                if (candidate > fallbackMillis + 24L * 3_600_000L) {
+                    year -= 1
+                    if (d in 1..JalaliCalendar.monthLength(year, m)) {
+                        return JalaliCalendar.toEpochMillis(JalaliDate(year, m, d), hour, minute, second)
+                    }
+                }
+                return candidate
             }
         }
         return JalaliCalendar.toEpochMillis(fallbackJalali, hour, minute, second)

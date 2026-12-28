@@ -181,9 +181,13 @@ class SupabaseBackend(
     // HTTP plumbing
     // ------------------------------------------------------------------
 
-    private sealed interface HttpOutcome {
+    internal sealed interface HttpOutcome {
         data class Ok(val status: Int, val body: String) : HttpOutcome
-        data class Err(val error: AppError) : HttpOutcome
+        data class Err(
+            val error: AppError,
+            val status: Int = 0,
+            val rawBody: String = ""
+        ) : HttpOutcome
     }
 
     private fun rawRequest(
@@ -204,7 +208,7 @@ class SupabaseBackend(
             if (res.status in 200..299) {
                 HttpOutcome.Ok(res.status, res.body)
             } else {
-                HttpOutcome.Err(mapHttpError(res.status, res.body))
+                HttpOutcome.Err(mapHttpError(res.status, res.body), res.status, res.body)
             }
         } catch (e: IOException) {
             SafeLogger.w("Supabase", "Network failure: ${e.javaClass.simpleName}")
@@ -234,9 +238,45 @@ class SupabaseBackend(
                 AppError.Validation("نسخه جدیدتری از این رکورد روی سرور هست.")
             "sync_quota_exceeded" in text || "device_quota_exceeded" in text ->
                 AppError.Validation("سقف ذخیره‌سازی سرور برای این حساب پر شده است.")
+            "sync_record_stamp" in text ->
+                AppError.Validation("زمان دستگاه با سرور همخوان نیست (خطای ساعت).")
+            "sync_records_record_type_check" in text || "23514" in text || "record_type" in text ->
+                AppError.Validation("نوع رکورد در طرح‌واره سرور پشتیبانی نمی‌شود.")
             status == 401 || status == 403 -> AppError.Unauthorized
             status >= 500 -> AppError.ServerUnavailable
             else -> AppError.Validation("درخواست به سرور ناموفق بود (کد $status).")
+        }
+    }
+
+    /**
+     * C-02: Classifies a single-row sync push rejection strictly.
+     * ONLY explicit anti-rollback rejections become [PushRowResult.Superseded].
+     * Auth, revoked device, rate limit, offline, and 5xx stay [PushRowResult.RetryableFailure].
+     * Quota, clock skew, schema check violations, and other 4xx become [PushRowResult.PermanentFailure].
+     */
+    internal fun classifyPushRowFailure(
+        env: EncryptedEnvelope,
+        err: HttpOutcome.Err
+    ): PushRowResult {
+        val text = err.rawBody.lowercase()
+        val isSuperseded = "stale_version" in text || "sync_record_rollback" in text
+        return when {
+            isSuperseded -> PushRowResult.Superseded(
+                env,
+                "نسخه جدیدتری از این رکورد روی سرور وجود دارد."
+            )
+            err.error == AppError.DeviceRevoked ||
+                err.error == AppError.Unauthorized ||
+                err.error == AppError.NetworkOffline ||
+                err.error == AppError.ServerUnavailable ||
+                err.error == AppError.RateLimited ||
+                err.status == 0 ||
+                err.status == 401 ||
+                err.status == 429 ||
+                err.status >= 500 ->
+                PushRowResult.RetryableFailure(env, err.error)
+            else ->
+                PushRowResult.PermanentFailure(env, err.error)
         }
     }
 
@@ -380,7 +420,10 @@ class SupabaseBackend(
         accountId: String,
         passwordWrap: WrappedKey,
         recoveryWrap: WrappedKey,
-        keyVersion: Int
+        keyVersion: Int,
+        recoveryVerifierHash: String? = null,
+        recoveryVerifierSalt: String? = null,
+        recoveryVerifierIterations: Int? = null
     ): JSONObject = JSONObject()
         .put("account_id", accountId)
         .put("password_wrapped_dek", passwordWrap.wrappedBase64)
@@ -392,6 +435,13 @@ class SupabaseBackend(
         .put("recovery_kdf_iterations", recoveryWrap.iterations)
         .put("recovery_wrap_iv", recoveryWrap.ivBase64)
         .put("key_version", keyVersion)
+        .apply {
+            if (recoveryVerifierHash != null && recoveryVerifierSalt != null && recoveryVerifierIterations != null) {
+                put("recovery_verifier_hash", recoveryVerifierHash)
+                put("recovery_verifier_salt", recoveryVerifierSalt)
+                put("recovery_verifier_iterations", recoveryVerifierIterations)
+            }
+        }
 
     private fun fetchKeyWrapsLocked(s: Session): AppResult<AccountKeyBundle> {
         val path = "/rest/v1/key_wraps?account_id=eq.${enc(s.accountId)}&select=*"
@@ -491,9 +541,11 @@ class SupabaseBackend(
             val metadata = JSONObject().put("display_name", cleanName)
             val code = inviteCode?.trim().orEmpty()
             if (code.isNotEmpty()) metadata.put("invite_token", code)
+            val authSecret = CryptoEngine.deriveAuthSecret(password, cleanEmail, kdfIterations)
+            val wrapSecret = CryptoEngine.deriveDekWrappingSecret(password)
             val signUpBody = JSONObject()
                 .put("email", cleanEmail)
-                .put("password", password)
+                .put("password", authSecret)
                 .put("data", metadata)
             val signUp = rawRequest("POST", "/auth/v1/signup", signUpBody, null)
             val s: Session = when (signUp) {
@@ -509,7 +561,7 @@ class SupabaseBackend(
                         // No session in the sign-up response (should not
                         // happen with autoconfirm on): sign in directly.
                         val grant = JSONObject()
-                            .put("email", cleanEmail).put("password", password)
+                            .put("email", cleanEmail).put("password", authSecret)
                         when (val g = rawRequest(
                             "POST", "/auth/v1/token?grant_type=password", grant, null
                         )) {
@@ -529,18 +581,39 @@ class SupabaseBackend(
             }
             val dek = CryptoEngine.generateDek()
             val recoveryKey = CryptoEngine.generateRecoveryKey()
-            val pwWrap = CryptoEngine.wrapDekWithSecret(dek, password, kdfIterations)
+            val pwWrap = CryptoEngine.wrapDekWithSecret(dek, wrapSecret, kdfIterations)
             val recWrap = CryptoEngine.wrapDekWithSecret(
                 dek, CryptoEngine.normalizeRecoveryKey(recoveryKey), kdfIterations
             )
-            val row = keyWrapRow(s.accountId, pwWrap, recWrap, 1)
+            val verifierSalt = CryptoEngine.generateRandomBytes(16)
+            val verifierHash = CryptoEngine.deriveRecoveryVerifier(recoveryKey, verifierSalt, kdfIterations)
+            val rowWithVerifier = keyWrapRow(
+                accountId = s.accountId,
+                passwordWrap = pwWrap,
+                recoveryWrap = recWrap,
+                keyVersion = 1,
+                recoveryVerifierHash = verifierHash,
+                recoveryVerifierSalt = CryptoEngine.b64Encode(verifierSalt),
+                recoveryVerifierIterations = kdfIterations
+            )
             var insert = rawRequest(
-                "POST", "/rest/v1/key_wraps", row, s.accessToken,
+                "POST", "/rest/v1/key_wraps", rowWithVerifier, s.accessToken,
                 prefer = "resolution=merge-duplicates,return=minimal"
             )
+            // Graceful fallback while migration 0003 is not yet applied on the live DB.
+            if (insert is HttpOutcome.Err &&
+                insert.status in listOf(400, 404) &&
+                insert.rawBody.contains("recovery_verifier", ignoreCase = true)
+            ) {
+                val legacyRow = keyWrapRow(s.accountId, pwWrap, recWrap, 1)
+                insert = rawRequest(
+                    "POST", "/rest/v1/key_wraps", legacyRow, s.accessToken,
+                    prefer = "resolution=merge-duplicates,return=minimal"
+                )
+            }
             if (insert is HttpOutcome.Err && insert.error == AppError.NetworkOffline) {
                 insert = rawRequest(
-                    "POST", "/rest/v1/key_wraps", row, s.accessToken,
+                    "POST", "/rest/v1/key_wraps", rowWithVerifier, s.accessToken,
                     prefer = "resolution=merge-duplicates,return=minimal"
                 )
             }
@@ -561,13 +634,32 @@ class SupabaseBackend(
     ): AppResult<AuthSession> = withContext(Dispatchers.IO) {
         mutex.withLock {
             val cleanEmail = email.trim().lowercase()
-            val grant = JSONObject().put("email", cleanEmail).put("password", password)
+            val authSecret = CryptoEngine.deriveAuthSecret(password, cleanEmail, kdfIterations)
+            val wrapSecret = CryptoEngine.deriveDekWrappingSecret(password)
+            var usedLegacyAuth = false
             val s = when (val g = rawRequest(
-                "POST", "/auth/v1/token?grant_type=password", grant, null
+                "POST", "/auth/v1/token?grant_type=password",
+                JSONObject().put("email", cleanEmail).put("password", authSecret), null
             )) {
                 is HttpOutcome.Ok -> adoptAuthResponseLocked(g.body, cleanEmail)
                     ?: return@withLock AppResult.Err(AppError.ServerUnavailable)
-                is HttpOutcome.Err -> return@withLock AppResult.Err(g.error)
+                is HttpOutcome.Err -> if (g.error == AppError.WrongCredentials) {
+                    // H-11: transparent legacy fallback so existing accounts (e.g., main_admin)
+                    // continue signing in and migrate cleanly to separated auth/wrap secrets.
+                    when (val legacy = rawRequest(
+                        "POST", "/auth/v1/token?grant_type=password",
+                        JSONObject().put("email", cleanEmail).put("password", password), null
+                    )) {
+                        is HttpOutcome.Ok -> {
+                            usedLegacyAuth = true
+                            adoptAuthResponseLocked(legacy.body, cleanEmail)
+                                ?: return@withLock AppResult.Err(AppError.ServerUnavailable)
+                        }
+                        is HttpOutcome.Err -> return@withLock AppResult.Err(legacy.error)
+                    }
+                } else {
+                    return@withLock AppResult.Err(g.error)
+                }
             }
             val deviceId = when (val d = registerDeviceLocked(s, deviceName)) {
                 is AppResult.Ok -> d.value
@@ -581,8 +673,44 @@ class SupabaseBackend(
                 is AppResult.Ok -> b.value
                 is AppResult.Err -> return@withLock AppResult.Err(b.error)
             }
-            val dek = CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, password)
-                .getOrNull() ?: return@withLock AppResult.Err(AppError.EncryptionFailed)
+            var usedLegacyWrap = false
+            val dek = CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, wrapSecret).getOrNull()
+                ?: CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, password).getOrNull()?.also {
+                    usedLegacyWrap = true
+                }
+                ?: return@withLock AppResult.Err(AppError.EncryptionFailed)
+
+            // H-11: Safe migration from legacy raw-password auth/wrap with rollback on failure.
+            if (usedLegacyAuth || usedLegacyWrap) {
+                val patchPath = "/rest/v1/key_wraps?account_id=eq.${enc(s.accountId)}"
+                var nextVersion = bundle.keyVersion
+                var wrapUpdated = false
+                if (usedLegacyWrap) {
+                    val upgradedWrap = CryptoEngine.wrapDekWithSecret(dek, wrapSecret, kdfIterations)
+                    val patch = JSONObject()
+                        .put("password_wrapped_dek", upgradedWrap.wrappedBase64)
+                        .put("password_kdf_salt", upgradedWrap.saltBase64)
+                        .put("password_kdf_iterations", upgradedWrap.iterations)
+                        .put("password_wrap_iv", upgradedWrap.ivBase64)
+                        .put("key_version", bundle.keyVersion + 1)
+                    if (rawRequest("PATCH", patchPath, patch, s.accessToken, prefer = "return=minimal") is HttpOutcome.Ok) {
+                        wrapUpdated = true
+                        nextVersion = bundle.keyVersion + 1
+                    }
+                }
+                if (usedLegacyAuth && (!usedLegacyWrap || wrapUpdated)) {
+                    val authRes = rawRequest("PUT", "/auth/v1/user", JSONObject().put("password", authSecret), s.accessToken)
+                    if (authRes is HttpOutcome.Err && wrapUpdated) {
+                        val rollback = JSONObject()
+                            .put("password_wrapped_dek", bundle.passwordWrap.wrappedBase64)
+                            .put("password_kdf_salt", bundle.passwordWrap.saltBase64)
+                            .put("password_kdf_iterations", bundle.passwordWrap.iterations)
+                            .put("password_wrap_iv", bundle.passwordWrap.ivBase64)
+                            .put("key_version", nextVersion + 1)
+                        rawRequest("PATCH", patchPath, rollback, s.accessToken, prefer = "return=minimal")
+                    }
+                }
+            }
             AppResult.Ok(AuthSession(profile, deviceId, dek))
         }
     }
@@ -605,18 +733,36 @@ class SupabaseBackend(
             val recWrap = CryptoEngine.wrapDekWithSecret(
                 dek, CryptoEngine.normalizeRecoveryKey(recoveryKey), kdfIterations
             )
+            val verifierSalt = CryptoEngine.generateRandomBytes(16)
+            val verifierHash = CryptoEngine.deriveRecoveryVerifier(recoveryKey, verifierSalt, kdfIterations)
             val patch = JSONObject()
                 .put("recovery_wrapped_dek", recWrap.wrappedBase64)
                 .put("recovery_kdf_salt", recWrap.saltBase64)
                 .put("recovery_kdf_iterations", recWrap.iterations)
                 .put("recovery_wrap_iv", recWrap.ivBase64)
+                .put("recovery_verifier_hash", verifierHash)
+                .put("recovery_verifier_salt", CryptoEngine.b64Encode(verifierSalt))
+                .put("recovery_verifier_iterations", kdfIterations)
                 .put("key_version", bundle.keyVersion + 1)
-            when (val res = rawRequest(
+            var res = rawRequest(
                 "PATCH", "/rest/v1/key_wraps?account_id=eq.${enc(accountId)}",
                 patch, s.accessToken, prefer = "return=minimal"
-            )) {
+            )
+            if (res is HttpOutcome.Err &&
+                res.status in listOf(400, 404) &&
+                res.rawBody.contains("recovery_verifier", ignoreCase = true)
+            ) {
+                patch.remove("recovery_verifier_hash")
+                patch.remove("recovery_verifier_salt")
+                patch.remove("recovery_verifier_iterations")
+                res = rawRequest(
+                    "PATCH", "/rest/v1/key_wraps?account_id=eq.${enc(accountId)}",
+                    patch, s.accessToken, prefer = "return=minimal"
+                )
+            }
+            when (val out = res) {
                 is HttpOutcome.Ok -> AppResult.Ok(recoveryKey)
-                is HttpOutcome.Err -> AppResult.Err(res.error)
+                is HttpOutcome.Err -> AppResult.Err(out.error)
             }
         }
     }
@@ -640,10 +786,14 @@ class SupabaseBackend(
                 is AppResult.Ok -> b.value
                 is AppResult.Err -> return@withLock AppResult.Err(b.error)
             }
-            val dek = CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, currentPassword)
-                .getOrNull() ?: return@withLock AppResult.Err(AppError.WrongCurrentPassword)
+            val currentWrapSecret = CryptoEngine.deriveDekWrappingSecret(currentPassword)
+            val dek = CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, currentWrapSecret).getOrNull()
+                ?: CryptoEngine.unwrapDekWithSecret(bundle.passwordWrap, currentPassword).getOrNull()
+                ?: return@withLock AppResult.Err(AppError.WrongCurrentPassword)
             try {
-                val newWrap = CryptoEngine.wrapDekWithSecret(dek, newPassword, kdfIterations)
+                val newWrapSecret = CryptoEngine.deriveDekWrappingSecret(newPassword)
+                val newAuthSecret = CryptoEngine.deriveAuthSecret(newPassword, s.email, kdfIterations)
+                val newWrap = CryptoEngine.wrapDekWithSecret(dek, newWrapSecret, kdfIterations)
                 val patch = JSONObject()
                     .put("password_wrapped_dek", newWrap.wrappedBase64)
                     .put("password_kdf_salt", newWrap.saltBase64)
@@ -657,7 +807,7 @@ class SupabaseBackend(
                     is HttpOutcome.Err -> return@withLock AppResult.Err(res.error)
                     is HttpOutcome.Ok -> Unit
                 }
-                val authBody = JSONObject().put("password", newPassword)
+                val authBody = JSONObject().put("password", newAuthSecret)
                 when (val res = rawRequest("PUT", "/auth/v1/user", authBody, s.accessToken)) {
                     is HttpOutcome.Ok -> AppResult.Ok(Unit)
                     is HttpOutcome.Err -> {
@@ -685,12 +835,101 @@ class SupabaseBackend(
         email: String,
         recoveryKey: String,
         newPassword: String
-    ): AppResult<AuthSession> = AppResult.Err(
-        AppError.Validation(
-            "بازیابی رمز عبور با کلید بازیابی در نسخه ابری هنوز فعال نیست؛ " +
-                "کلید بازیابی را نگه دارید تا این مسیر با راه‌اندازی ایمیل سرور فعال شود."
+    ): AppResult<AuthSession> = withContext(Dispatchers.IO) {
+        val cleanEmail = email.trim().lowercase()
+        val normalizedKey = CryptoEngine.normalizeRecoveryKey(recoveryKey)
+        if (!cleanEmail.contains("@") || cleanEmail.length < 5) {
+            return@withContext AppResult.Err(AppError.Validation("لطفاً ایمیل معتبر وارد کنید."))
+        }
+        if (normalizedKey.length < 16) {
+            return@withContext AppResult.Err(AppError.WrongRecoveryKey)
+        }
+        if (newPassword.length < 8) {
+            return@withContext AppResult.Err(
+                AppError.Validation("رمز عبور جدید باید حداقل ۸ نویسه باشد.")
+            )
+        }
+
+        val prepareBody = JSONObject()
+            .put("action", "prepare")
+            .put("email", cleanEmail)
+        val prepareRes = mutex.withLock {
+            rawRequest("POST", "/functions/v1/recovery-reset", prepareBody, null)
+        }
+        val prepJson = when (prepareRes) {
+            is HttpOutcome.Ok -> parseJsonObject(prepareRes.body)
+            is HttpOutcome.Err -> return@withContext AppResult.Err(mapRecoveryResetError(prepareRes))
+        }
+
+        val verifierSaltB64 = prepJson.optString("verifier_salt")
+        val verifierIter = prepJson.optInt("verifier_iterations", kdfIterations)
+        val expectedKeyVersion = prepJson.optInt("key_version", 1)
+        val recWrap = WrappedKey(
+            wrappedBase64 = prepJson.optString("recovery_wrapped_dek"),
+            ivBase64 = prepJson.optString("recovery_wrap_iv"),
+            saltBase64 = prepJson.optString("recovery_kdf_salt"),
+            iterations = prepJson.optInt("recovery_kdf_iterations", kdfIterations)
         )
-    )
+        if (verifierSaltB64.isBlank() || recWrap.wrappedBase64.isBlank() || recWrap.saltBase64.isBlank()) {
+            return@withContext AppResult.Err(AppError.ServerUnavailable)
+        }
+
+        val verifierSalt = runCatching { CryptoEngine.b64Decode(verifierSaltB64) }.getOrNull()
+            ?: return@withContext AppResult.Err(AppError.ServerUnavailable)
+        val verifier = CryptoEngine.deriveRecoveryVerifier(normalizedKey, verifierSalt, verifierIter)
+
+        val newWrapSecret = CryptoEngine.deriveDekWrappingSecret(newPassword)
+        val newAuthSecret = CryptoEngine.deriveAuthSecret(newPassword, cleanEmail, kdfIterations)
+        // Unwrap DEK locally and re-wrap under domain-separated wrap secret; raw password, recovery key and DEK never leave device.
+        val dek = CryptoEngine.unwrapDekWithSecret(recWrap, normalizedKey)
+            .getOrNull() ?: return@withContext AppResult.Err(AppError.WrongRecoveryKey)
+        val newPwWrap = try {
+            CryptoEngine.wrapDekWithSecret(dek, newWrapSecret, kdfIterations)
+        } finally {
+            dek.fill(0)
+        }
+
+        val completeBody = JSONObject()
+            .put("action", "complete")
+            .put("email", cleanEmail)
+            .put("recovery_verifier", verifier)
+            .put("new_password", newAuthSecret)
+            .put("password_wrapped_dek", newPwWrap.wrappedBase64)
+            .put("password_kdf_salt", newPwWrap.saltBase64)
+            .put("password_kdf_iterations", newPwWrap.iterations)
+            .put("password_wrap_iv", newPwWrap.ivBase64)
+            .put("expected_key_version", expectedKeyVersion)
+
+        val completeRes = mutex.withLock {
+            rawRequest("POST", "/functions/v1/recovery-reset", completeBody, null)
+        }
+        when (completeRes) {
+            is HttpOutcome.Ok -> signIn(cleanEmail, newPassword, "گوشی اندروید")
+            is HttpOutcome.Err -> AppResult.Err(mapRecoveryResetError(completeRes))
+        }
+    }
+
+    private fun mapRecoveryResetError(err: HttpOutcome.Err): AppError {
+        val text = err.rawBody.lowercase()
+        return when {
+            err.status == 404 || "not_found" in text -> AppError.Validation(
+                "سرویس بازیابی رمز با کلید بازیابی روی سرور هنوز فعال نیست."
+            )
+            "recovery_not_enrolled" in text -> AppError.Validation(
+                "برای این حساب هنوز تأییدکننده کلید بازیابی روی سرور ثبت نشده است. " +
+                    "با رمز فعلی وارد شوید و کلید بازیابی را بازتولید کنید."
+            )
+            "invalid_recovery_key" in text -> AppError.WrongRecoveryKey
+            "rate_limited" in text || err.status == 429 -> AppError.RateLimited
+            "stale_key_version" in text -> AppError.Validation(
+                "نسخه کلید حساب تغییر کرده است؛ لطفاً دوباره تلاش کنید."
+            )
+            err.error == AppError.NetworkOffline -> AppError.NetworkOffline
+            else -> AppError.Validation(
+                "بازیابی رمز عبور با کلید بازیابی در حال حاضر فعال نیست یا ناموفق بود."
+            )
+        }
+    }
 
     override suspend fun requestEmailVerification(accountId: String): AppResult<Unit> =
         AppResult.Err(
@@ -892,7 +1131,18 @@ class SupabaseBackend(
         accountId: String,
         deviceId: String,
         envelopes: List<EncryptedEnvelope>
-    ): AppResult<List<EncryptedEnvelope>> = withContext(Dispatchers.IO) {
+    ): AppResult<List<EncryptedEnvelope>> = when (val typed = pushBatchTyped(accountId, deviceId, envelopes)) {
+        is AppResult.Ok -> AppResult.Ok(
+            typed.value.filterIsInstance<PushRowResult.Accepted>().map { it.stored }
+        )
+        is AppResult.Err -> AppResult.Err(typed.error)
+    }
+
+    override suspend fun pushBatchTyped(
+        accountId: String,
+        deviceId: String,
+        envelopes: List<EncryptedEnvelope>
+    ): AppResult<List<PushRowResult>> = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (envelopes.isEmpty()) return@withLock AppResult.Ok(emptyList())
             val s = when (val r = ensureSessionLocked(accountId)) {
@@ -911,9 +1161,17 @@ class SupabaseBackend(
             when (batch) {
                 is HttpOutcome.Ok -> {
                     val arr = parseJsonArray(batch.body)
-                    val out = mutableListOf<EncryptedEnvelope>()
-                    for (i in 0 until arr.length()) out.add(envelopeFromJson(arr.getJSONObject(i)))
-                    AppResult.Ok(out)
+                    val storedByKey = mutableMapOf<String, EncryptedEnvelope>()
+                    for (i in 0 until arr.length()) {
+                        val env = envelopeFromJson(arr.getJSONObject(i))
+                        storedByKey["${env.accountId}|${env.recordType}|${env.recordId}"] = env
+                    }
+                    val results = mine.map { env ->
+                        val stored = storedByKey["${env.accountId}|${env.recordType}|${env.recordId}"]
+                        if (stored != null) PushRowResult.Accepted(env, stored)
+                        else PushRowResult.RetryableFailure(env, AppError.ServerUnavailable)
+                    }
+                    AppResult.Ok(results)
                 }
                 is HttpOutcome.Err -> {
                     if (batch.error == AppError.DeviceRevoked ||
@@ -924,12 +1182,9 @@ class SupabaseBackend(
                     ) {
                         return@withLock AppResult.Err(batch.error)
                     }
-                    // Likely an anti-rollback rejection of one row:
-                    // retry row-by-row so one superseded record cannot
-                    // stall the whole outbox. A row the server rejects
-                    // as stale/rollback is treated as superseded (the
-                    // pull side reconciles); other errors surface.
-                    val accepted = mutableListOf<EncryptedEnvelope>()
+                    // Likely a single-row rejection (anti-rollback, check constraint, etc.):
+                    // retry row-by-row and return a strict typed outcome for EVERY row.
+                    val results = mutableListOf<PushRowResult>()
                     for (env in mine) {
                         val single = JSONArray().put(envelopeToJson(env, origin))
                         when (val one = rawArrayRequest(
@@ -938,24 +1193,25 @@ class SupabaseBackend(
                         )) {
                             is HttpOutcome.Ok -> {
                                 val arr = parseJsonArray(one.body)
-                                if (arr.length() > 0) {
-                                    accepted.add(envelopeFromJson(arr.getJSONObject(0)))
-                                } else {
-                                    accepted.add(env)
-                                }
+                                val stored = if (arr.length() > 0) envelopeFromJson(arr.getJSONObject(0)) else env
+                                results.add(PushRowResult.Accepted(env, stored))
                             }
                             is HttpOutcome.Err -> {
-                                if (one.error is AppError.Validation ||
-                                    one.error == AppError.Unauthorized
+                                val classified = classifyPushRowFailure(env, one)
+                                results.add(classified)
+                                if (classified is PushRowResult.RetryableFailure &&
+                                    (classified.error == AppError.DeviceRevoked ||
+                                        classified.error == AppError.Unauthorized ||
+                                        classified.error == AppError.NetworkOffline ||
+                                        classified.error == AppError.RateLimited)
                                 ) {
-                                    accepted.add(env)
-                                } else {
-                                    return@withLock AppResult.Err(one.error)
+                                    // Stop hammering the server on session/network failures; keep remaining rows untouched.
+                                    break
                                 }
                             }
                         }
                     }
-                    AppResult.Ok(accepted)
+                    AppResult.Ok(results)
                 }
             }
         }
@@ -977,7 +1233,7 @@ class SupabaseBackend(
                 "POST", projectUrl.trimEnd('/') + path, headers, payload.toString()
             )
             if (res.status in 200..299) HttpOutcome.Ok(res.status, res.body)
-            else HttpOutcome.Err(mapHttpError(res.status, res.body))
+            else HttpOutcome.Err(mapHttpError(res.status, res.body), res.status, res.body)
         } catch (e: IOException) {
             HttpOutcome.Err(AppError.NetworkOffline)
         } catch (e: Exception) {

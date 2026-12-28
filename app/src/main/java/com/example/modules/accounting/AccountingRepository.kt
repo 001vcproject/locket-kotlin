@@ -265,24 +265,27 @@ class AccountingRepository(
                     }
                     is SmsParseOutcome.NeedsReview -> {
                         val c = outcome.candidate
-                        c.bankIdHint?.let { foundBanks.add(it) }
-                        accountingDao.upsertReviewItem(
-                            ReviewQueueEntity(
-                                id = UUID.nameUUIDFromBytes(
-                                    "review|$accountId|${c.senderAddress}|${c.receivedAtMillis}|${c.extractedAmountRial}|${c.extractedBalanceRial}|${c.extractedTail}"
-                                        .toByteArray(Charsets.UTF_8)
-                                ).toString(),
-                                accountId = accountId,
-                                senderAddress = c.senderAddress,
-                                bankIdHint = c.bankIdHint,
-                                extractedAmountRial = c.extractedAmountRial,
-                                extractedBalanceRial = c.extractedBalanceRial,
-                                extractedTail = c.extractedTail,
-                                reasonFa = c.reasonFa,
-                                receivedAt = c.receivedAtMillis
+                        val existingSender = cachedSendersByAddr[c.senderAddress] ?: cachedSendersByAddr[sms.sender]
+                        if (existingSender?.status != "REJECTED") {
+                            c.bankIdHint?.let { foundBanks.add(it) }
+                            accountingDao.upsertReviewItem(
+                                ReviewQueueEntity(
+                                    id = UUID.nameUUIDFromBytes(
+                                        "review|$accountId|${c.senderAddress}|${c.receivedAtMillis}|${c.extractedAmountRial}|${c.extractedBalanceRial}|${c.extractedTail}"
+                                            .toByteArray(Charsets.UTF_8)
+                                    ).toString(),
+                                    accountId = accountId,
+                                    senderAddress = c.senderAddress,
+                                    bankIdHint = c.bankIdHint,
+                                    extractedAmountRial = c.extractedAmountRial,
+                                    extractedBalanceRial = c.extractedBalanceRial,
+                                    extractedTail = c.extractedTail,
+                                    reasonFa = c.reasonFa,
+                                    receivedAt = c.receivedAtMillis
+                                )
                             )
-                        )
-                        reviewed++
+                            reviewed++
+                        }
                     }
                     is SmsParseOutcome.Transaction -> {
                         val rawParsed = outcome.tx
@@ -688,9 +691,9 @@ class AccountingRepository(
         emitSyncRecord(SyncRecordSerializer.fromSender(updated))
         val visibleTxs = accountingDao.getTransactionsForSender(sender.accountId, sender.senderAddress)
             .filter { !it.pendingApproval }
-        // Discard never-approved rows first; approved rows below are only
-        // hidden, so this delete must not run after hiding them.
+        // Discard never-approved rows and queued review items for this rejected sender (H-05).
         accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
+        accountingDao.deleteReviewItemsForSender(sender.accountId, sender.senderAddress)
         if (visibleTxs.isNotEmpty()) {
             accountingDao.hideTransactionsForSender(sender.accountId, sender.senderAddress, now)
             visibleTxs.forEach { tx ->
@@ -716,7 +719,9 @@ class AccountingRepository(
         merchant: String = ""
     ) {
         val now = System.currentTimeMillis()
-        if (approveAsTransaction && amountRial != null && amountRial > 0L) {
+        val existingSender = accountingDao.findSender(item.accountId, item.senderAddress)
+        val isRejected = existingSender?.status == "REJECTED"
+        if (approveAsTransaction && !isRejected && amountRial != null && amountRial > 0L) {
             val bankId = item.bankIdHint ?: IranianBanks.UNKNOWN.id
             val bankAccount = findOrCreateBankAccount(item.accountId, bankId, item.extractedTail, now)
             val tx = BankTransactionEntity(
@@ -899,7 +904,14 @@ class AccountingRepository(
                 else -> null
             } ?: continue
             accountingDao.reassignTransactions(accountId, acc.id, target.id, target.bankId)
-            accountingDao.upsertBankAccount(acc.copy(deleted = true, hidden = true, updatedAt = now, version = acc.version + 1))
+            val deletedAcc = acc.copy(deleted = true, hidden = true, updatedAt = now, version = acc.version + 1)
+            accountingDao.upsertBankAccount(deletedAcc)
+            emitSyncRecord(SyncRecordSerializer.fromBankAccount(deletedAcc))
+            accountingDao.getAccountTransactionsOnce(accountId, target.id)
+                .filter { it.updatedAt <= now }
+                .forEach { tx ->
+                    emitSyncRecord(SyncRecordSerializer.fromTransaction(tx))
+                }
         }
     }
 

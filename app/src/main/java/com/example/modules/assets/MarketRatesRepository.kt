@@ -69,8 +69,10 @@ class MarketRatesRepository(
         _status.value = _status.value.copy(isRefreshing = true, errorFa = null)
         when (val res = fetcher(now)) {
             is AppResult.Ok -> {
-                if (res.value.isNotEmpty()) {
-                    assetsDao.upsertMarketRates(res.value)
+                val cachedByKey = cached.associateBy { it.assetKey }
+                val accepted = filterPlausibleRates(res.value, cachedByKey, now)
+                if (accepted.isNotEmpty()) {
+                    assetsDao.upsertMarketRates(accepted)
                     _status.value = MarketRatesStatus(
                         isRefreshing = false,
                         lastFetchedAt = now,
@@ -106,6 +108,25 @@ class MarketRatesRepository(
         const val MIN_AUTO_REFRESH_INTERVAL_MS = 15 * 60_000L // 15 minutes
         const val MIN_MANUAL_REFRESH_COOLDOWN_MS = 30_000L // 30 seconds
         const val STALE_THRESHOLD_MS = 60 * 60_000L // 60 minutes
+        private const val MAX_PLAUSIBLE_JUMP_WINDOW_MS = 7L * 24 * 60 * 60_000L
+        private const val MAX_PLAUSIBLE_JUMP_RATIO = 0.60
+
+        fun isItemStale(rate: MarketRateEntity, nowMillis: Long = System.currentTimeMillis()): Boolean =
+            (nowMillis - rate.fetchedAt) > STALE_THRESHOLD_MS
+
+        internal fun filterPlausibleRates(
+            incoming: List<MarketRateEntity>,
+            cachedByKey: Map<String, MarketRateEntity>,
+            nowMillis: Long
+        ): List<MarketRateEntity> = incoming.filter { rate ->
+            if (rate.priceRial <= 0L) return@filter false
+            val prev = cachedByKey[rate.assetKey] ?: return@filter true
+            if (prev.priceRial <= 0L || (nowMillis - prev.fetchedAt) > MAX_PLAUSIBLE_JUMP_WINDOW_MS) {
+                return@filter true
+            }
+            val ratio = kotlin.math.abs(rate.priceRial - prev.priceRial).toDouble() / prev.priceRial.toDouble()
+            ratio <= MAX_PLAUSIBLE_JUMP_RATIO
+        }
 
         internal fun shouldFetch(
             lastFetchedAt: Long?,

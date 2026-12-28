@@ -231,11 +231,13 @@ class SupabaseBackendTest {
             EncryptedEnvelope(uid, "note", "r1", "Y3Q=", "aXY=", 2L, 2000L, false, deviceId),
             EncryptedEnvelope(uid, "note", "r2", "Y3Q=", "aXY=", 1L, 2000L, false, deviceId)
         )
-        val res = b.pushBatch(uid, deviceId, envs)
-        assertTrue(res is AppResult.Ok)
-        val accepted = (res as AppResult.Ok).value
-        assertEquals(2, accepted.size)
-        assertEquals(42L, accepted[0].serverSeq)
+        val typed = b.pushBatchTyped(uid, deviceId, envs)
+        assertTrue(typed is AppResult.Ok)
+        val rows = (typed as AppResult.Ok).value
+        assertEquals(2, rows.size)
+        assertTrue(rows[0] is com.example.core.account.PushRowResult.Accepted)
+        assertEquals(42L, (rows[0] as com.example.core.account.PushRowResult.Accepted).stored.serverSeq)
+        assertTrue(rows[1] is com.example.core.account.PushRowResult.Superseded)
     }
 
     @Test
@@ -287,7 +289,7 @@ class SupabaseBackendTest {
         assertTrue(b.requestEmailPasswordReset("a@example.test") is AppResult.Err)
         assertTrue(b.requestEmailVerification(uid) is AppResult.Err)
         val reset = b.resetPasswordWithRecoveryKey(
-            "a@example.test", "XXXX", "new-password-1"
+            "a@example.test", "ABCD-EFGH-JKLM-NPQR-STUV-WXYZ-2345-6789", "new-password-1"
         )
         assertTrue(reset is AppResult.Err)
         assertTrue(

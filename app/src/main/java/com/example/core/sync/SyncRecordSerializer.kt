@@ -23,6 +23,20 @@ object SyncRecordSerializer {
     const val TYPE_VAULT_ITEM = "vault_item"
     const val TYPE_OTHER_ASSET = "other_asset"
 
+    /** Canonical list of every client sync record type (must match Supabase check constraint). */
+    val ALL_RECORD_TYPES: List<String> = listOf(
+        TYPE_BANK_SENDER,
+        TYPE_BANK_ACCOUNT,
+        TYPE_BANK_TRANSACTION,
+        TYPE_CATEGORY,
+        TYPE_NOTE,
+        TYPE_REMINDER,
+        TYPE_DEBT,
+        TYPE_DEBT_PAYMENT,
+        TYPE_VAULT_ITEM,
+        TYPE_OTHER_ASSET
+    )
+
     fun fromSender(e: BankSenderEntity): PlainSyncRecord = PlainSyncRecord(
         accountId = e.accountId,
         recordType = TYPE_BANK_SENDER,

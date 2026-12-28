@@ -46,7 +46,8 @@ data class LocketSettings(
     val batteryGuideConfirmed: Boolean = false,
     val xiaomiAutostartConfirmed: Boolean = false,
     val activeAccountId: String? = null,
-    val activeDeviceId: String? = null
+    val activeDeviceId: String? = null,
+    val otherAssetsReseededV1: Boolean = false
 ) {
     /** Convenience flag retained for syncable boolean serialization. */
     val darkTheme: Boolean get() = themeMode == AppThemeMode.DARK
@@ -99,7 +100,8 @@ class AppSettingsStore(context: Context) {
             batteryGuideConfirmed = prefs.getBoolean("device_battery_ok", false),
             xiaomiAutostartConfirmed = prefs.getBoolean("device_xiaomi_ok", false),
             activeAccountId = prefs.getString("device_active_account", null),
-            activeDeviceId = prefs.getString("device_active_device", null)
+            activeDeviceId = prefs.getString("device_active_device", null),
+            otherAssetsReseededV1 = prefs.getBoolean("device_other_assets_reseeded_v1", false)
         )
     }
 
@@ -129,6 +131,7 @@ class AppSettingsStore(context: Context) {
             .putBoolean("device_xiaomi_ok", next.xiaomiAutostartConfirmed)
             .putString("device_active_account", next.activeAccountId)
             .putString("device_active_device", next.activeDeviceId)
+            .putBoolean("device_other_assets_reseeded_v1", next.otherAssetsReseededV1)
             .apply()
         _settings.value = next
     }

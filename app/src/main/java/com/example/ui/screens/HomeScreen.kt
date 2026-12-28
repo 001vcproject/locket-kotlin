@@ -210,23 +210,12 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(Color(0xFF7DD3FC))
-                            )
-                            Text(
-                                "موجودی کل حساب‌ها",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.80f),
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                        Text(
+                            "موجودی کل حساب‌ها",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.82f),
+                            fontWeight = FontWeight.Medium
+                        )
                         IconButton(onClick = { showRoundingInfo = true }) {
                             Icon(
                                 Icons.Rounded.Info,
@@ -270,14 +259,14 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                             color = Color.White.copy(alpha = 0.85f)
                         )
                     }
-                    Spacer(Modifier.height(18.dp))
+                    Spacer(Modifier.height(16.dp))
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         MiniSummaryPill(
                             label = "واریز این ماه",
                             icon = Icons.Rounded.ArrowDownward,
                             rial = monthInRial,
                             hideAmounts = settings.hideAmounts,
-                            color = Color(0xFF6EE7B7),
+                            color = Color.White,
                             onDarkHero = true,
                             modifier = Modifier.weight(1f)
                         )
@@ -286,19 +275,19 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                             icon = Icons.Rounded.ArrowUpward,
                             rial = monthOutRial,
                             hideAmounts = settings.hideAmounts,
-                            color = Color(0xFFFDA4AF),
+                            color = Color.White.copy(alpha = 0.90f),
                             onDarkHero = true,
                             modifier = Modifier.weight(1f)
                         )
                     }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(12.dp))
                     if (!settings.hideAmounts && (monthInRial > 0L || monthOutRial > 0L)) {
                         LocketRatioBar(
                             primaryValue = monthInRial,
                             secondaryValue = monthOutRial,
-                            primaryColor = Color(0xFF6EE7B7),
-                            secondaryColor = Color(0xFFFDA4AF),
-                            height = 6.dp,
+                            primaryColor = Color.White.copy(alpha = 0.90f),
+                            secondaryColor = Color.White.copy(alpha = 0.36f),
+                            height = 5.dp,
                             trackColor = Color.White.copy(alpha = 0.14f)
                         )
                         Spacer(Modifier.height(10.dp))
@@ -320,7 +309,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                             rial = monthNetRial,
                             hideAmounts = settings.hideAmounts,
                             showSign = true,
-                            color = if (monthNetRial >= 0) Color(0xFF6EE7B7) else Color(0xFFFDA4AF),
+                            color = Color.White,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                     }
@@ -328,7 +317,42 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
             }
         }
 
-        // Liquid Quick Actions Strip
+        // Needs Attention directly below total balance when actionable
+        if (attentionItems.isNotEmpty()) {
+            item {
+                LocketSectionHeader(
+                    title = "نیازمند توجه شما",
+                    count = attentionItems.size,
+                    accentColor = glass.warningColor
+                )
+            }
+            item {
+                AnimatedEntrance(delayMs = 80) {
+                    GroupedListCard {
+                        attentionItems.forEachIndexed { idx, item ->
+                            val tone = if (item.isUrgent) glass.warningColor else MaterialTheme.colorScheme.primary
+                            LocketListRow(
+                                title = item.title,
+                                subtitle = item.subtitle,
+                                badgeText = if (item.isUrgent) "فوری" else null,
+                                badgeTint = tone,
+                                leading = {
+                                    LocketIconTile(
+                                        icon = if (item.isUrgent) Icons.Rounded.PriorityHigh else Icons.Rounded.Schedule,
+                                        tint = tone
+                                    )
+                                },
+                                showChevron = true,
+                                onClick = { vm.navigate(item.targetRoute) }
+                            )
+                            if (idx < attentionItems.lastIndex) LocketListDivider()
+                        }
+                    }
+                }
+            }
+        }
+
+        // Quick Actions Strip
         item {
             AnimatedEntrance(delayMs = 100) {
                 Row(
@@ -377,7 +401,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
 
         // «نرخ روز» live market rates card (TGJU)
         item(key = "home_daily_rates") {
-            AnimatedEntrance(delayMs = 115) {
+            AnimatedEntrance(delayMs = 120) {
                 DailyRatesCard(
                     rates = marketRates,
                     status = marketRatesStatus,
@@ -391,7 +415,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
 
         if (trendPoints.size >= 2 && !settings.hideAmounts) {
             item {
-                AnimatedEntrance(delayMs = 130) {
+                AnimatedEntrance(delayMs = 135) {
                     GlassCard {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -429,41 +453,6 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Attention List inside one cohesive grouped card
-        if (attentionItems.isNotEmpty()) {
-            item {
-                LocketSectionHeader(
-                    title = "نیازمند توجه شما",
-                    count = attentionItems.size,
-                    accentColor = glass.warningColor
-                )
-            }
-            item {
-                AnimatedEntrance(delayMs = 135) {
-                    GroupedListCard {
-                        attentionItems.forEachIndexed { idx, item ->
-                            val tone = if (item.isUrgent) glass.warningColor else MaterialTheme.colorScheme.primary
-                            LocketListRow(
-                                title = item.title,
-                                subtitle = item.subtitle,
-                                badgeText = if (item.isUrgent) "فوری" else null,
-                                badgeTint = tone,
-                                leading = {
-                                    LocketIconTile(
-                                        icon = if (item.isUrgent) Icons.Rounded.PriorityHigh else Icons.Rounded.Schedule,
-                                        tint = tone
-                                    )
-                                },
-                                showChevron = true,
-                                onClick = { vm.navigate(item.targetRoute) }
-                            )
-                            if (idx < attentionItems.lastIndex) LocketListDivider()
                         }
                     }
                 }

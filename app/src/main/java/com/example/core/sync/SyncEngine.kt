@@ -40,8 +40,27 @@ data class SyncCycleResult(
     val pushedCount: Int,
     val pulledRecords: List<PlainSyncRecord>,
     val quarantined: List<QuarantinedRecord>,
-    val error: AppError? = null
+    val error: AppError? = null,
+    val appliedCount: Int = 0,
+    val supersededEnvelopes: List<EncryptedEnvelope> = emptyList(),
+    val permanentFailures: List<QuarantinedRecord> = emptyList()
 )
+
+/**
+ * Callback invoked per pulled page so records and the pull watermark commit
+ * atomically inside a single SQLite transaction (C-03).
+ */
+fun interface SyncPageApplier {
+    suspend fun applyPageAndCommitCursor(
+        accountId: String,
+        items: List<Pair<Long, PlainSyncRecord>>,
+        previousSeqCursor: Long,
+        previousWatermark: Long,
+        previousSeenSeqs: Set<Long>,
+        minDecryptFailedSeq: Long?,
+        nowMillis: Long
+    ): SyncRecordApplier.PageApplyResult
+}
 
 /** Persistent storage abstraction for encrypted sync outbox, quarantine, and pull watermark. */
 interface SyncOutboxStore {
@@ -52,6 +71,7 @@ interface SyncOutboxStore {
     suspend fun countOutbox(accountId: String): Int
 
     suspend fun upsertQuarantine(accountId: String, record: QuarantinedRecord)
+    suspend fun deleteQuarantine(accountId: String, recordType: String, recordId: String) {}
     suspend fun getQuarantined(accountId: String): List<QuarantinedRecord>
     suspend fun countQuarantined(accountId: String): Int
 
@@ -133,6 +153,10 @@ class RoomSyncOutboxStore(
                 timestamp = record.timestamp
             )
         )
+    }
+
+    override suspend fun deleteQuarantine(accountId: String, recordType: String, recordId: String) {
+        syncDaoProvider()?.deleteQuarantineItem(accountId, recordType, recordId)
     }
 
     override suspend fun getQuarantined(accountId: String): List<QuarantinedRecord> =
@@ -233,6 +257,10 @@ class InMemorySyncOutboxStore : SyncOutboxStore {
 
     override suspend fun upsertQuarantine(accountId: String, record: QuarantinedRecord) {
         quarantine["$accountId|${record.recordType}|${record.recordId}"] = accountId to record
+    }
+
+    override suspend fun deleteQuarantine(accountId: String, recordType: String, recordId: String) {
+        quarantine.remove("$accountId|$recordType|$recordId")
     }
 
     override suspend fun getQuarantined(accountId: String): List<QuarantinedRecord> =
@@ -346,9 +374,14 @@ class SyncEngine(
     }
 
     /**
-     * Drains the persistent outbox in bounded batches against [remoteStore] (mock local today,
-     * Supabase later) and pulls + decrypts remote updates since the persisted watermark,
-     * quarantining any unreadable ciphertext without stalling sync.
+     * Drains the persistent outbox in bounded batches against [remoteStore] using
+     * typed per-row results (C-02) and pulls + decrypts remote updates since the
+     * persisted watermark, committing each page and its cursor atomically (C-03).
+     *
+     * When a push returns [PushRowResult.Superseded], the outbox row is kept
+     * intact; after pulling the winning remote record, [onResolveSuperseded] may
+     * return merged records bumped above the remote version so the engine retries
+     * and converges across devices.
      */
     suspend fun syncOnce(
         accountId: String,
@@ -356,7 +389,13 @@ class SyncEngine(
         dek: ByteArray,
         isOnWifi: Boolean,
         wifiOnly: Boolean,
-        force: Boolean = false
+        force: Boolean = false,
+        pageApplier: SyncPageApplier? = null,
+        onResolveSuperseded: (suspend (
+            accountId: String,
+            superseded: List<EncryptedEnvelope>,
+            remoteRecords: List<PlainSyncRecord>
+        ) -> List<PlainSyncRecord>)? = null
     ): SyncCycleResult {
         val now = System.currentTimeMillis()
         if (wifiOnly && !isOnWifi && !force && isCloudConfigured) {
@@ -369,79 +408,122 @@ class SyncEngine(
 
         updateStatus(accountId, SyncStateKind.SYNCING)
         var totalPushed = 0
+        var totalApplied = 0
+        val supersededEnvelopes = mutableListOf<EncryptedEnvelope>()
+        val permanentFailures = mutableListOf<QuarantinedRecord>()
+        val pulledPlain = mutableListOf<PlainSyncRecord>()
+        var lastError: AppError? = null
 
-        // Push in bounded batches from persistent outbox
-        while (true) {
-            val batch = outboxStore.getOutboxBatch(accountId, batchSize)
-            if (batch.isEmpty()) break
-            when (val res = remoteStore.pushBatch(accountId, deviceId, batch)) {
-                is AppResult.Ok -> {
-                    // T14: Delete ONLY if the outbox row still holds the exact version we just pushed
-                    // so concurrent newer local edits are never wiped!
-                    var deletedAny = false
-                    for (env in batch) {
-                        val deleted = outboxStore.deleteOutboxIfVersion(
-                            env.accountId, env.recordType, env.recordId, env.version
-                        )
-                        if (deleted > 0) deletedAny = true
+        suspend fun drainPushPhase(): AppError? {
+            val skippedKeys = mutableSetOf<String>()
+            var safetyLoops = 0
+            while (safetyLoops < 200) {
+                safetyLoops++
+                val fetchLimit = (batchSize + skippedKeys.size).coerceAtLeast(batchSize)
+                val all = outboxStore.getOutboxBatch(accountId, fetchLimit)
+                val batch = all.filter { "${it.recordType}|${it.recordId}" !in skippedKeys }.take(batchSize)
+                if (batch.isEmpty()) break
+
+                when (val res = remoteStore.pushBatchTyped(accountId, deviceId, batch)) {
+                    is AppResult.Ok -> {
+                        var madeProgress = false
+                        var retryError: AppError? = null
+                        for (row in res.value) {
+                            val env = row.envelope
+                            val key = "${env.recordType}|${env.recordId}"
+                            when (row) {
+                                is PushRowResult.Accepted -> {
+                                    val deleted = outboxStore.deleteOutboxIfVersion(
+                                        env.accountId, env.recordType, env.recordId, env.version
+                                    )
+                                    outboxStore.deleteQuarantine(env.accountId, env.recordType, env.recordId)
+                                    if (deleted > 0) madeProgress = true
+                                    totalPushed++
+                                }
+                                is PushRowResult.Superseded -> {
+                                    // C-02: NEVER delete on superseded! Keep in outbox so pull+merge+bump can reconcile.
+                                    supersededEnvelopes.add(env)
+                                    skippedKeys.add(key)
+                                    madeProgress = true
+                                }
+                                is PushRowResult.PermanentFailure -> {
+                                    // C-02: Keep visible in quarantine AND keep in outbox (never silently drop).
+                                    val q = QuarantinedRecord(
+                                        recordType = env.recordType,
+                                        recordId = env.recordId,
+                                        reasonFa = row.error.userMessageFa,
+                                        timestamp = now
+                                    )
+                                    outboxStore.upsertQuarantine(accountId, q)
+                                    permanentFailures.add(q)
+                                    skippedKeys.add(key)
+                                    lastError = row.error
+                                    madeProgress = true
+                                }
+                                is PushRowResult.RetryableFailure -> {
+                                    // C-02: Keep in outbox and back off.
+                                    retryError = row.error
+                                    break
+                                }
+                            }
+                        }
+                        if (retryError != null) return retryError
+                        if (!madeProgress) break
                     }
-                    totalPushed += res.value.size
-                    if (!deletedAny && batch.isNotEmpty()) break // Avoid infinite loop if every row advanced concurrently
-                }
-                is AppResult.Err -> {
-                    backoffAttempts++
-                    nextAllowedAttemptAt = now + computeBackoffMs(backoffAttempts)
-                    updateStatus(accountId, SyncStateKind.FAILED_RETRY, res.error.userMessageFa)
-                    return SyncCycleResult(totalPushed, emptyList(), outboxStore.getQuarantined(accountId), res.error)
+                    is AppResult.Err -> return res.error
                 }
             }
+            return null
         }
 
-        // Pull and decrypt remote records using paginated monotonic serverSeq cursor (T14).
-        // M-04 commit-order gaps: server_seq is allocated by a sequence
-        // before commit, so a record with seq 11 can become visible while
-        // seq 10 is still in flight; advancing the cursor straight to 11
-        // would lose seq 10 forever. Each pull therefore re-reads an
-        // overlap window behind the stored cursor. Re-delivered records
-        // are harmless: the applier treats an identical version/timestamp
-        // as a no-op. (A gap wider than the overlap window — more than
-        // PULL_OVERLAP_SEQ newer records committed before the next sync —
-        // can still be missed; closing that fully needs a server-side
-        // commit timestamp, deferred with the Supabase connection.)
-        var watermark = outboxStore.getLastPulledAt(accountId)
-        val storedSeqCursor = outboxStore.getLastPulledSeq(accountId)
-        var seqCursor = storedSeqCursor
-        var pullCursor = pullStartSeq(storedSeqCursor)
-        val seenSeqs = outboxStore.getRecentPulledSeqs(accountId).toMutableSet()
-        val pulledPlain = mutableListOf<PlainSyncRecord>()
-        var pageLoops = 0
-        while (pageLoops < 400) {
-            pageLoops++
-            when (val pullRes = remoteStore.pullSinceSeq(accountId, deviceId, pullCursor, batchSize)) {
-                is AppResult.Ok -> {
-                    val page = pullRes.value
-                    if (page.isEmpty()) break
-                    var advanced = false
-                    for (env in page) {
-                        // M-04: already-delivered seqs inside the overlap
-                        // window are skipped; only missing (gap) records
-                        // and genuinely new ones are surfaced.
-                        if (env.serverSeq > 0L && env.serverSeq in seenSeqs) {
+        val pushErr = drainPushPhase()
+        if (pushErr != null) {
+            backoffAttempts++
+            nextAllowedAttemptAt = now + computeBackoffMs(backoffAttempts)
+            updateStatus(accountId, SyncStateKind.FAILED_RETRY, pushErr.userMessageFa)
+            return SyncCycleResult(
+                totalPushed, emptyList(), outboxStore.getQuarantined(accountId),
+                pushErr, appliedCount = 0,
+                supersededEnvelopes = supersededEnvelopes,
+                permanentFailures = permanentFailures
+            )
+        }
+
+        // Pull phase with atomic page commit + overlap window (C-03, M-04)
+        suspend fun runPullPhase(): AppError? {
+            var watermark = outboxStore.getLastPulledAt(accountId)
+            var committedSeqCursor = outboxStore.getLastPulledSeq(accountId)
+            var pullCursor = pullStartSeq(committedSeqCursor)
+            val seenSeqs = outboxStore.getRecentPulledSeqs(accountId).toMutableSet()
+            var pageLoops = 0
+            while (pageLoops < 400) {
+                pageLoops++
+                when (val pullRes = remoteStore.pullSinceSeq(accountId, deviceId, pullCursor, batchSize)) {
+                    is AppResult.Ok -> {
+                        val page = pullRes.value
+                        if (page.isEmpty()) break
+                        var advancedReadCursor = false
+                        var minDecryptFailedSeq: Long? = null
+                        val pageItems = mutableListOf<Pair<Long, PlainSyncRecord>>()
+                        var pageMaxSeq = committedSeqCursor
+                        var pageMaxWatermark = watermark
+                        val pageDecryptedSeqs = mutableSetOf<Long>()
+
+                        for (env in page) {
                             if (env.serverSeq > pullCursor) {
                                 pullCursor = env.serverSeq
-                                advanced = true
+                                advancedReadCursor = true
                             }
-                            continue
-                        }
-                        if (env.serverSeq > 0L) seenSeqs.add(env.serverSeq)
-                        val decrypted = CryptoEngine.decryptString(
-                            CipherPayload(env.ciphertextBase64, env.ivBase64),
-                            dek
-                        )
-                        when (decrypted) {
-                            is AppResult.Ok -> {
-                                pulledPlain.add(
-                                    PlainSyncRecord(
+                            if (env.serverSeq > 0L && env.serverSeq in seenSeqs) {
+                                continue
+                            }
+                            val decrypted = CryptoEngine.decryptString(
+                                CipherPayload(env.ciphertextBase64, env.ivBase64),
+                                dek
+                            )
+                            when (decrypted) {
+                                is AppResult.Ok -> {
+                                    val plain = PlainSyncRecord(
                                         accountId = env.accountId,
                                         recordType = env.recordType,
                                         recordId = env.recordId,
@@ -451,51 +533,122 @@ class SyncEngine(
                                         deleted = env.deleted,
                                         originDeviceId = env.originDeviceId
                                     )
-                                )
+                                    pageItems.add(env.serverSeq to plain)
+                                    if (env.serverSeq > 0L) {
+                                        pageDecryptedSeqs.add(env.serverSeq)
+                                        if (env.serverSeq > pageMaxSeq) pageMaxSeq = env.serverSeq
+                                    }
+                                    if (env.updatedAt > pageMaxWatermark) pageMaxWatermark = env.updatedAt
+                                }
+                                is AppResult.Err -> {
+                                    // C-03: Quarantine visibly, NEVER mark seen, and clamp committed cursor before this seq!
+                                    val q = QuarantinedRecord(
+                                        recordType = env.recordType,
+                                        recordId = env.recordId,
+                                        reasonFa = "این رکورد با کلید فعلی رمزگشایی نشد و قرنطینه گردید.",
+                                        timestamp = now
+                                    )
+                                    outboxStore.upsertQuarantine(accountId, q)
+                                    if (env.serverSeq > 0L) {
+                                        minDecryptFailedSeq = minDecryptFailedSeq?.let { minOf(it, env.serverSeq) }
+                                            ?: env.serverSeq
+                                    }
+                                    SafeLogger.w("Sync", "Quarantined unreadable record type=${env.recordType}")
+                                }
                             }
-                            is AppResult.Err -> {
-                                val q = QuarantinedRecord(
-                                    recordType = env.recordType,
-                                    recordId = env.recordId,
-                                    reasonFa = "این رکورد با کلید فعلی رمزگشایی نشد و قرنطینه گردید.",
-                                    timestamp = now
-                                )
-                                outboxStore.upsertQuarantine(accountId, q)
-                                SafeLogger.w("Sync", "Quarantined unreadable record type=${env.recordType}")
+                        }
+
+                        if (pageApplier != null) {
+                            val pageRes = pageApplier.applyPageAndCommitCursor(
+                                accountId = accountId,
+                                items = pageItems,
+                                previousSeqCursor = committedSeqCursor,
+                                previousWatermark = watermark,
+                                previousSeenSeqs = seenSeqs,
+                                minDecryptFailedSeq = minDecryptFailedSeq,
+                                nowMillis = now
+                            )
+                            pageRes.failedRecords.forEach { outboxStore.upsertQuarantine(accountId, it) }
+                            if (pageRes.fatalError != null) {
+                                return AppError.ServerUnavailable
                             }
+                            totalApplied += pageRes.appliedCount
+                            pulledPlain.addAll(pageItems.filter { it.first == 0L || it.first in pageRes.succeededSeqs }.map { it.second })
+                            seenSeqs.addAll(pageRes.succeededSeqs)
+                            committedSeqCursor = outboxStore.getLastPulledSeq(accountId)
+                            watermark = outboxStore.getLastPulledAt(accountId)
+                        } else {
+                            // No DB transaction applier provided: still NEVER advance past decrypt failures
+                            pulledPlain.addAll(pageItems.map { it.second })
+                            seenSeqs.addAll(pageDecryptedSeqs)
+                            committedSeqCursor = minDecryptFailedSeq
+                                ?.let { minOf(pageMaxSeq, (it - 1L).coerceAtLeast(committedSeqCursor)) }
+                                ?: pageMaxSeq
+                            watermark = pageMaxWatermark
+                            val windowStart = pullStartSeq(committedSeqCursor)
+                            outboxStore.setPullState(
+                                accountId, committedSeqCursor, watermark,
+                                seenSeqs.filter { it > windowStart }.toSet()
+                            )
                         }
-                        if (env.updatedAt > watermark) {
-                            watermark = env.updatedAt
-                        }
-                        if (env.serverSeq > pullCursor) {
-                            pullCursor = env.serverSeq
-                            advanced = true
-                        }
-                        if (env.serverSeq > seqCursor) {
-                            seqCursor = env.serverSeq
-                        }
+                        if (page.size < batchSize || !advancedReadCursor) break
                     }
-                    // Keep only seqs still inside the overlap window.
-                    val windowStart = pullStartSeq(seqCursor)
-                    outboxStore.setPullState(
-                        accountId, seqCursor, watermark,
-                        seenSeqs.filter { it > windowStart }.toSet()
-                    )
-                    if (page.size < batchSize || !advanced) break
+                    is AppResult.Err -> return pullRes.error
                 }
-                is AppResult.Err -> {
+            }
+            return null
+        }
+
+        val pullErr = runPullPhase()
+        if (pullErr != null) {
+            backoffAttempts++
+            nextAllowedAttemptAt = now + computeBackoffMs(backoffAttempts)
+            updateStatus(accountId, SyncStateKind.FAILED_RETRY, pullErr.userMessageFa)
+            return SyncCycleResult(
+                totalPushed, pulledPlain, outboxStore.getQuarantined(accountId),
+                pullErr, appliedCount = totalApplied,
+                supersededEnvelopes = supersededEnvelopes,
+                permanentFailures = permanentFailures
+            )
+        }
+
+        // C-02: Reconcile any superseded pushes by merging against pulled remote state,
+        // bumping version strictly above remote, re-enqueueing, and pushing again.
+        if (supersededEnvelopes.isNotEmpty() && onResolveSuperseded != null) {
+            val resolved = onResolveSuperseded(accountId, supersededEnvelopes.toList(), pulledPlain.toList())
+            if (resolved.isNotEmpty()) {
+                supersededEnvelopes.clear()
+                resolved.forEach { enqueueEncrypted(it, dek, deviceId) }
+                val retryPushErr = drainPushPhase()
+                if (retryPushErr != null) {
                     backoffAttempts++
                     nextAllowedAttemptAt = now + computeBackoffMs(backoffAttempts)
-                    updateStatus(accountId, SyncStateKind.FAILED_RETRY, pullRes.error.userMessageFa)
-                    return SyncCycleResult(totalPushed, pulledPlain, outboxStore.getQuarantined(accountId), pullRes.error)
+                    updateStatus(accountId, SyncStateKind.FAILED_RETRY, retryPushErr.userMessageFa)
+                    return SyncCycleResult(
+                        totalPushed, pulledPlain, outboxStore.getQuarantined(accountId),
+                        retryPushErr, appliedCount = totalApplied,
+                        supersededEnvelopes = supersededEnvelopes,
+                        permanentFailures = permanentFailures
+                    )
                 }
             }
         }
+
         backoffAttempts = 0
         nextAllowedAttemptAt = 0L
-        val finalKind = if (isCloudConfigured) SyncStateKind.MOCK_UP_TO_DATE else SyncStateKind.LOCAL_MODE
-        updateStatus(accountId, finalKind)
-        return SyncCycleResult(totalPushed, pulledPlain, outboxStore.getQuarantined(accountId))
+        val finalKind = when {
+            lastError != null -> SyncStateKind.FAILED_RETRY
+            isCloudConfigured -> SyncStateKind.MOCK_UP_TO_DATE
+            else -> SyncStateKind.LOCAL_MODE
+        }
+        updateStatus(accountId, finalKind, lastError?.userMessageFa)
+        return SyncCycleResult(
+            totalPushed, pulledPlain, outboxStore.getQuarantined(accountId),
+            error = lastError,
+            appliedCount = totalApplied,
+            supersededEnvelopes = supersededEnvelopes,
+            permanentFailures = permanentFailures
+        )
     }
 
     suspend fun pendingCount(accountId: String): Int = outboxStore.countOutbox(accountId)

@@ -90,6 +90,49 @@ object CryptoEngine {
     fun hashSecret(secret: String, salt: ByteArray, iterations: Int = 60_000): String =
         b64Encode(deriveKey(secret, salt, iterations))
 
+    /**
+     * C-04: Derives a domain-separated verifier from a recovery key so the server
+     * can authenticate a password reset without ever receiving the raw recovery
+     * key or being able to unwrap the DEK.
+     */
+    fun deriveRecoveryVerifier(
+        recoveryKey: String,
+        salt: ByteArray,
+        iterations: Int = DEFAULT_KDF_ITERATIONS
+    ): String {
+        val normalized = normalizeRecoveryKey(recoveryKey)
+        return b64Encode(deriveKey("locket-recovery-verifier-v1|$normalized", salt, iterations))
+    }
+
+    /**
+     * H-11: Derives a domain-separated authentication secret sent to GoTrue
+     * instead of the user's raw password. Deterministic per (email, password)
+     * so any device can sign in, while strictly independent from the DEK
+     * wrapping secret.
+     */
+    fun deriveAuthSecret(
+        password: String,
+        email: String,
+        iterations: Int = DEFAULT_KDF_ITERATIONS
+    ): String {
+        val salt = MessageDigest.getInstance("SHA-256")
+            .digest("locket-auth-salt-v1|${email.trim().lowercase()}".toByteArray(StandardCharsets.UTF_8))
+        val derived = deriveKey("locket-auth-secret-v1|$password", salt, iterations)
+        return try {
+            b64Encode(derived)
+        } finally {
+            derived.fill(0)
+        }
+    }
+
+    /**
+     * H-11: Domain-separated secret passed into [wrapDekWithSecret] /
+     * [unwrapDekWithSecret] so the key that wraps the DEK is cryptographically
+     * distinct from the auth secret sent to the server.
+     */
+    fun deriveDekWrappingSecret(password: String): String =
+        "locket-dek-wrap-v1|$password"
+
     fun constantTimeEquals(a: String, b: String): Boolean {
         val ab = a.toByteArray(StandardCharsets.UTF_8)
         val bb = b.toByteArray(StandardCharsets.UTF_8)

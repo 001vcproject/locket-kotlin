@@ -116,7 +116,7 @@ internal fun DailyRatesCard(
 
     GlassCard(
         elevated = true,
-        accentTint = Color(0xFFD4A017),
+        accentTint = glass.amberText,
         padding = 16.dp,
         modifier = modifier
             .fillMaxWidth()
@@ -288,10 +288,11 @@ private fun DailyRateTile(
     val glass = LocalLocketGlass.current
     val shape = RoundedCornerShape(16.dp)
     val bgTint = if (glass.isDark) {
-        Color(0xFF1A2232)
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
     } else {
-        Color(0xFFF6F8FB)
+        MaterialTheme.colorScheme.surfaceContainerLow
     }
+    val itemStale = rate != null && com.example.modules.assets.MarketRatesRepository.isItemStale(rate)
     val deltaColor = when (rate?.changeDirection) {
         "UP" -> glass.depositColor
         "DOWN" -> glass.withdrawColor
@@ -373,16 +374,28 @@ private fun DailyRateTile(
             }
         }
         if (rate != null) {
-            Text(
-                text = Money.formatTomanFromRial(rate.priceRial, hideAmounts = false),
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFeatureSettings = "tnum"
-                ),
+            PrivacyAmountText(
+                rial = rate.priceRial,
+                hideAmounts = false,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold
+                )
             )
+            val sourceLabel = rate.sourceTimeText.takeIf { it.isNotBlank() }?.let { PersianFormat.toPersianDigits(it) }
+            if (sourceLabel != null || itemStale) {
+                Text(
+                    text = buildString {
+                        if (itemStale) append("قدیمی")
+                        if (itemStale && sourceLabel != null) append(" • ")
+                        if (sourceLabel != null) append("منبع: ").append(sourceLabel)
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (itemStale) glass.warningColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         } else {
             Text(
                 text = "—",

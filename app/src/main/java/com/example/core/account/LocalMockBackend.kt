@@ -314,6 +314,47 @@ class LocalMockBackend(
         AppResult.Ok(Unit)
     }
 
+    override suspend fun pushBatchTyped(
+        accountId: String,
+        deviceId: String,
+        envelopes: List<EncryptedEnvelope>
+    ): AppResult<List<PushRowResult>> = mutex.withLock {
+        val device = devices[deviceId]
+        if (device != null && (device.accountId != accountId || device.revokedAt != null)) {
+            return@withLock AppResult.Err(AppError.DeviceRevoked)
+        }
+        val results = mutableListOf<PushRowResult>()
+        for (incoming in envelopes) {
+            if (incoming.accountId != accountId) continue
+            val key = "${incoming.accountId}|${incoming.recordType}|${incoming.recordId}"
+            val existing = this.envelopes[key]
+            val isExactRewrite = existing != null &&
+                incoming.version == existing.version &&
+                incoming.ciphertextBase64 == existing.ciphertextBase64 &&
+                incoming.ivBase64 == existing.ivBase64 &&
+                incoming.deleted == existing.deleted &&
+                incoming.updatedAt == existing.updatedAt
+            if (existing != null && !isExactRewrite &&
+                (incoming.version < existing.version || incoming.version == existing.version)
+            ) {
+                results.add(
+                    PushRowResult.Superseded(
+                        incoming,
+                        "نسخه جدیدتری از این رکورد روی سرور وجود دارد."
+                    )
+                )
+                continue
+            }
+            val stored = incoming.copy(serverSeq = nextSeq++)
+            this.envelopes[key] = stored
+            results.add(PushRowResult.Accepted(incoming, stored))
+            if (realtimeActive) changesFlow.tryEmit(stored)
+        }
+        device?.let { devices[deviceId] = it.copy(lastSeenAt = clockMillis()) }
+        persistToDisk()
+        AppResult.Ok(results)
+    }
+
     override suspend fun pushBatch(
         accountId: String,
         deviceId: String,

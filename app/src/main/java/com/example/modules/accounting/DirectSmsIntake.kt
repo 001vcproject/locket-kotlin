@@ -14,8 +14,10 @@ import com.example.core.notifications.LocketNotifications
 import com.example.core.util.SafeLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -153,32 +155,48 @@ class BankSmsBroadcastReceiver : BroadcastReceiver() {
             val settings = settingsStore.settings.value
             if (!settings.setupCompleted || !settings.smsTrackingEnabled) return
 
-            // Drop pure non-bank/OTP noise early before touching spool or DB
-            val relevant = inputs.filter { sms ->
+            // H-01: Never persist OTP payloads (including MerchantHintOnly raw bodies) in the spool.
+            val spoolable = mutableListOf<RawSmsInput>()
+            val inMemoryHintsOnly = mutableListOf<RawSmsInput>()
+            for (sms in inputs) {
                 when (IranianBankSmsParser.parse(sms.sender, sms.body, sms.receivedAtMillis)) {
-                    is SmsParseOutcome.Ignored -> false
-                    else -> true
+                    is SmsParseOutcome.Ignored -> Unit
+                    is SmsParseOutcome.MerchantHintOnly -> inMemoryHintsOnly.add(sms)
+                    is SmsParseOutcome.Transaction,
+                    is SmsParseOutcome.NeedsReview -> {
+                        if (!IranianBankSmsParser.isOtpMessage(sms.body)) {
+                            spoolable.add(sms)
+                        }
+                    }
                 }
             }
-            if (relevant.isEmpty()) return
+            if (spoolable.isEmpty() && inMemoryHintsOnly.isEmpty()) return
 
             val app = context.applicationContext as? LocketApplication ?: return
             val container = app.container
             val openDb = LocketDatabase.getOpenInstanceOrNull()
             val repo = container.accountingRepository
             val accountId = settings.activeAccountId
+            val targetSpool = spoolOverride ?: container.lockedSmsSpool
+
+            // H-12: Always seal spoolable SMS to the encrypted spool FIRST so a crash,
+            // timeout, or DB error while unlocked never drops a bank transaction.
+            val spooledIds = spoolable.mapNotNull { sms -> targetSpool.enqueue(sms) }.toSet()
 
             if (openDb == null || repo == null || accountId.isNullOrBlank()) {
-                // Database is locked: seal into AES-256-GCM spool until user unlocks
-                val targetSpool = spoolOverride ?: container.lockedSmsSpool
-                relevant.forEach { sms -> targetSpool.enqueue(sms) }
-                SafeLogger.i("BankSmsReceiver", "Queued ${relevant.size} SMS in encrypted locked spool")
+                // Database is locked: MerchantHintOnly is discarded (never spooled); bank SMS stay sealed.
+                if (spooledIds.isNotEmpty()) {
+                    SafeLogger.i("BankSmsReceiver", "Queued ${spooledIds.size} SMS in encrypted locked spool")
+                }
                 return
             }
 
-            repo.importMessages(
+            val batch = spoolable + inMemoryHintsOnly
+            if (batch.isEmpty()) return
+
+            val progress = repo.importMessages(
                 accountId = accountId,
-                messages = relevant,
+                messages = batch,
                 windowSinceMillis = 0L,
                 detectInternalTransfers = settings.detectInternalTransfers,
                 autoSuggest = settings.autoCategorySuggestions,
@@ -189,6 +207,11 @@ class BankSmsBroadcastReceiver : BroadcastReceiver() {
                     }
                 }
             )
+            if (spooledIds.isNotEmpty() && !progress.cancelled) {
+                withContext(NonCancellable) {
+                    targetSpool.removeByIds(spooledIds)
+                }
+            }
         }
     }
 }
