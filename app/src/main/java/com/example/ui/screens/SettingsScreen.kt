@@ -184,7 +184,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             ) {
                                 Text(
-                                    if (profile?.role == AccountRole.MAIN_ADMIN) "مدیر اصلی (محلی)" else "عضو دعوت‌شده",
+                                    if (profile?.role == AccountRole.MAIN_ADMIN) "مدیر اصلی" else "عضو دعوت‌شده",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.primary

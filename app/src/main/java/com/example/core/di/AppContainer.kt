@@ -47,12 +47,20 @@ class AppContainer(val appContext: Context) {
     val settingsStore = AppSettingsStore(appContext)
     val lockedSmsSpool = LockedSmsSpool(appContext, keystoreProvider)
 
-    // Backend seam: LocalMockBackend runs fully offline today.
-    // Replace with SupabaseBackendSkeleton once SupabaseConfig is populated and TODOs are wired.
+    // Backend seam: SupabaseBackend is the real cloud backend
+    // (mandatory account, first = main_admin, invite-only after).
+    // LocalMockBackend remains only as the offline fallback if the
+    // Supabase config is ever blanked; local data/PIN unlock work
+    // offline either way.
     private val localMockBackend = LocalMockBackend(appContext)
-    private val supabaseSkeleton = SupabaseBackendSkeleton()
+    private val supabaseBackend = SupabaseBackend(
+        sessionStore = FileSupabaseSessionStore(
+            java.io.File(appContext.filesDir, "supabase"),
+            keystoreProvider
+        )
+    )
 
-    private val activeBackend = if (SupabaseConfig.isConfigured) supabaseSkeleton else localMockBackend
+    private val activeBackend = if (SupabaseConfig.isConfigured) supabaseBackend else localMockBackend
     val authPort: AuthPort = activeBackend as AuthPort
     val accountAdminPort: AccountAdminPort = activeBackend as AccountAdminPort
     val remoteStorePort: RemoteStorePort = activeBackend as RemoteStorePort

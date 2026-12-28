@@ -110,7 +110,7 @@ fun SetupWizardScreen(vm: LocketViewModel) {
 
     val stepTitles = listOf(
         "دسترسی‌های پایه",
-        "ساخت حساب محلی",
+        "ساخت حساب",
         "کلید بازیابی امن",
         "تنظیم پین روزانه",
         "ورود پیامک بانکی"
@@ -510,11 +510,11 @@ private fun SetupAccountStep(vm: LocketViewModel, hasAnyAccount: Boolean) {
         Spacer(Modifier.height(12.dp))
         Text(
             if (!hasAnyAccount && !isSignInMode)
-                "اولین حساب روی این گوشی «مدیر اصلی» می‌شود و تمام داده‌ها به‌صورت محلی رمزنگاری می‌شوند."
+                "اولین حساب «مدیر اصلی» می‌شود. داده‌ها روی گوشی رمزنگاری می‌شوند و فقط نسخه رمزنگاری‌شده‌شان همگام‌سازی می‌شود."
             else if (!isSignInMode)
                 "برای ساخت حساب جدید، کد دعوت یک‌بارمصرف ۳۰ روزه از مدیر اصلی لازم است."
             else
-                "وارد حساب محلی ثبت‌شده روی این گوشی شوید.",
+                "با ایمیل و رمز عبور حساب لاکت خود وارد شوید.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

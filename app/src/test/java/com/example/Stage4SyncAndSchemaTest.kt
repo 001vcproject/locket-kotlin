@@ -104,8 +104,15 @@ class Stage4SyncAndSchemaTest {
     }
 
     @Test
-    fun `I03 Supabase remains disabled behind explicit ENABLE_SUPABASE_BACKEND flag`() {
-        assertFalse(SupabaseConfig.ENABLE_SUPABASE_BACKEND)
-        assertFalse(SupabaseConfig.isConfigured)
+    fun `Supabase backend is enabled with the dedicated Locket Kotlin project`() {
+        org.junit.Assert.assertTrue(SupabaseConfig.ENABLE_SUPABASE_BACKEND)
+        org.junit.Assert.assertTrue(SupabaseConfig.isConfigured)
+        org.junit.Assert.assertEquals(
+            "https://mthlcoisnwacsefgemwv.supabase.co",
+            SupabaseConfig.PROJECT_URL
+        )
+        // Email flows stay honestly off until custom SMTP exists.
+        assertFalse(SupabaseConfig.EMAIL_VERIFICATION_ENABLED)
+        assertFalse(SupabaseConfig.PASSWORD_RESET_EMAIL_ENABLED)
     }
 }

@@ -104,7 +104,7 @@ data class SyncStatus(
             SyncStateKind.OFFLINE -> "آفلاین — داده‌ها روی گوشی ذخیره شده‌اند"
             SyncStateKind.WAITING_WIFI -> "در انتظار وای‌فای برای همگام‌سازی"
             SyncStateKind.FAILED_RETRY -> "خطای همگام‌سازی — آماده تلاش مجدد"
-            SyncStateKind.MOCK_UP_TO_DATE -> "صف محلی پردازش شد (بدون اتصال به سرور واقعی)"
+            SyncStateKind.MOCK_UP_TO_DATE -> "همگام‌سازی به‌روز است"
         }
 }
 
