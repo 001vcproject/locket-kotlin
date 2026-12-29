@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.Refresh
@@ -51,7 +51,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,6 +69,7 @@ import com.example.modules.assets.PortfolioValuation
 import com.example.modules.assets.TrackedAssetSpec
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LocketBadgePill
+import com.example.ui.components.accessibleTint
 import com.example.ui.components.LtrText
 import com.example.ui.components.PrivacyAmountText
 import com.example.ui.theme.LocalAnimationsEnabled
@@ -306,7 +306,7 @@ internal fun DailyRatesCard(
                 }
             }
             Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                imageVector = Icons.Rounded.KeyboardArrowLeft, // non-mirrored: RTL forward chevron points left
                 contentDescription = "مشاهده سایر دارایی‌ها",
                 tint = MaterialTheme.colorScheme.primary
             )
@@ -372,7 +372,7 @@ private fun DailyRateTile(
                 ) {
                     Text(
                         text = spec.symbolBadge,
-                        color = if (glass.isDark) lerp(spec.accentColor, Color.White, 0.35f) else lerp(spec.accentColor, Color.Black, 0.25f),
+                        color = accessibleTint(spec.accentColor, glass.isDark),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1

@@ -31,7 +31,11 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -40,6 +44,32 @@ import com.example.core.util.PersianFormat
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
+
+/**
+ * Darkens (light theme) or lightens (dark theme) a decorative tint until it
+ * reaches WCAG AA 4.5:1 against the surface it sits on. Bank/asset brand
+ * colours (gold, cyan, mint...) are far too light to read as badge,
+ * monogram or icon text on white, and too dark on the obsidian canvas.
+ * The tinted fill behind the text only lowers contrast further, so the
+ * target is checked against the plain surface with headroom.
+ */
+internal fun accessibleTint(tint: Color, isDark: Boolean): Color {
+    val surface = if (isDark) Color(0xFF131822) else Color.White
+    val target = if (isDark) Color.White else Color.Black
+    var result = tint.copy(alpha = 1f)
+    var step = 0f
+    while (contrastRatio(result, surface) < 4.6f && step < 1f) {
+        step += 0.05f
+        result = lerp(tint.copy(alpha = 1f), target, step)
+    }
+    return result
+}
+
+internal fun contrastRatio(a: Color, b: Color): Float {
+    val la = a.luminance(); val lb = b.luminance()
+    val hi = maxOf(la, lb); val lo = minOf(la, lb)
+    return (hi + 0.05f) / (lo + 0.05f)
+}
 
 /** Shared modern dialog shape across Locket. */
 val LocketDialogShape: Shape = RoundedCornerShape(28.dp)
@@ -67,7 +97,7 @@ fun LocketIconTile(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = tint,
+            tint = accessibleTint(tint, glass.isDark),
             modifier = Modifier.size(iconSize)
         )
     }
@@ -93,7 +123,7 @@ fun LocketMonogramTile(
     ) {
         Text(
             text = letter.take(1).ifBlank { "•" },
-            color = tint,
+            color = accessibleTint(tint, glass.isDark),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
         )
@@ -118,13 +148,14 @@ fun LocketBadgePill(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
+        val fg = accessibleTint(tint, glass.isDark)
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(12.dp))
         }
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = tint,
+            color = fg,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -161,6 +192,7 @@ fun LocketHeaderBar(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
+                    modifier = Modifier.semantics { heading() },
                     color = MaterialTheme.colorScheme.onSurface,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
@@ -234,6 +266,7 @@ fun LocketSectionHeader(
             )
             Text(
                 text = title,
+                modifier = Modifier.semantics { heading() },
                 color = MaterialTheme.colorScheme.onSurface,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,

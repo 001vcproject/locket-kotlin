@@ -21,7 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Close
@@ -58,6 +58,7 @@ import com.example.core.util.PersianFormat
 import com.example.modules.accounting.AccountingRepository
 import com.example.modules.accounting.IranianBanks
 import com.example.ui.components.FilterMenuButton
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
 import com.example.ui.components.GroupedListRowCard
@@ -164,7 +165,7 @@ internal fun BankAccountsOverviewSection(
         modifier = Modifier
             .fillMaxSize()
             .testTag("bank_accounts_overview_list"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding(36.dp)),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         // Total balance header + optional hidden-accounts trigger (never lists accounts twice)
@@ -511,7 +512,7 @@ internal fun BankAccountDetailView(
         modifier = Modifier
             .fillMaxSize()
             .testTag("bank_account_detail_view"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding(36.dp)),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         item(key = "detail_top_bar") {
@@ -524,7 +525,7 @@ internal fun BankAccountDetailView(
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.testTag("account_detail_back")) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack, // RTL: points right, back toward start
                         contentDescription = "بازگشت به کارت‌ها"
                     )
                 }

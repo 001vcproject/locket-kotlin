@@ -38,6 +38,7 @@ import com.example.core.notifications.LocketNotifications
 import com.example.ui.AppGateState
 import com.example.ui.LocketViewModel
 import com.example.ui.components.GlassCard
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
 import com.example.ui.components.LiquidNavItem
@@ -203,7 +204,7 @@ private fun LocketRootApp(vm: LocketViewModel, onExitApp: () -> Unit) {
                 Scaffold(
                     containerColor = androidx.compose.ui.graphics.Color.Transparent,
                     contentColor = MaterialTheme.colorScheme.onBackground,
-                    snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = 104.dp)) },
+                    snackbarHost = { SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = rememberLocketDockBottomPadding(16.dp))) },
                     contentWindowInsets = WindowInsets.safeDrawing
                 ) { innerPadding ->
                     Box(

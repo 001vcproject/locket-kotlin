@@ -58,6 +58,7 @@ import com.example.core.util.PersianFormat
 import com.example.ui.LocketDeepLink
 import com.example.ui.LocketViewModel
 import com.example.ui.components.AnimatedEntrance
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GroupedListCard
 import com.example.ui.components.LiquidSegmentedControl
@@ -145,7 +146,7 @@ fun SettingsScreen(vm: LocketViewModel) {
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 132.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = rememberLocketDockBottomPadding(44.dp)),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {

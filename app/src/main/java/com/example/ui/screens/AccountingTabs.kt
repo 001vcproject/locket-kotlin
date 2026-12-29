@@ -55,6 +55,7 @@ import com.example.modules.accounting.DefaultCategories
 import com.example.modules.accounting.IranianBanks
 import com.example.ui.LocketViewModel
 import com.example.ui.components.LocketFullScreenEditor
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
@@ -93,7 +94,7 @@ internal fun SendersAndReviewTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (discrepancies.isNotEmpty()) {

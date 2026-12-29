@@ -142,15 +142,36 @@ internal val LocketDarkScheme = darkColorScheme(
     onSecondaryContainer = Color(0xFFDCEBFF),
     tertiary = LocketColors.VioletTextDark,
     onTertiary = LocketColors.OnPrimaryDark,
+    // Every remaining M3 role is set explicitly: unset roles fell back to
+    // the baseline purple scheme, so dialogs/menus/snackbars (surface
+    // containers, inverse, error container) clashed with the obsidian
+    // canvas and could put baseline-purple text on it.
+    tertiaryContainer = Color(0xFF2A2145),
+    onTertiaryContainer = Color(0xFFE4DEFF),
     error = LocketColors.ErrorTextDark,
     onError = LocketColors.OnErrorDark,
+    errorContainer = Color(0xFF4C1122),
+    onErrorContainer = Color(0xFFFFD9E0),
     background = LocketColors.MidnightVoid,
     onBackground = LocketColors.TextOnDark,
     surface = LocketColors.DeepSlate,
     onSurface = LocketColors.TextOnDark,
     surfaceVariant = Color(0xFF161D2E),
     onSurfaceVariant = LocketColors.TextOnDarkMuted,
-    outline = LocketColors.GlassDarkBorder
+    surfaceTint = LocketColors.PrimaryDark,
+    inverseSurface = Color(0xFFE2E8F0),
+    inverseOnSurface = Color(0xFF0F172A),
+    inversePrimary = LocketColors.RoyalBlue,
+    outline = Color(0xFF475569),
+    outlineVariant = Color(0xFF26314A),
+    scrim = Color.Black,
+    surfaceBright = Color(0xFF1C2536),
+    surfaceDim = LocketColors.MidnightVoid,
+    surfaceContainerLowest = Color(0xFF080B11),
+    surfaceContainerLow = Color(0xFF10151F),
+    surfaceContainer = Color(0xFF131822),
+    surfaceContainerHigh = Color(0xFF1A2130),
+    surfaceContainerHighest = Color(0xFF212B3F)
 )
 
 internal val LocketLightScheme = lightColorScheme(
@@ -164,15 +185,32 @@ internal val LocketLightScheme = lightColorScheme(
     onSecondaryContainer = Color(0xFF1E3A8A),
     tertiary = LocketColors.IrisViolet,
     onTertiary = Color.White,
+    tertiaryContainer = Color(0xFFEDE9FE),
+    onTertiaryContainer = Color(0xFF4C1D95),
     error = LocketColors.WithdrawRedLight,
     onError = Color.White,
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF881337),
     background = LocketColors.PearlMist,
     onBackground = LocketColors.TextOnLight,
     surface = Color.White,
     onSurface = LocketColors.TextOnLight,
     surfaceVariant = LocketColors.SnowCanvas,
     onSurfaceVariant = LocketColors.TextOnLightMuted,
-    outline = LocketColors.GlassLightBorder
+    surfaceTint = LocketColors.RoyalBlue,
+    inverseSurface = Color(0xFF1E293B),
+    inverseOnSurface = Color(0xFFF1F5F9),
+    inversePrimary = LocketColors.ElectricSky,
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFFCBD5E1),
+    scrim = Color.Black,
+    surfaceBright = Color.White,
+    surfaceDim = Color(0xFFE2E8F0),
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xFFF8FAFC),
+    surfaceContainer = Color(0xFFF1F5F9),
+    surfaceContainerHigh = Color(0xFFE9EEF5),
+    surfaceContainerHighest = Color(0xFFE2E8F0)
 )
 
 private val LocketShapes = Shapes(

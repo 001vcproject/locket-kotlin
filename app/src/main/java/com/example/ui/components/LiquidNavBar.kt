@@ -76,6 +76,25 @@ import com.example.ui.theme.LocketMotion
 import androidx.compose.ui.platform.LocalDensity
 import com.example.ui.theme.LocalAnimationsEnabled
 
+/** Dock capsule height; grows with font scale (capped) so labels never clip. */
+internal fun locketDockHeight(fontScale: Float): Dp =
+    (68f * fontScale.coerceIn(1f, 1.4f)).dp
+
+/**
+ * Bottom clearance content needs so its last item can scroll clear of the
+ * floating dock: navigation-bar inset + dock vertical padding (10+10) +
+ * dock height + [extra] breathing room. The old fixed 120dp hid content
+ * behind the dock with 3-button navigation or large font scale.
+ */
+internal fun locketDockClearance(fontScale: Float, navBarBottom: Dp, extra: Dp = 32.dp): Dp =
+    navBarBottom + 20.dp + locketDockHeight(fontScale) + extra
+
+@Composable
+fun rememberLocketDockBottomPadding(extra: Dp = 32.dp): Dp {
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    return locketDockClearance(LocalDensity.current.fontScale, navBottom, extra)
+}
+
 data class LiquidNavItem(
     val id: String,
     val label: String,
@@ -125,7 +144,7 @@ fun LiquidPillNavBar(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .height((68f * density.fontScale.coerceIn(1f, 1.4f)).dp)
+                .height(locketDockHeight(density.fontScale))
                 .shadow(
                     elevation = if (glass.isDark) 8.dp else 6.dp,
                     shape = RoundedCornerShape(34.dp),

@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -203,14 +204,22 @@ fun AnimatedEntrance(
         return
     }
     val offsetPx = with(LocalDensity.current) { 12.dp.toPx() }
-    val progress = remember { Animatable(0f) }
+    // Saveable so scrolling an item out of a LazyColumn (or switching tabs)
+    // does not replay the entrance every time it recomposes.
+    var played by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val progress = remember { Animatable(if (played) 1f else 0f) }
     val cappedDelay = delayMs.coerceIn(0, 90)
     LaunchedEffect(Unit) {
+        if (played) {
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
         if (cappedDelay > 0) kotlinx.coroutines.delay(cappedDelay.toLong())
         progress.animateTo(
             targetValue = 1f,
             animationSpec = tween(durationMillis = 220, easing = LocketMotion.FluidEase)
         )
+        played = true
     }
     Box(
         modifier = modifier.graphicsLayer {
@@ -418,9 +427,14 @@ fun GlassSearchBar(
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    // Full-strength onSurfaceVariant: the 0.72 alpha dropped
+                    // placeholder contrast below AA on the glass surface.
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    // The field itself carries the label (below); don't let
+                    // TalkBack read the placeholder as a separate node.
+                    modifier = Modifier.clearAndSetSemantics {}
                 )
             }
             BasicTextField(
@@ -432,7 +446,11 @@ fun GlassSearchBar(
                     color = MaterialTheme.colorScheme.onSurface
                 ),
                 cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    // Persistent label: placeholder text alone disappears
+                    // once typing starts and is not a field label.
+                    .semantics { contentDescription = placeholder }
             )
         }
         val animationsEnabled = LocalAnimationsEnabled.current
@@ -469,7 +487,9 @@ fun LiquidSegmentedControl(
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val safeIndex = selectedIndex.coerceIn(0, options.lastIndex)
     val fontScale = LocalDensity.current.fontScale
-    val controlHeight = (48f * fontScale.coerceIn(1f, 1.6f)).dp
+    // 48dp minimum touch target per segment plus the 4dp container padding
+    // on each side; the old 48dp total left only a 40dp tappable segment.
+    val controlHeight = (48f * fontScale.coerceIn(1f, 1.6f) + 8f).dp
     val density = LocalDensity.current
 
     val containerBg = if (glass.isDark) Color(0xFF171E2B) else Color(0xFFE5EAF1)
@@ -632,22 +652,28 @@ private fun FitAmountLine(
 ) {
     val baseSize = if (style.fontSize.value.isFinite() && style.fontSize.value > 0f) style.fontSize else 16.sp
     var scale by remember(numberText, unitText, baseSize) { mutableFloatStateOf(1f) }
+    // Floor: shrink far enough that long amounts fit instead of clipping
+    // digits at the old 0.62 floor (16sp -> 10sp still overflowed narrow
+    // rows). 8sp is the readable floor; below 0.62 scale the «تومان» unit
+    // is dropped first so the digits themselves always survive.
+    val minScale = (8f / baseSize.value).coerceIn(0.35f, 1f)
     val effectiveSize = (baseSize.value * scale).sp
-    val unitSize = (effectiveSize.value * 0.66f).coerceAtLeast(10f).sp
+    val unitSize = (effectiveSize.value * 0.66f).coerceAtLeast(8f).sp
+    val shownUnit = if (scale >= 0.62f) unitText else ""
 
-    val annotated = remember(numberText, unitText, effectiveSize, unitSize, color) {
+    val annotated = remember(numberText, shownUnit, effectiveSize, unitSize, color) {
         androidx.compose.ui.text.buildAnnotatedString {
             append(numberText)
-            if (unitText.isNotEmpty()) {
+            if (shownUnit.isNotEmpty()) {
                 append(" ")
                 pushStyle(
                     androidx.compose.ui.text.SpanStyle(
                         fontSize = unitSize,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Medium,
-                        color = color.copy(alpha = (color.alpha * 0.78f).coerceIn(0f, 1f))
+                        color = color
                     )
                 )
-                append(unitText)
+                append(shownUnit)
                 pop()
             }
         }
@@ -662,10 +688,12 @@ private fun FitAmountLine(
         ),
         maxLines = 1,
         softWrap = false,
-        overflow = TextOverflow.Clip,
+        // Ellipsis (visible) rather than Clip (silent digit loss) if the
+        // container is still too narrow at the readable floor.
+        overflow = TextOverflow.Ellipsis,
         onTextLayout = { result ->
-            if (result.didOverflowWidth && scale > 0.62f) {
-                scale = (scale - 0.12f).coerceAtLeast(0.62f)
+            if (result.didOverflowWidth && scale > minScale) {
+                scale = (scale * 0.92f).coerceAtLeast(minScale)
             }
         },
         modifier = modifier

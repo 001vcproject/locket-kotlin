@@ -55,6 +55,7 @@ import com.example.modules.accounting.DefaultCategories
 import com.example.modules.accounting.IranianBanks
 import com.example.ui.LocketViewModel
 import com.example.ui.components.LocketFullScreenEditor
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GlassSearchBar
 import com.example.ui.components.GroupedListCard
@@ -107,7 +108,7 @@ internal fun MonthlyReportTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
@@ -180,6 +181,12 @@ internal fun MonthlyReportTab(
                     BalanceSparklineChart(
                         points = seriesFloats,
                         lineColor = lineColor,
+                        contentDescription = if (hideAmounts) {
+                            "نمودار روند تراز روزانه از روز ${PersianFormat.formatInt(balanceSeries.first().first)} تا روز ${PersianFormat.formatInt(balanceSeries.last().first)}"
+                        } else {
+                            "نمودار روند تراز روزانه از روز ${PersianFormat.formatInt(balanceSeries.first().first)} تا روز ${PersianFormat.formatInt(balanceSeries.last().first)}، " +
+                                "آخرین تراز ${Money.formatTomanFromRial(balanceSeries.last().second, false)}"
+                        },
                         modifier = Modifier.fillMaxWidth().height(118.dp)
                     )
                     Spacer(Modifier.height(4.dp))

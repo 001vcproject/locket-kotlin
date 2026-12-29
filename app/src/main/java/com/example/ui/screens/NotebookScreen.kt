@@ -49,6 +49,7 @@ import com.example.modules.notebook.NotebookRepository
 import com.example.modules.notebook.ReminderKind
 import com.example.ui.LocketViewModel
 import com.example.ui.components.LocketFullScreenEditor
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.FilterMenuButton
 import com.example.ui.components.GlassCard
@@ -235,7 +236,7 @@ fun NotebookScreen(vm: LocketViewModel) {
             hostState = snackbarHostState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 104.dp)
+                .padding(bottom = rememberLocketDockBottomPadding(16.dp))
         )
     }
 
@@ -373,7 +374,7 @@ internal fun NotesTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "notes_toolbar") {

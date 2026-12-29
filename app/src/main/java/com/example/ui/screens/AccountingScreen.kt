@@ -32,7 +32,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Assessment
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -437,7 +437,9 @@ private fun AccountingSubSheetScaffold(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 IconButton(onClick = onBack, modifier = Modifier.testTag("accounting_subsheet_back")) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = "بازگشت")
+                    // AutoMirrored ArrowBack points right in RTL (toward the start edge);
+                    // ArrowForward mirrored to point left, i.e. into the screen.
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "بازگشت")
                 }
                 Text(
                     text = title,

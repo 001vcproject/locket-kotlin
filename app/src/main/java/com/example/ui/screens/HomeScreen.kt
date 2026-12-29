@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -49,6 +51,7 @@ import com.example.modules.accounting.AccountingRepository
 import com.example.modules.accounting.IranianBanks
 import com.example.ui.LocketViewModel
 import com.example.ui.components.AnimatedEntrance
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GroupedListCard
 import com.example.ui.components.LocketBadgePill
@@ -114,7 +117,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = rememberLocketDockBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Polished Header with glowing avatar, greeting, date, and glass action icons
@@ -541,8 +544,32 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                         BalanceSparklineChart(
                             points = floatPoints,
                             lineColor = MaterialTheme.colorScheme.primary,
+                            contentDescription = "نمودار روند موجودی از " +
+                                "${trendPoints.first().first.formatLong()} تا ${trendPoints.last().first.formatLong()}، " +
+                                "از ${Money.formatTomanFromRial(pointRials.first(), false)} تا " +
+                                "${Money.formatTomanFromRial(pointRials.last(), false)}، " +
+                                "کمینه ${Money.formatTomanFromRial(minRial, false)}، " +
+                                "بیشینه ${Money.formatTomanFromRial(maxRial, false)}",
                             modifier = Modifier.fillMaxWidth().height(110.dp)
                         )
+                        // Axis labels: earliest day at the start (right in
+                        // RTL), latest at the end, matching the chart.
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "${PersianFormat.formatInt(trendPoints.first().first.day)} ${JalaliCalendar.monthName(trendPoints.first().first.month)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "${PersianFormat.formatInt(trendPoints.last().first.day)} ${JalaliCalendar.monthName(trendPoints.last().first.month)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         if (pointRials.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
                             Row(
@@ -678,10 +705,18 @@ private fun MiniSummaryPill(
 
 /** Smooth cubic Bézier sparkline with cached paths (drawWithCache) and animated draw-in sweep. */
 @Composable
-internal fun BalanceSparklineChart(points: List<Float>, lineColor: Color, modifier: Modifier = Modifier) {
+internal fun BalanceSparklineChart(
+    points: List<Float>,
+    lineColor: Color,
+    modifier: Modifier = Modifier,
+    contentDescription: String? = null
+) {
     val glass = LocalLocketGlass.current
     val animationsEnabled = LocalAnimationsEnabled.current
-    var played by remember(points, animationsEnabled) { mutableStateOf(!animationsEnabled) }
+    // Saveable: scrolling the chart out of the list must not replay the sweep.
+    var played by androidx.compose.runtime.saveable.rememberSaveable {
+        mutableStateOf(!animationsEnabled)
+    }
     val sweepState = animateFloatAsState(
         targetValue = if (played) 1f else 0f,
         animationSpec = if (animationsEnabled) tween(durationMillis = 680, easing = LocketMotion.FluidEase) else androidx.compose.animation.core.snap(),
@@ -690,7 +725,13 @@ internal fun BalanceSparklineChart(points: List<Float>, lineColor: Color, modifi
     LaunchedEffect(points, animationsEnabled) { played = true }
 
     Spacer(
-        modifier = modifier.drawWithCache {
+        modifier = modifier
+            .then(
+                if (contentDescription != null) {
+                    Modifier.semantics { this.contentDescription = contentDescription }
+                } else Modifier
+            )
+            .drawWithCache {
             if (points.size < 2) {
                 return@drawWithCache onDrawBehind {}
             }
@@ -699,8 +740,12 @@ internal fun BalanceSparklineChart(points: List<Float>, lineColor: Color, modifi
             val range = (maxV - minV).coerceAtLeast(1f)
             val padY = 14f
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 10f))
+            // RTL time axis: earliest point at the right (start), latest
+            // at the left, matching the axis labels under the chart. The
+            // old left-to-right plot put the first day's label under the
+            // last point.
             val coords = points.mapIndexed { idx, v ->
-                val x = size.width * (idx.toFloat() / (points.size - 1))
+                val x = size.width * (1f - idx.toFloat() / (points.size - 1))
                 val y = size.height - ((v - minV) / range) * (size.height - padY * 2f) - padY
                 Offset(x, y)
             }
@@ -737,7 +782,7 @@ internal fun BalanceSparklineChart(points: List<Float>, lineColor: Color, modifi
                         pathEffect = dashEffect
                     )
                 }
-                clipRect(right = size.width * sweep) {
+                clipRect(left = size.width * (1f - sweep)) {
                     drawPath(path = fillPath, brush = fillBrush)
                     drawPath(path = strokePath, color = lineColor, style = strokeStyle)
                 }

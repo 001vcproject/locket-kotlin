@@ -84,6 +84,7 @@ import com.example.modules.assets.AssetCatalog
 import com.example.modules.assets.MarketRatesStatus
 import com.example.modules.assets.OtherAssetsRepository
 import com.example.ui.components.GlassCard
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.GroupedListRowCard
 import com.example.ui.components.GroupedRowPosition
 import com.example.ui.components.InlineLedgerEmptyState
@@ -94,6 +95,7 @@ import com.example.ui.components.LocketDialogShape
 import com.example.ui.components.LocketFullScreenEditor
 import com.example.ui.components.LocketTextField
 import com.example.ui.components.PrivacyAmountText
+import com.example.ui.components.accessibleTint
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
@@ -163,7 +165,7 @@ internal fun OtherAssetsSection(
         modifier = Modifier
             .fillMaxSize()
             .testTag("other_assets_section"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 124.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding(36.dp)),
         verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         // Total valuation hero card using unified theme tokens
@@ -378,7 +380,7 @@ internal fun OtherAssetsSection(
                         ) {
                             Text(
                                 text = spec.symbolBadge,
-                                color = spec.accentColor,
+                                color = accessibleTint(spec.accentColor, com.example.ui.theme.LocalLocketGlass.current.isDark),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
                             )

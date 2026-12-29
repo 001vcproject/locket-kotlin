@@ -51,6 +51,7 @@ import com.example.modules.notebook.NotebookRepository
 import com.example.modules.notebook.ReminderKind
 import com.example.ui.LocketViewModel
 import com.example.ui.components.LocketFullScreenEditor
+import com.example.ui.components.rememberLocketDockBottomPadding
 import com.example.ui.components.EditorialEmptyState
 import com.example.ui.components.FilterMenuButton
 import com.example.ui.components.GlassCard
@@ -106,7 +107,7 @@ internal fun RemindersTab(
     val primaryColor = MaterialTheme.colorScheme.primary
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (reminders.isEmpty()) {
@@ -335,7 +336,7 @@ internal fun DebtsTab(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (debts.isNotEmpty()) {
