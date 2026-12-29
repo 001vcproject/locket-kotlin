@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Persistent market-rate notification (dark mode) -->
+    <color name="notif_card_bg">#FF111827</color>
+    <color name="notif_card_stroke">#FF273449</color>
+    <color name="notif_tile_bg">#FF1B2436</color>
+    <color name="notif_tile_stroke">#FF2E3C54</color>
+    <color name="notif_divider">#FF2E3C54</color>
+    <color name="notif_logo_bg">#FF3B82F6</color>
+    <color name="notif_logo_tint">#FFFFFFFF</color>
+    <color name="notif_text_primary">#FFF1F5F9</color>
+    <color name="notif_text_secondary">#FFCBD5E1</color>
+    <color name="notif_text_muted">#FF94A3B8</color>
+    <color name="notif_fresh_dot">#FF34D399</color>
+    <color name="notif_fresh_pill_bg">#FF0B3529</color>
+    <color name="notif_fresh_pill_text">#FF6EE7B7</color>
+    <color name="notif_stale_dot">#FFFBBF24</color>
+    <color name="notif_stale_pill_bg">#FF3B2A09</color>
+    <color name="notif_stale_pill_text">#FFFCD34D</color>
+    <color name="notif_up_bg">#FF0B3529</color>
+    <color name="notif_up_text">#FF6EE7B7</color>
+    <color name="notif_down_bg">#FF3F151A</color>
+    <color name="notif_down_text">#FFFCA5A5</color>
+</resources>

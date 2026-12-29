@@ -36,7 +36,8 @@ class MarketRatesRepository(
     private val fetcher: suspend (Long) -> AppResult<List<MarketRateEntity>> = { now ->
         TgjuRateClient.fetchRates(fetchedAtMillis = now)
     },
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    private val onRatesUpdated: ((List<MarketRateEntity>) -> Unit)? = null
 ) {
     private val refreshMutex = Mutex()
     @Volatile private var lastAttemptAt: Long = 0L
@@ -47,9 +48,13 @@ class MarketRatesRepository(
     fun observeRates(): Flow<List<MarketRateEntity>> = assetsDao.observeMarketRates()
 
     suspend fun hydrateLastFetchedFromDb() {
-        val latest = assetsDao.getMarketRatesOnce().maxOfOrNull { it.fetchedAt }
+        val cached = assetsDao.getMarketRatesOnce()
+        val latest = cached.maxOfOrNull { it.fetchedAt }
         if (latest != null && latest > (_status.value.lastFetchedAt ?: 0L)) {
             _status.value = _status.value.copy(lastFetchedAt = latest)
+        }
+        if (cached.isNotEmpty()) {
+            onRatesUpdated?.invoke(cached)
         }
     }
 
@@ -73,6 +78,7 @@ class MarketRatesRepository(
                 val accepted = filterPlausibleRates(res.value, cachedByKey, now)
                 if (accepted.isNotEmpty()) {
                     assetsDao.upsertMarketRates(accepted)
+                    onRatesUpdated?.invoke(accepted)
                     _status.value = MarketRatesStatus(
                         isRefreshing = false,
                         lastFetchedAt = now,

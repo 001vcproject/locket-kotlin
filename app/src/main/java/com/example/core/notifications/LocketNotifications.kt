@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.view.View
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -14,6 +16,7 @@ import com.example.MainActivity
 import com.example.R
 import com.example.core.data.AppSettingsStore
 import com.example.core.data.LocketDatabase
+import com.example.core.data.MarketRateEntity
 import com.example.core.data.ReminderEntity
 import com.example.core.util.JalaliCalendar
 import com.example.core.util.SafeLogger
@@ -204,8 +207,24 @@ object LocketNotifications {
                 PackageManager.PERMISSION_GRANTED
         } else true
 
-    /** Builds the persistent silent shade notification with ONLY «لاکت فعال است». */
-    fun buildPersistentStatusNotification(context: Context): Notification {
+    /**
+     * Builds the silent, ongoing, shade-only persistent notification card with
+     * Locket's L logo and two user-selectable public TGJU market rates.
+     *
+     * Privacy & grouping guarantees:
+     * - VISIBILITY_SECRET (never shown on lock screen) + IMPORTANCE_MIN (no status-bar icon).
+     * - Strictly public market rates — never personal balances, holdings, or SMS details.
+     * - Stays group summary for [GROUP_BANK_SMS]; reminders remain separate.
+     * - Falls back cleanly to a plain text notification if custom RemoteViews fails.
+     */
+    fun buildPersistentStatusNotification(
+        context: Context,
+        ratesOverride: Map<String, MarketRateEntity>? = null,
+        rateKey1Override: String? = null,
+        rateKey2Override: String? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+        useCustomLayout: Boolean = true
+    ): Notification {
         val openIntent = PendingIntent.getActivity(
             context,
             0,
@@ -215,9 +234,20 @@ object LocketNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        return NotificationCompat.Builder(context, CHANNEL_PERSISTENT)
+        val settings = runCatching { AppSettingsStore(context).settings.value }.getOrNull()
+        val cachedRates = ratesOverride ?: runCatching { NotificationRateCache.loadRates(context) }.getOrDefault(emptyMap())
+        val model = PersistentNotificationFormatter.buildModel(
+            titleFa = context.getString(R.string.persistent_notif_title),
+            rateKey1 = rateKey1Override ?: settings?.notifRateKey1,
+            rateKey2 = rateKey2Override ?: settings?.notifRateKey2,
+            cachedRates = cachedRates,
+            nowMillis = nowMillis
+        )
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_PERSISTENT)
             .setSmallIcon(R.drawable.ic_locket_mark)
-            .setContentTitle(context.getString(R.string.persistent_notif_title))
+            .setContentTitle(model.titleFa)
+            .setContentText(model.plainFallbackText)
             .setOngoing(true)
             .setSilent(true)
             .setShowWhen(false)
@@ -226,10 +256,122 @@ object LocketNotifications {
             .setGroup(GROUP_BANK_SMS)
             .setGroupSummary(true)
             .setContentIntent(openIntent)
-            .build()
+
+        if (useCustomLayout) {
+            val applied = runCatching {
+                val collapsed = buildCollapsedRateViews(context, model)
+                val expanded = buildExpandedRateViews(context, model)
+                builder
+                    .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                    .setCustomContentView(collapsed)
+                    .setCustomBigContentView(expanded)
+                true
+            }.getOrElse { err ->
+                SafeLogger.w("LocketNotif", "Custom persistent RemoteViews failed; using plain fallback: ${err.javaClass.simpleName}")
+                false
+            }
+            if (!applied) {
+                builder.setStyle(NotificationCompat.BigTextStyle().bigText(model.plainFallbackText))
+            }
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(model.plainFallbackText))
+        }
+
+        return builder.build()
     }
 
-    /** Shows or removes the silent ongoing «لاکت فعال است» notification based on SMS tracking setting. */
+    private fun buildCollapsedRateViews(context: Context, model: PersistentNotificationModel): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.notif_persistent_collapsed)
+        views.setTextViewText(R.id.notif_title, model.titleFa)
+        views.setImageViewResource(
+            R.id.notif_status_dot,
+            if (model.isStale) R.drawable.bg_notif_status_dot_stale else R.drawable.bg_notif_status_dot_fresh
+        )
+        views.setTextViewText(R.id.notif_collapsed_badge, model.badgeTextFa)
+        views.setTextViewText(R.id.notif_rate1_label, model.first.spec.shortTitleFa)
+        views.setTextViewText(R.id.notif_rate1_price, model.first.priceLtrText)
+        views.setTextViewText(R.id.notif_rate2_label, model.second.spec.shortTitleFa)
+        views.setTextViewText(R.id.notif_rate2_price, model.second.priceLtrText)
+        return views
+    }
+
+    private fun buildExpandedRateViews(context: Context, model: PersistentNotificationModel): RemoteViews {
+        val views = RemoteViews(context.packageName, R.layout.notif_persistent_expanded)
+        views.setTextViewText(R.id.notif_title, model.titleFa)
+        views.setTextViewText(R.id.notif_status_pill, model.badgeTextFa)
+        views.setInt(
+            R.id.notif_status_pill,
+            "setBackgroundResource",
+            if (model.isStale) R.drawable.bg_notif_status_pill_stale else R.drawable.bg_notif_status_pill_fresh
+        )
+        views.setTextColor(
+            R.id.notif_status_pill,
+            ContextCompat.getColor(
+                context,
+                if (model.isStale) R.color.notif_stale_pill_text else R.color.notif_fresh_pill_text
+            )
+        )
+        views.setImageViewResource(
+            R.id.notif_status_dot,
+            if (model.isStale) R.drawable.bg_notif_status_dot_stale else R.drawable.bg_notif_status_dot_fresh
+        )
+        views.setTextViewText(R.id.notif_footer_status, model.statusTextFa)
+
+        bindRateTile(
+            context = context,
+            views = views,
+            slot = model.first,
+            labelId = R.id.notif_rate1_label,
+            priceId = R.id.notif_rate1_price,
+            unitId = R.id.notif_rate1_unit,
+            deltaId = R.id.notif_rate1_delta
+        )
+        bindRateTile(
+            context = context,
+            views = views,
+            slot = model.second,
+            labelId = R.id.notif_rate2_label,
+            priceId = R.id.notif_rate2_price,
+            unitId = R.id.notif_rate2_unit,
+            deltaId = R.id.notif_rate2_delta
+        )
+        return views
+    }
+
+    private fun bindRateTile(
+        context: Context,
+        views: RemoteViews,
+        slot: PersistentRateSlot,
+        labelId: Int,
+        priceId: Int,
+        unitId: Int,
+        deltaId: Int
+    ) {
+        views.setTextViewText(labelId, slot.spec.titleFa)
+        views.setTextViewText(priceId, slot.priceLtrText)
+        views.setViewVisibility(unitId, if (slot.hasData) View.VISIBLE else View.GONE)
+        if (slot.changeText.isNotEmpty() && slot.hasData) {
+            views.setViewVisibility(deltaId, View.VISIBLE)
+            views.setTextViewText(deltaId, slot.changeText)
+            val isDown = slot.changeKind == RateChangeKind.DOWN
+            views.setInt(
+                deltaId,
+                "setBackgroundResource",
+                if (isDown) R.drawable.bg_notif_delta_down else R.drawable.bg_notif_delta_up
+            )
+            views.setTextColor(
+                deltaId,
+                ContextCompat.getColor(
+                    context,
+                    if (isDown) R.color.notif_down_text else R.color.notif_up_text
+                )
+            )
+        } else {
+            views.setViewVisibility(deltaId, View.GONE)
+        }
+    }
+
+    /** Shows or removes the silent ongoing persistent card notification based on SMS tracking setting. */
     fun syncPersistentStatusNotification(context: Context, enabled: Boolean) {
         ensureChannels(context)
         val nm = NotificationManagerCompat.from(context)

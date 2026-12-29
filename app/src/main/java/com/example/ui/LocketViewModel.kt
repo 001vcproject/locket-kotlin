@@ -1692,6 +1692,16 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         LocketNotifications.syncPersistentStatusNotification(getApplication(), enabled && settings.value.setupCompleted)
     }
 
+    fun setNotificationRateKeys(firstKey: String, secondKey: String) {
+        val (k1, k2) = com.example.core.notifications.PersistentNotificationFormatter.resolveRateKeys(firstKey, secondKey)
+        settingsStore.update { it.copy(notifRateKey1 = k1, notifRateKey2 = k2) }
+        LocketNotifications.syncPersistentStatusNotification(
+            getApplication(),
+            settings.value.smsTrackingEnabled && settings.value.setupCompleted
+        )
+        emitToast("نرخ‌های اعلان دائمی به‌روزرسانی شد.")
+    }
+
     /** M-14: re-arm all reminder alarms (e.g. exact-alarm permission granted). */
     fun rescheduleAllAlarms() {
         val db = container.database

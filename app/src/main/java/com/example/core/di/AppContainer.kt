@@ -271,7 +271,17 @@ class AppContainer(
                 onTransactionCommitted = onTransactionCommitted
             )
             marketRatesRepository = MarketRatesRepository(
-                assetsDao = db.assetsDao()
+                assetsDao = db.assetsDao(),
+                onRatesUpdated = { updatedRates ->
+                    com.example.core.notifications.NotificationRateCache.saveRates(appContext, updatedRates)
+                    val s = settingsStore.settings.value
+                    if (s.setupCompleted && s.smsTrackingEnabled) {
+                        com.example.core.notifications.LocketNotifications.syncPersistentStatusNotification(
+                            appContext,
+                            enabled = true
+                        )
+                    }
+                }
             )
             syncRecordApplier = SyncRecordApplier(db, reminderScheduler)
         }

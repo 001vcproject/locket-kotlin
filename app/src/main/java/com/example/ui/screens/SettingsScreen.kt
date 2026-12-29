@@ -510,6 +510,26 @@ fun SettingsScreen(vm: LocketViewModel) {
                 ) {
                     vm.setSmsTrackingEnabled(it)
                 }
+                LocketListDivider(insetStart = 16.dp)
+                var showNotifRatesPicker by remember { mutableStateOf(false) }
+                NotificationRatesSettingRow(
+                    rateKey1 = settings.notifRateKey1,
+                    rateKey2 = settings.notifRateKey2,
+                    enabled = settings.smsTrackingEnabled,
+                    horizontalPadding = 16.dp,
+                    onClick = { showNotifRatesPicker = true }
+                )
+                if (showNotifRatesPicker) {
+                    NotificationRatesPickerDialog(
+                        initialKey1 = settings.notifRateKey1,
+                        initialKey2 = settings.notifRateKey2,
+                        onConfirm = { k1, k2 ->
+                            showNotifRatesPicker = false
+                            vm.setNotificationRateKeys(k1, k2)
+                        },
+                        onDismiss = { showNotifRatesPicker = false }
+                    )
+                }
             }
         }
 

@@ -64,7 +64,7 @@ class LocketDeliveryReadinessTest {
     }
 
     @Test
-    fun `persistent status notification reads only Locket is active without subtitle`() {
+    fun `persistent status notification shows Locket title with two-rate card and stays shade-only`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         LocketNotifications.ensureChannels(context)
         val notif = LocketNotifications.buildPersistentStatusNotification(context)
@@ -72,7 +72,11 @@ class LocketDeliveryReadinessTest {
         val title = notif.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = notif.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         assertEquals("لاکت فعال است", title)
-        assertTrue("Persistent notification must have NO extra text line beneath the title", text.isNullOrEmpty())
+        assertFalse("Fallback text should summarize the two public rates", text.isNullOrBlank())
+        assertTrue("Default fallback text should include USD", text!!.contains("دلار"))
+        assertTrue("Default fallback text should include 18k Gold", text.contains("طلا ۱۸"))
+        assertNotNull("Custom collapsed RemoteViews should be attached", notif.contentView)
+        assertNotNull("Custom expanded RemoteViews should be attached", notif.bigContentView)
         assertEquals(NotificationCompat.VISIBILITY_SECRET, notif.visibility)
         assertTrue((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0)
         assertEquals(LocketNotifications.GROUP_BANK_SMS, notif.group)

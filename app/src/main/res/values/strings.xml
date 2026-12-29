@@ -2,6 +2,9 @@
     <string name="app_name">Locket</string>
     <string name="exit_confirm_toast">برای خروج دوباره برگشت را بزنید</string>
     <string name="persistent_notif_title">لاکت فعال است</string>
+    <string name="persistent_notif_rates_subtitle">نرخ روز بازار (عمومی)</string>
+    <string name="unit_toman">تومان</string>
+    <string name="notif_source_tgju" translatable="false">TGJU</string>
     <string name="notif_channel_persistent">وضعیت لاکت</string>
     <string name="notif_channel_transactions">تراکنش‌های بانکی</string>
     <string name="notif_channel_reminders">یادآورها</string>

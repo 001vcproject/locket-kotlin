@@ -47,7 +47,9 @@ data class LocketSettings(
     val xiaomiAutostartConfirmed: Boolean = false,
     val activeAccountId: String? = null,
     val activeDeviceId: String? = null,
-    val otherAssetsReseededV1: Boolean = false
+    val otherAssetsReseededV1: Boolean = false,
+    val notifRateKey1: String = "price_dollar_rl",
+    val notifRateKey2: String = "geram18"
 ) {
     /** Convenience flag retained for syncable boolean serialization. */
     val darkTheme: Boolean get() = themeMode == AppThemeMode.DARK
@@ -101,7 +103,9 @@ class AppSettingsStore(context: Context) {
             xiaomiAutostartConfirmed = prefs.getBoolean("device_xiaomi_ok", false),
             activeAccountId = prefs.getString("device_active_account", null),
             activeDeviceId = prefs.getString("device_active_device", null),
-            otherAssetsReseededV1 = prefs.getBoolean("device_other_assets_reseeded_v1", false)
+            otherAssetsReseededV1 = prefs.getBoolean("device_other_assets_reseeded_v1", false),
+            notifRateKey1 = prefs.getString("device_notif_rate_1", "price_dollar_rl") ?: "price_dollar_rl",
+            notifRateKey2 = prefs.getString("device_notif_rate_2", "geram18") ?: "geram18"
         )
     }
 
@@ -132,6 +136,8 @@ class AppSettingsStore(context: Context) {
             .putString("device_active_account", next.activeAccountId)
             .putString("device_active_device", next.activeDeviceId)
             .putBoolean("device_other_assets_reseeded_v1", next.otherAssetsReseededV1)
+            .putString("device_notif_rate_1", next.notifRateKey1)
+            .putString("device_notif_rate_2", next.notifRateKey2)
             .apply()
         _settings.value = next
     }
