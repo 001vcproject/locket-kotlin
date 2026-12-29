@@ -14,7 +14,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.ui.graphics.graphicsLayer
 import com.example.modules.accounting.BankCardInfo
-import com.example.modules.accounting.BankMetadata
+import com.example.modules.accounting.IranianBank
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -296,7 +296,7 @@ internal fun BankCard(
 @Composable
 private fun CardFront(
     account: BankAccountEntity,
-    bank: BankMetadata,
+    bank: IranianBank,
     sharePercent: Int?,
     hideAmounts: Boolean,
     height: Dp
