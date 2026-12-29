@@ -90,6 +90,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     // H-02: scoped to real ActivityResult launches, cleared on result.
     private val externalExemption = ExternalActivityExemption()
     @Volatile private var autoLockJob: Job? = null
+    @Volatile private var autoSyncAfterChangeJob: Job? = null
 
     // Declared before init: registered on ProcessLifecycleOwner there.
     private val processLifecycleObserver = object : DefaultLifecycleObserver {
@@ -287,6 +288,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             dekProvider = { _activeDek.value },
             deviceIdProvider = { settings.value.activeDeviceId ?: "local" }
         )
+        container.onSyncRecordsCommitted = { scheduleAutoSyncAfterChange() }
         registerBuiltInModuleHooks()
         // H-01: lock management lives at application/process scope, not on
         // one Activity's ON_START. ProcessLifecycleOwner also absorbs
@@ -459,6 +461,8 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun lockNow() {
         autoLockJob?.cancel()
         autoLockJob = null
+        autoSyncAfterChangeJob?.cancel()
+        autoSyncAfterChangeJob = null
         externalExemption.clear()
         synchronized(sessionLock) {
             sessionGeneration++
@@ -1382,6 +1386,37 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /**
+     * A committed local change only enqueues an encrypted outbox row;
+     * without this trigger it waited for the next unlock/foreground or
+     * the manual button. Debounce bursts (imports, multi-row edits)
+     * into one automatic cycle shortly after the change. Wi-Fi-only
+     * and failure backoff are still honoured inside the cycle.
+     */
+    private fun scheduleAutoSyncAfterChange() {
+        if (_gate.value != AppGateState.UNLOCKED || !settings.value.autoSyncEnabled) return
+        autoSyncAfterChangeJob?.cancel()
+        val generation = sessionGeneration
+        autoSyncAfterChangeJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(1_500L)
+            if (!isCurrentGeneration(generation) ||
+                _gate.value != AppGateState.UNLOCKED ||
+                !settings.value.autoSyncEnabled
+            ) return@launch
+            // If another cycle was already running it may have fetched
+            // its batch before this row was queued; retry once after it.
+            if (runSyncCycle(force = false)) {
+                delay(3_000L)
+                if (isCurrentGeneration(generation) &&
+                    _gate.value == AppGateState.UNLOCKED &&
+                    settings.value.autoSyncEnabled
+                ) {
+                    runSyncCycle(force = false)
+                }
+            }
+        }
+    }
+
     fun runMockSyncCycle() {
         viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = true) }
     }
@@ -1391,12 +1426,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
      * (auto-sync toggle) respect the Wi-Fi-only setting with a real
      * connectivity check instead of a hardcoded "on Wi-Fi".
      */
-    private suspend fun runSyncCycle(force: Boolean) {
+    /** Returns true when a cycle was already running (nothing was sent). */
+    private suspend fun runSyncCycle(force: Boolean): Boolean {
         val generation = sessionGeneration
-        val accId = settings.value.activeAccountId ?: return
+        val accId = settings.value.activeAccountId ?: return false
         val devId = settings.value.activeDeviceId ?: "local"
         // Copy DEK so lockNow() zeroing _activeDek cannot corrupt an in-flight sync operation.
-        val dek = _activeDek.value?.copyOf() ?: return
+        val dek = _activeDek.value?.copyOf() ?: return false
         try {
             // If this device has never completed a pull for this account yet,
             // seed all existing local rows into the encrypted outbox so signing
@@ -1452,6 +1488,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             // A cycle that outlived a lock does not report into the
             // locked/new session.
             if (force && isCurrentGeneration(generation)) emitToast(msg)
+            return res.alreadyRunning
         } catch (ce: kotlinx.coroutines.CancellationException) {
             throw ce
         } catch (t: Throwable) {
@@ -1466,6 +1503,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         } finally {
             dek.fill(0)
         }
+        return false
     }
 
     fun refreshMarketRates(force: Boolean = true) =

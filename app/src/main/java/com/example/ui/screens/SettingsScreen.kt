@@ -325,7 +325,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                     }
                     Spacer(Modifier.height(10.dp))
                     LocketListDivider(insetStart = 0.dp)
-                    SettingSwitchRow("پردازش خودکار صف محلی پس از بازگشایی", settings.autoSyncEnabled, horizontalPadding = 0.dp) {
+                    SettingSwitchRow("همگام‌سازی خودکار پس از تغییر و بازگشایی", settings.autoSyncEnabled, horizontalPadding = 0.dp) {
                         vm.settingsStore.update { s -> s.copy(autoSyncEnabled = it) }
                     }
                     LocketListDivider(insetStart = 0.dp)

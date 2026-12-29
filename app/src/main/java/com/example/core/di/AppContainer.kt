@@ -88,6 +88,9 @@ class AppContainer(
         outboxStore = RoomSyncOutboxStore { _database.value?.syncDao() }
     )
 
+    /** Invoked after a data+outbox transaction commits (never inside it). */
+    @Volatile var onSyncRecordsCommitted: (() -> Unit)? = null
+
     @Volatile private var activeDekProvider: () -> ByteArray? = { null }
     @Volatile private var activeDeviceIdProvider: () -> String = { "local" }
 
@@ -209,7 +212,10 @@ class AppContainer(
             // with refreshStatus=false; the pending/quarantine counts are
             // refreshed once, after the outermost transaction commits.
             val onTransactionCommitted: (suspend () -> Unit)? = accountId?.let { accId ->
-                suspend { syncEngine.refreshStatus(accId) }
+                suspend {
+                    syncEngine.refreshStatus(accId)
+                    onSyncRecordsCommitted?.invoke()
+                }
             }
             accountingRepository = AccountingRepository(
                 accountingDao = db.accountingDao(),
@@ -230,7 +236,10 @@ class AppContainer(
                     )
                 }
             com.example.core.notifications.LocketNotifications.onReminderPersisted =
-                { reminder -> syncEngine.refreshStatus(reminder.accountId) }
+                { reminder ->
+                    syncEngine.refreshStatus(reminder.accountId)
+                    onSyncRecordsCommitted?.invoke()
+                }
             val reminderScheduler = object : com.example.modules.notebook.ReminderScheduler {
                 override fun schedule(reminder: com.example.core.data.ReminderEntity) {
                     com.example.core.notifications.LocketNotifications.scheduleReminderAlarm(appContext, reminder)
