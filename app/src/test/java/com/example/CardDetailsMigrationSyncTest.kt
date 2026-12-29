@@ -90,7 +90,7 @@ class CardDetailsMigrationSyncTest {
             )
             val record = SyncRecordSerializer.fromBankAccount(entity)
             SyncRecordApplier(db).applyPulledRecords(listOf(record))
-            val loaded = db.accountingDao().observeBankAccounts("acc_card").first().single()
+            val loaded = db.accountingDao().getBankAccountsOnce("acc_card").single()
             assertEquals(entity.cardNumber, loaded.cardNumber)
             assertEquals(entity.accountNumber, loaded.accountNumber)
             assertEquals(entity.iban, loaded.iban)
