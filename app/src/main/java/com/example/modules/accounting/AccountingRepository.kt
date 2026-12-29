@@ -843,7 +843,7 @@ class AccountingRepository(
                 updatedAt = now
             )
             accountingDao.insertTransactionIgnore(tx)
-            emitSyncRecord(SyncRecordSerializer.fromTransaction(tx), deferred)
+            emitSyncRecord(SyncRecordSerializer.fromTransaction(tx))
             reconcileBankAccount(item.accountId, bankAccount.id, fullHistory = false)
         }
         accountingDao.upsertReviewItem(item.copy(resolved = true))
