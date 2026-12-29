@@ -24,7 +24,22 @@ object BankCardInfo {
         if (value.length == 4) "${value.take(2)}/${value.drop(2)}" else value
 
     /** Each error is null for an empty field, so every field stays optional. */
-    fun cardError(v: String): String? = if (v.isEmpty() || v.length == 16) null else "شماره کارت ۱۶ رقم است"
+    fun cardError(v: String): String? = when {
+        v.isEmpty() -> null
+        v.length != 16 -> "شماره کارت ۱۶ رقم است"
+        !isValidLuhn(v) -> "شماره کارت درست نیست؛ رقم‌ها را دوباره بررسی کنید"
+        else -> null
+    }
+
+    private fun isValidLuhn(v: String): Boolean {
+        var sum = 0
+        v.reversed().forEachIndexed { i, c ->
+            var d = c - '0'
+            if (i % 2 == 1) { d *= 2; if (d > 9) d -= 9 }
+            sum += d
+        }
+        return sum % 10 == 0
+    }
 
     fun ibanError(v: String): String? = when {
         v.isEmpty() -> null
@@ -34,7 +49,7 @@ object BankCardInfo {
     }
 
     fun expiryError(v: String): String? =
-        if (v.isEmpty() || (v.length == 4 && v.drop(2).toInt() in 1..12)) null else "تاریخ را به شکل سال و ماه بنویسید؛ مثلاً 0807"
+        if (v.isEmpty() || (v.length == 4 && v.drop(2).toIntOrNull() in 1..12)) null else "تاریخ را به شکل سال و ماه بنویسید؛ مثلاً 0807"
 
     fun cvvError(v: String): String? = if (v.isEmpty() || v.length in 3..4) null else "CVV2 سه یا چهار رقم است"
 

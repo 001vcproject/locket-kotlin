@@ -220,6 +220,9 @@ class Stage2RecoveryAndSmsPrivacyTest {
     fun `H-02 broadened OTP regex catches all Persian and English OTP wordings without storing code`() {
         val otpSamples = listOf(
             "رمز دوم پویا: 482910",
+            "کد شما 482910",
+            "رمز ورود: 482910",
+            "482910 کد تایید شماست",
             "رمز پویای شما: 731904",
             "کد تایید: 551209",
             "کد تأیید: 551209",

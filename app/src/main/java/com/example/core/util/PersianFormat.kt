@@ -14,6 +14,9 @@ object PersianFormat {
     private val ARABIC_DIGITS = charArrayOf('٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩')
 
     const val ZWNJ = '\u200C'
+    private val SPACE_RUN_REGEX = Regex("[\\t ]+")
+    private val WHITESPACE_RUN_REGEX = Regex("\\s+")
+    private val MI_PREFIX_REGEX = Regex("(?<=^|\\s)(ن?می) (?=[\u0600-\u06FF])")
 
     /** Converts any Latin or Arabic-Indic digits to Persian digits. */
     fun toPersianDigits(input: String): String {
@@ -113,20 +116,20 @@ object PersianFormat {
             }
         }
         return sb.toString()
-            .replace(Regex("[\\t ]+"), " ")
+            .replace(SPACE_RUN_REGEX, " ")
             .trim()
     }
 
     /** Normalizes text for search comparisons (Persian letters + Latin digits + lowercase). */
     fun searchKey(raw: String): String =
         toLatinDigits(normalizePersian(raw)).replace(ZWNJ.toString(), " ").lowercase()
-            .replace(Regex("\\s+"), " ")
+            .replace(WHITESPACE_RUN_REGEX, " ")
             .trim()
 
     /** Ensures proper Persian half-space (ZWNJ) around common prefixes like می / نمی. */
     fun polishPersianText(input: String): String {
         return input
-            .replace(Regex("(?<=^|\\s)(ن?می) (?=[\\u0600-\\u06FF])"), "$1$ZWNJ")
+            .replace(MI_PREFIX_REGEX, "$1$ZWNJ")
             .replace(" ,", "،")
             .replace(",", "،")
             .trim()

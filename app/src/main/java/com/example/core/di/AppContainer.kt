@@ -155,12 +155,15 @@ class AppContainer(
             db.accountingDao().getCategoriesIncludingDeleted(accountId).forEach {
                 add(SyncRecordSerializer.fromCategory(it))
             }
-            db.accountingDao().getBankAccountsIncludingDeleted(accountId).forEach {
-                add(SyncRecordSerializer.fromBankAccount(it))
-            }
-            db.accountingDao().getTransactionsIncludingDeleted(accountId).forEach {
-                add(SyncRecordSerializer.fromTransaction(it))
-            }
+            val allTransactions = db.accountingDao().getTransactionsIncludingDeleted(accountId)
+            val approvedBankAccountIds = allTransactions
+                .filter { !it.pendingApproval && !it.deleted }
+                .map { it.bankAccountId }.toSet()
+            db.accountingDao().getBankAccountsIncludingDeleted(accountId)
+                .filter { it.deleted || it.id in approvedBankAccountIds }
+                .forEach { add(SyncRecordSerializer.fromBankAccount(it)) }
+            allTransactions.filter { !it.pendingApproval }
+                .forEach { add(SyncRecordSerializer.fromTransaction(it)) }
             db.assetsDao().getOtherAssetsIncludingDeleted(accountId).forEach {
                 add(SyncRecordSerializer.fromOtherAsset(it))
             }

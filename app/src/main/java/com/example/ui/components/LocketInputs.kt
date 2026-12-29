@@ -229,7 +229,7 @@ fun LocketTextField(
             value = value,
             onValueChange = onValueChange,
             label = { Text(label) },
-            placeholder = placeholder?.let { p -> { Text(p, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)) } },
+            placeholder = placeholder?.let { p -> { Text(p, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
             leadingIcon = leadingIcon?.let { ic ->
                 {
                     Icon(
@@ -316,7 +316,7 @@ fun LocketAmountField(
             placeholder = {
                 Text(
                     "مثلاً ۲۵۰٬۰۰۰",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             trailingIcon = {
@@ -425,7 +425,7 @@ fun LocketCodeField(
                     {
                         Text(
                             p,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },

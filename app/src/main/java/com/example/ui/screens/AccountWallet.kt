@@ -356,7 +356,6 @@ private fun CardFront(
                 )
             }
             val number = when {
-                account.cardNumber.isNotEmpty() && !hideAmounts -> BankCardInfo.groupCard(account.cardNumber)
                 account.cardNumber.isNotEmpty() -> PersianFormat.formatMaskedCardTail(account.cardNumber)
                 account.maskedTail != "0000" -> PersianFormat.formatCardTail(account.maskedTail, hideAmounts)
                 else -> ""
@@ -426,33 +425,33 @@ private fun CardBack(
             shown = if (hide) PersianFormat.formatMaskedCardTail(account.cardNumber)
             else BankCardInfo.groupCard(account.cardNumber),
             value = account.cardNumber,
-            onCopy = onCopy
+            onCopy = if (hide) ({ _, _ -> }) else onCopy
         )
         CardField(
             label = "شبا",
             shown = if (hide) "IR $mask" else BankCardInfo.groupIban(account.iban),
             value = BankCardInfo.fullIban(account.iban),
-            onCopy = onCopy
+            onCopy = if (hide) ({ _, _ -> }) else onCopy
         )
         CardField(
             label = "شماره حساب",
             shown = if (hide) mask else account.accountNumber,
             value = account.accountNumber,
-            onCopy = onCopy
+            onCopy = if (hide) ({ _, _ -> }) else onCopy
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CardField(
                 label = "انقضا",
                 shown = if (hide) mask else BankCardInfo.formatExpiry(account.expiry),
                 value = BankCardInfo.formatExpiry(account.expiry),
-                onCopy = onCopy,
+                onCopy = if (hide) ({ _, _ -> }) else onCopy,
                 modifier = Modifier.weight(1f)
             )
             CardField(
                 label = "CVV2",
                 shown = if (hide) mask else account.cvv2,
                 value = account.cvv2,
-                onCopy = onCopy,
+                onCopy = if (hide) ({ _, _ -> }) else onCopy,
                 modifier = Modifier.weight(1f)
             )
         }
