@@ -72,6 +72,12 @@ object PersianFormat {
         return "•••• $last4"
     }
 
+    /** Card/account tail for display: in the clear unless the user turned hiding on in settings. */
+    fun formatCardTail(tail: String?, hide: Boolean): String {
+        val masked = formatMaskedCardTail(tail)
+        return if (hide) masked else masked.removePrefix("•••• ")
+    }
+
     /** Formats secret codes / TOTP strictly in Latin digits grouped for readability. */
     fun formatSecretCodeLatin(code: String): String {
         val latin = toLatinDigits(code).filter { it.isDigit() }

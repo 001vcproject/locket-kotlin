@@ -133,6 +133,9 @@ class SyncRecordApplier(
         }
     }
 
+    private fun mergeDetail(incoming: String, local: String, preferIncoming: Boolean): String =
+        if (preferIncoming) incoming.ifBlank { local } else local.ifBlank { incoming }
+
     private fun dispatchReminderSchedules(reminders: List<ReminderEntity>) {
         val scheduler = reminderScheduler ?: return
         for (reminder in reminders) {
@@ -251,7 +254,12 @@ class SyncRecordApplier(
                             createdAt = incomingCreatedAt,
                             updatedAt = record.updatedAt,
                             version = record.version,
-                            deleted = record.deleted
+                            deleted = record.deleted,
+                            cardNumber = o.optString("cardNumber", ""),
+                            accountNumber = o.optString("accountNumber", ""),
+                            iban = o.optString("iban", ""),
+                            expiry = o.optString("expiry", ""),
+                            cvv2 = o.optString("cvv2", "")
                         )
                     )
                     return true
@@ -283,7 +291,14 @@ class SyncRecordApplier(
                     createdAt = minOf(existing.createdAt, incomingCreatedAt),
                     updatedAt = maxOf(existing.updatedAt, record.updatedAt),
                     version = maxOf(existing.version, record.version),
-                    deleted = if (acceptIncoming) record.deleted else existing.deleted
+                    deleted = if (acceptIncoming) record.deleted else existing.deleted,
+                    // A blank value never erases details: balance updates on a device that
+                    // does not have them yet would otherwise wipe them.
+                    cardNumber = mergeDetail(o.optString("cardNumber", ""), existing.cardNumber, acceptIncoming),
+                    accountNumber = mergeDetail(o.optString("accountNumber", ""), existing.accountNumber, acceptIncoming),
+                    iban = mergeDetail(o.optString("iban", ""), existing.iban, acceptIncoming),
+                    expiry = mergeDetail(o.optString("expiry", ""), existing.expiry, acceptIncoming),
+                    cvv2 = mergeDetail(o.optString("cvv2", ""), existing.cvv2, acceptIncoming)
                 )
                 // Re-point any transactions/discrepancies referencing the losing ID BEFORE deleting it.
                 if (losingId != keeperId) {

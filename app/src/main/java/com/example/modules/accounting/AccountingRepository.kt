@@ -1008,6 +1008,20 @@ class AccountingRepository(
                 else -> null
             } ?: continue
             accountingDao.reassignTransactions(accountId, acc.id, target.id, target.bankId)
+            // Carry typed card details over before the duplicate disappears.
+            val current = accountingDao.findBankAccountById(target.id) ?: target
+            val carried = current.copy(
+                cardNumber = current.cardNumber.ifBlank { acc.cardNumber },
+                accountNumber = current.accountNumber.ifBlank { acc.accountNumber },
+                iban = current.iban.ifBlank { acc.iban },
+                expiry = current.expiry.ifBlank { acc.expiry },
+                cvv2 = current.cvv2.ifBlank { acc.cvv2 }
+            )
+            if (carried != current) {
+                val saved = carried.copy(updatedAt = now, version = current.version + 1)
+                accountingDao.upsertBankAccount(saved)
+                emitSyncRecord(SyncRecordSerializer.fromBankAccount(saved), deferred)
+            }
             val deletedAcc = acc.copy(deleted = true, hidden = true, updatedAt = now, version = acc.version + 1)
             accountingDao.upsertBankAccount(deletedAcc)
             emitSyncRecord(SyncRecordSerializer.fromBankAccount(deletedAcc), deferred)

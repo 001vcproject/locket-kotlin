@@ -1,5 +1,20 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.ExperimentalAnimationApi
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.graphicsLayer
+import com.example.modules.accounting.BankCardInfo
+import com.example.modules.accounting.BankMetadata
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -75,10 +90,20 @@ private val CardShape = RoundedCornerShape(22.dp)
 private const val FoldAbove = 4
 private const val FoldedCount = 3
 
+/**
+ * The one place an account's name is written: the user's own name if they set one,
+ * otherwise the bank's name. The generated "(1234)" suffix is never shown.
+ */
+internal fun accountTitle(account: BankAccountEntity): String {
+    val bank = IranianBanks.byId(account.bankId)
+    val name = account.displayName.removeSuffix("(${account.maskedTail})").trim()
+    return if (name.isEmpty() || name == bank.shortNameFa) bank.nameFa else name
+}
+
 /** No-op outside a SharedTransitionLayout (previews, unit tests, reduced motion). */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun Modifier.sharedBankCard(accountId: String): Modifier {
+private fun Modifier.sharedBankCard(accountId: String, zIndex: Float): Modifier {
     val shared = LocalCardSharedScope.current
     val visibility = LocalCardVisibilityScope.current
     if (shared == null || visibility == null || !LocalAnimationsEnabled.current) return this
@@ -87,8 +112,30 @@ private fun Modifier.sharedBankCard(accountId: String): Modifier {
         base.sharedElement(
             rememberSharedContentState(key = "bank_card_$accountId"),
             animatedVisibilityScope = visibility,
+            zIndexInOverlay = zIndex,
             boundsTransform = { _, _ -> spring(dampingRatio = 0.86f, stiffness = 320f) }
         )
+    }
+}
+
+/**
+ * The travelling card is drawn in the transition overlay, above everything else. Cards
+ * that sit in front of it in the stack must join the overlay too, or it flies over
+ * them and then jumps behind when the transition ends.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalAnimationApi::class)
+@Composable
+private fun Modifier.aboveTravellingCard(zIndex: Float): Modifier {
+    val shared = LocalCardSharedScope.current
+    val visibility = LocalCardVisibilityScope.current
+    if (shared == null || visibility == null || !LocalAnimationsEnabled.current) return this
+    val base = this
+    return with(shared) {
+        with(visibility) {
+            base
+                .renderInSharedTransitionScopeOverlay(zIndexInOverlay = zIndex)
+                .animateEnterExit(enter = fadeIn(tween(160)), exit = fadeOut(tween(110)))
+        }
     }
 }
 
@@ -102,7 +149,8 @@ internal fun AccountWalletStack(
     shares: Map<String, Int>,
     hideAmounts: Boolean,
     onOpen: (BankAccountEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    travellingId: String? = null
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val foldable = accounts.size > FoldAbove
@@ -119,6 +167,7 @@ internal fun AccountWalletStack(
     )
 
     Column(modifier = modifier.fillMaxWidth()) {
+        val travellingIndex = backToFront.indexOfFirst { it.id == travellingId }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -133,7 +182,13 @@ internal fun AccountWalletStack(
                         hideAmounts = hideAmounts,
                         height = cardHeight,
                         onClick = { onOpen(account) },
+                        zIndex = index.toFloat(),
                         modifier = Modifier
+                            .then(
+                                if (travellingIndex >= 0 && index > travellingIndex) {
+                                    Modifier.aboveTravellingCard(index.toFloat())
+                                } else Modifier
+                            )
                             .offset(y = peek * index)
                             .testTag("bank_deck_card_${account.id}")
                     )
@@ -159,7 +214,7 @@ internal fun AccountWalletStack(
 
 /**
  * One flat, bank-coloured card. The top strip (name + balance) is what stays
- * visible inside the stack; the bottom line is secondary detail.
+ * visible inside the stack. With [flipped] it turns over to show the card details.
  */
 @Composable
 internal fun BankCard(
@@ -168,29 +223,44 @@ internal fun BankCard(
     hideAmounts: Boolean,
     modifier: Modifier = Modifier,
     height: Dp = CardHeight * cardScale(),
-    onClick: (() -> Unit)? = null
+    onClick: (() -> Unit)? = null,
+    zIndex: Float = 0f,
+    flipped: Boolean = false,
+    onCopy: (label: String, value: String) -> Unit = { _, _ -> },
+    onAddDetails: () -> Unit = {}
 ) {
     val bank = IranianBanks.byId(account.bankId)
     val face = remember(bank.color) { cardFace(bank.color) }
     val faceBrush = remember(face) {
         Brush.verticalGradient(listOf(face, lerp(face, Color.Black, 0.14f)))
     }
-    val secondary = Color.White.copy(alpha = 0.76f)
+    val animations = LocalAnimationsEnabled.current
 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val lift by animateDpAsState(
         targetValue = if (pressed) (-6).dp else 0.dp,
-        animationSpec = LocketMotion.pressSpring(LocalAnimationsEnabled.current),
+        animationSpec = LocketMotion.pressSpring(animations),
         label = "card_lift"
     )
+    val rotation by animateFloatAsState(
+        targetValue = if (flipped) 180f else 0f,
+        animationSpec = if (animations) spring(dampingRatio = 0.82f, stiffness = 260f) else snap(),
+        label = "card_flip"
+    )
+    // The faces swap while the card is edge-on.
+    val showBack = rotation > 90f
+    val density = LocalDensity.current.density
 
     Box(
         modifier = modifier
             .offset(y = lift)
-            .sharedBankCard(account.id)
+            .sharedBankCard(account.id, zIndex)
             .fillMaxWidth()
-            .height(height)
+            .graphicsLayer {
+                rotationY = rotation
+                cameraDistance = 14f * density
+            }
             .shadow(elevation = 10.dp, shape = CardShape)
             .clip(CardShape)
             .background(faceBrush)
@@ -205,39 +275,70 @@ internal fun BankCard(
                     )
                 } else Modifier
             )
-            .padding(horizontal = 20.dp, vertical = 16.dp)
+            .then(if (animations) Modifier.animateContentSize() else Modifier)
     ) {
-        Column(
-            modifier = Modifier.fillMaxSize(),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = account.displayName,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                PrivacyAmountText(
-                    rial = account.latestBalanceRial,
-                    hideAmounts = hideAmounts,
-                    color = Color.White,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "pnum")
-                )
-            }
+        if (showBack) {
+            CardBack(
+                account = account,
+                hide = hideAmounts,
+                minHeight = height,
+                onCopy = onCopy,
+                onAddDetails = onAddDetails,
+                // Counter-rotate so the back does not read mirrored.
+                modifier = Modifier.graphicsLayer { rotationY = 180f }
+            )
+        } else {
+            CardFront(account, bank, sharePercent, hideAmounts, height)
+        }
+    }
+}
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
+@Composable
+private fun CardFront(
+    account: BankAccountEntity,
+    bank: BankMetadata,
+    sharePercent: Int?,
+    hideAmounts: Boolean,
+    height: Dp
+) {
+    val secondary = Color.White.copy(alpha = 0.76f)
+    val title = accountTitle(account)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(height)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = title,
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            PrivacyAmountText(
+                rial = account.latestBalanceRial,
+                hideAmounts = hideAmounts,
+                color = Color.White,
+                style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "pnum")
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                // Only when the user's own name hides which bank this is.
+                if (title != bank.nameFa && !title.contains(bank.shortNameFa)) {
                     Text(
                         text = bank.nameFa,
                         color = Color.White,
@@ -245,21 +346,148 @@ internal fun BankCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = cardCaption(account, sharePercent, hideAmounts),
-                        color = secondary,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-                LtrText(
-                    text = PersianFormat.formatMaskedCardTail(account.maskedTail),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = secondary
+                Text(
+                    text = cardCaption(account, sharePercent, hideAmounts),
+                    color = secondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+            val number = when {
+                account.cardNumber.isNotEmpty() && !hideAmounts -> BankCardInfo.groupCard(account.cardNumber)
+                account.cardNumber.isNotEmpty() -> PersianFormat.formatMaskedCardTail(account.cardNumber)
+                account.maskedTail != "0000" -> PersianFormat.formatCardTail(account.maskedTail, hideAmounts)
+                else -> ""
+            }
+            if (number.isNotEmpty()) {
+                LtrText(text = number, style = MaterialTheme.typography.titleSmall, color = secondary)
+            }
         }
+    }
+}
+
+@Composable
+private fun CardBack(
+    account: BankAccountEntity,
+    hide: Boolean,
+    minHeight: Dp,
+    onCopy: (String, String) -> Unit,
+    onAddDetails: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val empty = listOf(account.cardNumber, account.iban, account.accountNumber, account.expiry, account.cvv2)
+        .all { it.isEmpty() }
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = minHeight)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("bank_card_back"),
+        verticalArrangement = Arrangement.Center
+    ) {
+        if (empty) {
+            Text(
+                text = "مشخصات این کارت هنوز ثبت نشده",
+                color = Color.White,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.align(Alignment.CenterHorizontally)
+            )
+            TextButton(
+                onClick = onAddDetails,
+                modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = Color.White)
+            ) { Text("افزودن مشخصات", fontWeight = FontWeight.Bold) }
+            return@Column
+        }
+        // Tapping here (anywhere but a field) turns the card back over.
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = accountTitle(account),
+                color = Color.White,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "برگرداندن کارت",
+                color = Color.White.copy(alpha = 0.72f),
+                style = MaterialTheme.typography.labelSmall
+            )
+        }
+        val mask = "••••"
+        CardField(
+            label = "شماره کارت",
+            shown = if (hide) PersianFormat.formatMaskedCardTail(account.cardNumber)
+            else BankCardInfo.groupCard(account.cardNumber),
+            value = account.cardNumber,
+            onCopy = onCopy
+        )
+        CardField(
+            label = "شبا",
+            shown = if (hide) "IR $mask" else BankCardInfo.groupIban(account.iban),
+            value = BankCardInfo.fullIban(account.iban),
+            onCopy = onCopy
+        )
+        CardField(
+            label = "شماره حساب",
+            shown = if (hide) mask else account.accountNumber,
+            value = account.accountNumber,
+            onCopy = onCopy
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CardField(
+                label = "انقضا",
+                shown = if (hide) mask else BankCardInfo.formatExpiry(account.expiry),
+                value = BankCardInfo.formatExpiry(account.expiry),
+                onCopy = onCopy,
+                modifier = Modifier.weight(1f)
+            )
+            CardField(
+                label = "CVV2",
+                shown = if (hide) mask else account.cvv2,
+                value = account.cvv2,
+                onCopy = onCopy,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+/** A labelled value; the whole row copies it. Empty fields are left out. */
+@Composable
+private fun CardField(
+    label: String,
+    shown: String,
+    value: String,
+    onCopy: (String, String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (value.isEmpty()) return
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClickLabel = "کپی $label") { onCopy(label, value) }
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(label, color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelSmall)
+            LtrText(text = shown, style = MaterialTheme.typography.titleSmall, color = Color.White)
+        }
+        Icon(
+            imageVector = Icons.Rounded.ContentCopy,
+            contentDescription = null,
+            tint = Color.White.copy(alpha = 0.72f),
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 

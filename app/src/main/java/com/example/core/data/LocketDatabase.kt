@@ -46,7 +46,7 @@ import java.io.File
         OtherAssetEntity::class,
         MarketRateEntity::class
     ],
-    version = 6, // Sender approval keyed by (address, bank) for shared bulk numbers
+    version = 7, // Card details on bank accounts
     exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
@@ -276,8 +276,17 @@ abstract class LocketDatabase : RoomDatabase() {
             }
         }
 
+        /** Adds the optional card details to bank accounts. */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                listOf("cardNumber", "accountNumber", "iban", "expiry", "cvv2").forEach { column ->
+                    db.execSQL("ALTER TABLE `bank_accounts` ADD COLUMN `$column` TEXT NOT NULL DEFAULT ''")
+                }
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> =
-            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
 
         @Volatile private var instance: LocketDatabase? = null
         @Volatile private var activeDbName: String? = null

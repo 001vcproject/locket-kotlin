@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.modules.accounting.BankCardInfo
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -499,7 +500,7 @@ internal fun TransactionDetailDialog(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall)
                     LtrText(
-                        PersianFormat.formatMaskedCardTail(tx.maskedTail),
+                        PersianFormat.formatCardTail(tx.maskedTail, hideAmounts),
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
                     )
                 }
@@ -548,7 +549,19 @@ internal fun EditBankAccountDialog(
     onDismiss: () -> Unit,
     onSave: (BankAccountEntity) -> Unit
 ) {
-    var name by remember { mutableStateOf(account.displayName) }
+    val initialName = remember(account) { accountTitle(account) }
+    var name by remember { mutableStateOf(initialName) }
+    var card by remember { mutableStateOf(account.cardNumber) }
+    var accountNo by remember { mutableStateOf(account.accountNumber) }
+    var iban by remember { mutableStateOf(account.iban) }
+    var expiry by remember { mutableStateOf(account.expiry) }
+    var cvv by remember { mutableStateOf(account.cvv2) }
+    val cardError = BankCardInfo.cardError(card)
+    val ibanError = BankCardInfo.ibanError(iban)
+    val expiryError = BankCardInfo.expiryError(expiry)
+    val cvvError = BankCardInfo.cvvError(cvv)
+    val valid = listOf(cardError, ibanError, expiryError, cvvError).all { it == null }
+    val number = KeyboardOptions(keyboardType = KeyboardType.Number)
     var includeInTotal by remember { mutableStateOf(account.includeInTotal) }
     var hidden by remember { mutableStateOf(account.hidden) }
 
@@ -557,12 +570,54 @@ internal fun EditBankAccountDialog(
         shape = LocketDialogShape,
         title = { Text("ویرایش حساب بانکی", fontWeight = FontWeight.Bold) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 LocketTextField(
                     value = name,
                     onValueChange = { name = it },
                     label = "نام حساب",
                     singleLine = true
+                )
+                LocketTextField(
+                    value = card,
+                    onValueChange = { card = BankCardInfo.digits(it, 16) },
+                    label = "شماره کارت",
+                    errorText = cardError,
+                    keyboardOptions = number,
+                    testTag = "edit_card_number"
+                )
+                LocketTextField(
+                    value = accountNo,
+                    onValueChange = { accountNo = BankCardInfo.accountNumber(it) },
+                    label = "شماره حساب",
+                    keyboardOptions = number,
+                    testTag = "edit_account_number"
+                )
+                LocketTextField(
+                    value = iban,
+                    onValueChange = { iban = BankCardInfo.ibanDigits(it) },
+                    label = "شماره شبا (بدون IR)",
+                    errorText = ibanError,
+                    keyboardOptions = number,
+                    testTag = "edit_iban"
+                )
+                LocketTextField(
+                    value = expiry,
+                    onValueChange = { expiry = BankCardInfo.digits(it, 4) },
+                    label = "تاریخ انقضا (سال و ماه، مثل 0807)",
+                    errorText = expiryError,
+                    keyboardOptions = number,
+                    testTag = "edit_expiry"
+                )
+                LocketTextField(
+                    value = cvv,
+                    onValueChange = { cvv = BankCardInfo.digits(it, 4) },
+                    label = "CVV2",
+                    errorText = cvvError,
+                    keyboardOptions = number,
+                    testTag = "edit_cvv2"
                 )
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text("محاسبه در موجودی کل", modifier = Modifier.weight(1f).padding(end = 8.dp))
@@ -576,7 +631,23 @@ internal fun EditBankAccountDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(account.copy(displayName = name.trim().ifBlank { account.displayName }, includeInTotal = includeInTotal, hidden = hidden)) },
+                onClick = {
+                    val typed = name.trim()
+                    onSave(
+                        account.copy(
+                            // An untouched name stays as stored.
+                            displayName = if (typed.isBlank() || typed == initialName) account.displayName else typed,
+                            includeInTotal = includeInTotal,
+                            hidden = hidden,
+                            cardNumber = card,
+                            accountNumber = accountNo,
+                            iban = iban,
+                            expiry = expiry,
+                            cvv2 = cvv
+                        )
+                    )
+                },
+                enabled = valid,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text("ذخیره")

@@ -132,7 +132,7 @@ internal fun SendersAndReviewTab(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LtrText(
-                            PersianFormat.formatMaskedCardTail(s.maskedTail),
+                            PersianFormat.formatCardTail(s.maskedTail, hideAmounts),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

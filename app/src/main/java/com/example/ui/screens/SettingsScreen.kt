@@ -483,7 +483,7 @@ fun SettingsScreen(vm: LocketViewModel) {
         // 11: General Preferences grouped switches with hairline dividers
         item {
             GroupedListCard {
-                SettingSwitchRow("مخفی کردن مبالغ", settings.hideAmounts, horizontalPadding = 16.dp) {
+                SettingSwitchRow("مخفی کردن مبالغ و شماره‌ها", settings.hideAmounts, horizontalPadding = 16.dp) {
                     vm.settingsStore.update { s -> s.copy(hideAmounts = it) }
                 }
                 LocketListDivider(insetStart = 16.dp)

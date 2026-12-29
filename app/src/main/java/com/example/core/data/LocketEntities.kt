@@ -55,7 +55,13 @@ data class BankAccountEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val version: Long = 1L,
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    // Optional card details typed by the user; bare Latin characters, "" when unset.
+    val cardNumber: String = "",
+    val accountNumber: String = "",
+    val iban: String = "", // 24 digits, without "IR"
+    val expiry: String = "", // YYMM
+    val cvv2: String = ""
 )
 
 /** Bank SMS transaction (exact Rial internally, stable unique fingerprint, NO raw SMS, NO OTP). */

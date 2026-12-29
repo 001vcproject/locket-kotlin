@@ -293,6 +293,35 @@ class LocketUiUpgradeTest {
     }
 
     @Test
+    fun `BankAccountDetailView flips the card and copies a detail`() {
+        val account = sampleAccount("a1", bankId = "mellat", name = "ملت", tail = "1234", balanceRial = 50_000_000L)
+            .copy(cardNumber = "6037000011112222", cvv2 = "123")
+        var copied: String? = null
+        composeRule.setContent {
+            LocketTheme {
+                CompositionLocalProvider(LocalAnimationsEnabled provides false) {
+                    BankAccountDetailView(
+                        account = account,
+                        allAccounts = listOf(account),
+                        transactions = emptyList(),
+                        categories = emptyList(),
+                        hideAmounts = false,
+                        onBack = {},
+                        onEdit = {},
+                        onSelectTransaction = {},
+                        onCopy = { _, value -> copied = value }
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("bank_card_back", useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag("account_detail_card").performClick()
+        composeRule.onNodeWithTag("bank_card_back", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithText("شماره کارت").performClick()
+        assertEquals("6037000011112222", copied)
+    }
+
+    @Test
     fun `BankAccountsOverviewSection hideAmounts masks balances and hides percentage share`() {
         val a1 = sampleAccount("a1", bankId = "mellat", name = "ملت", tail = "1234", balanceRial = 50_000_000L)
         val a2 = sampleAccount("a2", bankId = "saman", name = "سامان", tail = "5678", balanceRial = 50_000_000L)

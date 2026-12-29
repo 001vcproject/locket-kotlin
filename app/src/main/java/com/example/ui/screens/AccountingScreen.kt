@@ -213,10 +213,10 @@ fun AccountingScreen(vm: LocketViewModel) {
                         AnimatedVisibility(
                             visible = section != 0 || focusedAccount == null,
                             enter = if (animationsEnabled) {
-                                expandVertically(LocketMotion.fluidSpring(true)) + fadeIn(LocketMotion.smoothTween(200, true))
+                                expandVertically(LocketMotion.fluidSpring(true), expandFrom = Alignment.Top) + fadeIn(LocketMotion.smoothTween(200, true))
                             } else fadeIn(snap()),
                             exit = if (animationsEnabled) {
-                                shrinkVertically(LocketMotion.fluidSpring(true)) + fadeOut(LocketMotion.exitTween(100, true))
+                                shrinkVertically(LocketMotion.fluidSpring(true), shrinkTowards = Alignment.Top) + fadeOut(LocketMotion.exitTween(100, true))
                             } else fadeOut(snap())
                         ) {
                             Column {
@@ -332,6 +332,7 @@ fun AccountingScreen(vm: LocketViewModel) {
                                                     hideAmounts = settings.hideAmounts,
                                                     onBack = { vm.updateUiState { it.copy(focusedBankAccountId = null) } },
                                                     onEdit = { editingAccount = it },
+                                                    onCopy = vm::copySecret,
                                                     onSelectTransaction = { selectedTxId = it.id }
                                                 )
                                             } else {

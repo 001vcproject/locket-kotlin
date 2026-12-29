@@ -403,7 +403,7 @@ internal fun SetupImportStep(
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall)
                         LtrText(
-                            PersianFormat.formatMaskedCardTail(sender.maskedTail),
+                            PersianFormat.formatCardTail(sender.maskedTail, false),
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp)
                         )
                     }

@@ -460,7 +460,12 @@ object EncryptedBackupManager {
                         createdAt = o.optLong("createdAt", now),
                         updatedAt = o.optLong("updatedAt", now),
                         version = o.optLong("version", 1L),
-                        deleted = o.optBoolean("deleted", false)
+                        deleted = o.optBoolean("deleted", false),
+                        cardNumber = o.optString("cardNumber", ""),
+                        accountNumber = o.optString("accountNumber", ""),
+                        iban = o.optString("iban", ""),
+                        expiry = o.optString("expiry", ""),
+                        cvv2 = o.optString("cvv2", "")
                     )
                     val existing = db.accountingDao().findBankAccountById(id)
                         ?: db.accountingDao().findBankAccountByKey(accountId, entity.bankId, entity.maskedTail)
@@ -469,7 +474,15 @@ object EncryptedBackupManager {
                     if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
                         skipped++; continue
                     }
-                    val toSave = if (targetId != id) entity.copy(id = targetId) else entity
+                    // Backups made before card details existed must not blank them out.
+                    val toSave = entity.copy(
+                        id = targetId,
+                        cardNumber = entity.cardNumber.ifBlank { existing?.cardNumber.orEmpty() },
+                        accountNumber = entity.accountNumber.ifBlank { existing?.accountNumber.orEmpty() },
+                        iban = entity.iban.ifBlank { existing?.iban.orEmpty() },
+                        expiry = entity.expiry.ifBlank { existing?.expiry.orEmpty() },
+                        cvv2 = entity.cvv2.ifBlank { existing?.cvv2.orEmpty() }
+                    )
                     db.accountingDao().upsertBankAccount(toSave)
                     appliedRecords.add(SyncRecordSerializer.fromBankAccount(toSave))
                     rAccounts++

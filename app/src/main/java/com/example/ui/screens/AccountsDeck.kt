@@ -275,7 +275,8 @@ internal fun BankAccountsOverviewSection(
                         onSelectAccountInDeck(acc.id)
                         onOpenAccountDetail(acc)
                     },
-                    modifier = Modifier.testTag("accounts_deck_section")
+                    modifier = Modifier.testTag("accounts_deck_section"),
+                    travellingId = selectedAccountId
                 )
                 Spacer(Modifier.height(24.dp))
             }
@@ -441,8 +442,8 @@ internal fun BankAccountsOverviewSection(
                     hiddenAccounts.forEachIndexed { idx, acc ->
                         val bank = IranianBanks.byId(acc.bankId)
                         LocketListRow(
-                            title = acc.displayName,
-                            subtitle = "${bank.nameFa} • ${PersianFormat.formatMaskedCardTail(acc.maskedTail)}",
+                            title = accountTitle(acc),
+                            subtitle = PersianFormat.formatCardTail(acc.maskedTail, hideAmounts),
                             leading = { LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color) },
                             trailing = {
                                 TextButton(
@@ -483,12 +484,15 @@ internal fun BankAccountDetailView(
     hideAmounts: Boolean,
     onBack: () -> Unit,
     onEdit: (BankAccountEntity) -> Unit,
-    onSelectTransaction: (BankTransactionEntity) -> Unit
+    onSelectTransaction: (BankTransactionEntity) -> Unit,
+    onCopy: (label: String, value: String) -> Unit = { _, _ -> }
 ) {
-    BackHandler(onBack = onBack)
+    var flipped by remember(account.id) { mutableStateOf(false) }
+    // Back first turns the card face up again.
+    val goBack = { if (flipped) flipped = false else onBack() }
+    BackHandler(onBack = goBack)
 
     val glass = LocalLocketGlass.current
-    val bank = IranianBanks.byId(account.bankId)
     val shares = remember(allAccounts) { computeAccountShares(allAccounts) }
     val accountTxs = remember(transactions, account.id) {
         transactions.filter { it.bankAccountId == account.id && !it.deleted }
@@ -523,28 +527,15 @@ internal fun BankAccountDetailView(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("account_detail_back")) {
+                IconButton(onClick = goBack, modifier = Modifier.testTag("account_detail_back")) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack, // RTL: points right, back toward start
                         contentDescription = "بازگشت به کارت‌ها"
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = account.displayName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = bank.nameFa,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Spacer(Modifier.weight(1f))
                 IconButton(onClick = { onEdit(account) }, modifier = Modifier.testTag("account_detail_edit")) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "ویرایش ${account.displayName}")
+                    Icon(Icons.Rounded.Edit, contentDescription = "ویرایش ${accountTitle(account)}")
                 }
             }
         }
@@ -553,7 +544,12 @@ internal fun BankAccountDetailView(
             BankCard(
                 account = account,
                 sharePercent = shares[account.id],
-                hideAmounts = hideAmounts
+                hideAmounts = hideAmounts,
+                flipped = flipped,
+                onClick = { flipped = !flipped },
+                onCopy = onCopy,
+                onAddDetails = { onEdit(account) },
+                modifier = Modifier.testTag("account_detail_card")
             )
             Spacer(Modifier.height(12.dp))
             Row(
