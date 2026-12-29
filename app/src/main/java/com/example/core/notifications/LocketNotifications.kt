@@ -38,7 +38,8 @@ import java.util.Calendar
  * - Life reminder notifications with relative today/tomorrow wording, grouped by kind, quiet hours (medication exempt), and 1h/3h snooze actions.
  */
 object LocketNotifications {
-    const val CHANNEL_PERSISTENT = "locket_persistent_silent"
+    private const val LEGACY_CHANNEL_PERSISTENT = "locket_persistent_silent"
+    const val CHANNEL_PERSISTENT = "locket_persistent_silent_v2"
     const val CHANNEL_TRANSACTIONS = "locket_transactions_silent"
     const val CHANNEL_REMINDERS = "locket_reminders"
     const val CHANNEL_MEDICATION = "locket_medication"
@@ -159,6 +160,10 @@ object LocketNotifications {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
 
+        // Android ignores importance changes on an already-created channel ID,
+        // so migrating to v2 guarantees existing installs get IMPORTANCE_MIN
+        // (hidden from the top status bar, visible with the L icon in the shade).
+        runCatching { nm.deleteNotificationChannel(LEGACY_CHANNEL_PERSISTENT) }
         val persistent = NotificationChannel(
             CHANNEL_PERSISTENT,
             context.getString(R.string.notif_channel_persistent),
@@ -250,11 +255,15 @@ object LocketNotifications {
             .setContentText(model.plainFallbackText)
             .setOngoing(true)
             .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setLocalOnly(true)
             .setShowWhen(false)
+            .setBadgeIconType(NotificationCompat.BADGE_ICON_NONE)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setGroup(GROUP_BANK_SMS)
             .setGroupSummary(true)
+            .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
             .setContentIntent(openIntent)
 
         if (useCustomLayout) {

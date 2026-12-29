@@ -324,14 +324,31 @@ class PersistentNotificationTest {
     }
 
     @Test
-    fun `persistent channel is IMPORTANCE_MIN silent secret while reminders stay separate`() {
-        LocketNotifications.ensureChannels(context)
+    fun `persistent channel migrates to fresh IMPORTANCE_MIN silent secret while keeping L icon and separate reminders`() {
         val nm = context.getSystemService(NotificationManager::class.java)
+        // Simulate an older install whose legacy channel had higher importance.
+        val legacy = android.app.NotificationChannel(
+            "locket_persistent_silent",
+            "وضعیت لاکت",
+            NotificationManager.IMPORTANCE_LOW
+        )
+        nm.createNotificationChannel(legacy)
+
+        LocketNotifications.ensureChannels(context)
+        assertNull("Legacy persistent channel should be deleted", nm.getNotificationChannel("locket_persistent_silent"))
+
         val persistentChannel = nm.getNotificationChannel(LocketNotifications.CHANNEL_PERSISTENT)
         assertNotNull(persistentChannel)
         assertEquals(NotificationManager.IMPORTANCE_MIN, persistentChannel.importance)
         assertFalse(persistentChannel.canShowBadge())
         assertEquals(Notification.VISIBILITY_SECRET, persistentChannel.lockscreenVisibility)
+
+        val persistentNotif = LocketNotifications.buildPersistentStatusNotification(context)
+        assertEquals(R.drawable.ic_locket_mark, persistentNotif.smallIcon.resId)
+        assertEquals(NotificationCompat.GROUP_ALERT_CHILDREN, persistentNotif.groupAlertBehavior)
+        assertTrue((persistentNotif.flags and Notification.FLAG_LOCAL_ONLY) != 0)
+        assertTrue((persistentNotif.flags and Notification.FLAG_ONLY_ALERT_ONCE) != 0)
+        assertEquals(NotificationCompat.BADGE_ICON_NONE, persistentNotif.badgeIconType)
 
         val reminderChannel = nm.getNotificationChannel(LocketNotifications.CHANNEL_REMINDERS)
         assertNotNull(reminderChannel)
