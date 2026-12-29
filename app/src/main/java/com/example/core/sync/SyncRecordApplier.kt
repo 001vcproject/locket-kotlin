@@ -567,7 +567,15 @@ class SyncRecordApplier(
                         updatedAt = record.updatedAt,
                         version = record.version,
                         deleted = record.deleted,
-                        parentId = o.optString("parentId", "")
+                        // A payload from a pre-hierarchy app version has no
+                        // parentId field at all; defaulting to "" would wipe
+                        // the hierarchy placement on this device. Only an
+                        // explicitly present parentId may move the item.
+                        parentId = if (o.has("parentId")) {
+                            o.optString("parentId", "")
+                        } else {
+                            existing?.parentId ?: ""
+                        }
                     )
                 )
                 true

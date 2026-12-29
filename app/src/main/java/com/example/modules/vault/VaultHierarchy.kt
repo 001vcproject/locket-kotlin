@@ -64,6 +64,19 @@ data class VaultCascadeCounts(
 
 object VaultHierarchyBuilder {
 
+    /**
+     * Explicit "user detached this item" marker. Legacy pre-hierarchy rows
+     * carry `parentId = ""` and are auto-grouped by the one-time legacy
+     * migration on every unlock; an item the user deliberately moved to
+     * «موارد بدون ایمیل» must NOT be re-attached by that migration, so the
+     * detach action stores this sentinel instead of "". It syncs and backs
+     * up like any other parentId and resolves to no parent in the builder.
+     */
+    const val UNASSIGNED_PARENT_ID = "__locket_unassigned__"
+
+    fun isUnassignedParent(parentId: String): Boolean =
+        parentId.isBlank() || parentId == UNASSIGNED_PARENT_ID
+
     private val EMAIL_REGEX = Regex(
         pattern = "^[A-Za-z0-9.!#\$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+\$"
     )
@@ -248,12 +261,36 @@ object VaultHierarchyBuilder {
         )
     }
 
+    /**
+     * All non-deleted descendants of [rootId] at ANY depth (breadth-first,
+     * cycle-safe). The valid hierarchy is email > site > field, but a
+     * deeper chain can arrive via sync/backup from a corrupt or future
+     * client; cascade trash/delete must still reach every descendant
+     * instead of leaving the deeper rows behind as orphans.
+     */
+    fun descendantsOf(items: List<VaultItemEntity>, rootId: String): List<VaultItemEntity> {
+        val live = items.filter { !it.deleted && it.id != rootId }
+        val childrenByParent = live.groupBy { it.parentId }
+        val result = mutableListOf<VaultItemEntity>()
+        val seen = mutableSetOf(rootId)
+        var frontier = listOf(rootId)
+        while (frontier.isNotEmpty()) {
+            val next = mutableListOf<String>()
+            for (parentId in frontier) {
+                for (child in childrenByParent[parentId].orEmpty()) {
+                    if (seen.add(child.id)) {
+                        result.add(child)
+                        next.add(child.id)
+                    }
+                }
+            }
+            frontier = next
+        }
+        return result
+    }
+
     fun countDescendants(items: List<VaultItemEntity>, root: VaultItemEntity): VaultCascadeCounts {
-        val live = items.filter { !it.deleted && it.id != root.id }
-        val directChildren = live.filter { it.parentId == root.id }
-        val childIds = directChildren.map { it.id }.toSet()
-        val grandChildren = live.filter { it.parentId in childIds }
-        val allDesc = directChildren + grandChildren
+        val allDesc = descendantsOf(items, root.id)
         return VaultCascadeCounts(
             siteCount = allDesc.count { it.itemKind == VaultItemKind.LOGIN },
             fieldCount = allDesc.count { it.itemKind != VaultItemKind.LOGIN }

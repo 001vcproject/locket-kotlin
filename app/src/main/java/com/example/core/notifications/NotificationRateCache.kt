@@ -28,9 +28,25 @@ object NotificationRateCache {
 
     fun saveRates(context: Context, rates: List<MarketRateEntity>) {
         if (rates.isEmpty()) return
-        val arr = JSONArray()
+        // Merge, never replace wholesale: a refresh may legitimately carry
+        // only the accepted subset (partial TGJU payload / implausible-jump
+        // filtering), and replacing the cache would blank the other
+        // selected rate even though its last known price is still in the
+        // encrypted DB. Per key, the newest fetchedAt wins so hydrating
+        // older DB rows can never overwrite a fresher cached rate.
+        val merged = loadRates(context).toMutableMap()
+        var changed = false
         rates.forEach { r ->
             if (r.assetKey.isBlank() || r.priceRial <= 0L) return@forEach
+            val existing = merged[r.assetKey]
+            if (existing == null || r.fetchedAt >= existing.fetchedAt) {
+                merged[r.assetKey] = r
+                changed = true
+            }
+        }
+        if (!changed) return
+        val arr = JSONArray()
+        merged.values.sortedBy { it.assetKey }.forEach { r ->
             arr.put(
                 JSONObject()
                     .put("assetKey", r.assetKey)
@@ -41,7 +57,6 @@ object NotificationRateCache {
                     .put("fetchedAt", r.fetchedAt)
             )
         }
-        if (arr.length() == 0) return
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
             putString(KEY_RATES_JSON, arr.toString())
         }

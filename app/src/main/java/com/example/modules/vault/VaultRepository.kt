@@ -176,6 +176,11 @@ class VaultRepository(
 
         val resolvedParentId = when {
             isEmail -> ""
+            // An explicit "" from the UI means the user chose «بدون ایمیل»;
+            // store the detach sentinel so the legacy migration (which
+            // auto-groups parentId="" rows on every unlock) never
+            // re-attaches an item the user deliberately detached.
+            parentId != null && parentId.isBlank() -> VaultHierarchyBuilder.UNASSIGNED_PARENT_ID
             parentId != null -> parentId
             else -> existing?.parentId.orEmpty()
         }
@@ -219,6 +224,57 @@ class VaultRepository(
             version = (existing?.version ?: 0L) + 1L
         )
         return atomic {
+            // Stale-snapshot guard: editing from an outdated copy (e.g. the
+            // row changed via sync while the dialog was open) must never
+            // silently overwrite the newer row with old field values.
+            if (existing != null) {
+                val current = vaultDao.findById(existing.id)
+                if (current == null || current.version != existing.version) {
+                    return@atomic AppResult.Err(
+                        AppError.Validation("این مورد در جای دیگری تغییر کرده است؛ آن را ببندید و دوباره باز کنید.")
+                    )
+                }
+                // Changing the kind of an item that still has children would
+                // orphan them (e.g. a site with tokens becoming a token).
+                // Converting TO an email inbox is safe: children stay valid.
+                if (existing.itemKind != itemKind && !isEmail) {
+                    val hasChildren = vaultDao.getVaultItemsIncludingDeleted(accountId)
+                        .any { it.parentId == existing.id && !it.deleted }
+                    if (hasChildren) {
+                        return@atomic AppResult.Err(
+                            AppError.Validation("این مورد زیرمجموعه دارد؛ ابتدا زیرمجموعه‌ها را منتقل کنید.")
+                        )
+                    }
+                }
+            }
+            // Duplicate inbox guard: the deterministic-ID clash check below
+            // misses an active inbox that was re-created with a fresh UUID
+            // after its deterministic row was tombstoned, which would let
+            // the same address be registered twice.
+            if (isEmail) {
+                val duplicate = vaultDao.getVaultItemsIncludingDeleted(accountId).any { row ->
+                    row.itemKind == VaultItemKind.EMAIL && !row.deleted && row.id != entity.id &&
+                        VaultHierarchyBuilder.normalizeEmail(
+                            row.usernameOrLabel.ifBlank { row.title }
+                        ) == trimmedUser
+                }
+                if (duplicate) {
+                    return@atomic AppResult.Err(
+                        AppError.Validation("این ایمیل قبلاً در گاوصندوق ثبت شده است (ممکن است در سطل زباله باشد).")
+                    )
+                }
+            }
+            // Parent validation only when the parent actually changes (or
+            // the kind changes): editing an orphan whose parent was deleted
+            // on another device stays possible without forcing a re-parent.
+            val parentChanged = existing == null ||
+                resolvedParentId != existing.parentId ||
+                existing.itemKind != itemKind
+            if (!isEmail && parentChanged) {
+                validateParent(accountId, itemKind, resolvedParentId, entity.id)?.let {
+                    return@atomic AppResult.Err(it)
+                }
+            }
             // If user intentionally re-creates an email whose deterministic ID was
             // previously tombstoned, start a fresh UUID so sync never hits a
             // stale tombstone version collision.
@@ -238,6 +294,55 @@ class VaultRepository(
         }
     }
 
+    /**
+     * Validates a proposed parent for [itemKind]: blank/sentinel (unassigned)
+     * is always allowed; otherwise the parent must be a live (not deleted or
+     * trashed) row of the SAME account with a kind that can own this item —
+     * a site only under an email, a token/TOTP under an email or a site —
+     * and must not create a cycle. Returns the error, or null when valid.
+     */
+    private suspend fun validateParent(
+        accountId: String,
+        itemKind: String,
+        parentId: String,
+        itemId: String
+    ): AppError? {
+        if (VaultHierarchyBuilder.isUnassignedParent(parentId)) return null
+        if (parentId == itemId) {
+            return AppError.Validation("مورد نمی‌تواند والد خودش باشد.")
+        }
+        val parent = vaultDao.findById(parentId)
+            ?: return AppError.Validation("ایمیل یا سایت والد پیدا نشد.")
+        if (parent.accountId != accountId || parent.deleted || parent.trashed) {
+            return AppError.Validation("ایمیل یا سایت والد در دسترس نیست.")
+        }
+        val kindAllowed = when (itemKind) {
+            VaultItemKind.LOGIN -> parent.itemKind == VaultItemKind.EMAIL
+            VaultItemKind.TOKEN, VaultItemKind.TOTP ->
+                parent.itemKind == VaultItemKind.EMAIL || parent.itemKind == VaultItemKind.LOGIN
+            else -> false
+        }
+        if (!kindAllowed) {
+            return AppError.Validation("این مورد نمی‌تواند زیرمجموعه مورد انتخاب‌شده باشد.")
+        }
+        // Cycle guard against corrupt chains arriving via sync/backup.
+        var cursor: VaultItemEntity? = parent
+        var hops = 0
+        while (cursor != null && hops < 16) {
+            if (cursor.id == itemId) {
+                return AppError.Validation("این انتقال چرخه در سلسله‌مراتب ایجاد می‌کند.")
+            }
+            val nextId = cursor.parentId
+            cursor = if (VaultHierarchyBuilder.isUnassignedParent(nextId)) {
+                null
+            } else {
+                vaultDao.findById(nextId)
+            }
+            hops++
+        }
+        return null
+    }
+
     suspend fun reassignItemParent(item: VaultItemEntity, newParentId: String): AppResult<VaultItemEntity> {
         if (item.itemKind == VaultItemKind.EMAIL) {
             return AppResult.Err(AppError.Validation("ایمیل نمی‌تواند زیرمجموعه مورد دیگری باشد."))
@@ -245,13 +350,28 @@ class VaultRepository(
         if (newParentId == item.id) {
             return AppResult.Err(AppError.Validation("مورد نمی‌تواند والد خودش باشد."))
         }
-        val now = System.currentTimeMillis()
-        val updated = item.copy(
-            parentId = newParentId,
-            updatedAt = now,
-            version = item.version + 1L
-        )
+        // Detaching stores the sentinel, not "", so the legacy migration
+        // never re-attaches an item the user deliberately unassigned.
+        val resolvedParentId = if (newParentId.isBlank()) {
+            VaultHierarchyBuilder.UNASSIGNED_PARENT_ID
+        } else {
+            newParentId
+        }
         return atomic {
+            // Apply onto the freshest row so a stale UI snapshot cannot
+            // revert a newer secret/notes edit made via sync.
+            val current = vaultDao.findById(item.id)
+            if (current == null || current.deleted) {
+                return@atomic AppResult.Err(AppError.Validation("این مورد دیگر وجود ندارد."))
+            }
+            validateParent(current.accountId, current.itemKind, resolvedParentId, current.id)?.let {
+                return@atomic AppResult.Err(it)
+            }
+            val updated = current.copy(
+                parentId = resolvedParentId,
+                updatedAt = System.currentTimeMillis(),
+                version = current.version + 1L
+            )
             vaultDao.upsertItem(updated)
             onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
             AppResult.Ok(updated)
@@ -259,17 +379,30 @@ class VaultRepository(
     }
 
     suspend fun toggleFavorite(item: VaultItemEntity) = atomic {
-        val updated = item.copy(favorite = !item.favorite, updatedAt = System.currentTimeMillis(), version = item.version + 1)
-        vaultDao.upsertItem(updated)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
+        // Fresh row first: toggling from a stale snapshot must not revert
+        // newer field values that arrived via sync in the meantime.
+        val current = vaultDao.findById(item.id) ?: item
+        if (!current.deleted) {
+            val updated = current.copy(
+                favorite = !current.favorite,
+                updatedAt = System.currentTimeMillis(),
+                version = current.version + 1
+            )
+            vaultDao.upsertItem(updated)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
+        }
     }
 
     suspend fun moveToTrash(item: VaultItemEntity) = moveToTrashCascade(item)
 
     suspend fun moveToTrashCascade(item: VaultItemEntity): VaultCascadeCounts = atomic {
         val now = System.currentTimeMillis()
-        val subtree = collectActiveSubtree(item.accountId, item)
-        val targets = (listOf(item) + subtree).filter { !it.deleted && !it.trashed }
+        // Fresh rows only: the passed snapshot may predate a sync edit, and
+        // upserting it would revert the newer secret/notes.
+        val all = vaultDao.getVaultItemsOnce(item.accountId)
+        val root = all.firstOrNull { it.id == item.id } ?: item
+        val subtree = VaultHierarchyBuilder.descendantsOf(all, root.id)
+        val targets = (listOf(root) + subtree).filter { !it.deleted && !it.trashed }
         targets.forEach { target ->
             val updated = target.copy(
                 trashed = true,
@@ -291,31 +424,33 @@ class VaultRepository(
 
     suspend fun restoreFromTrashCascade(item: VaultItemEntity) = atomic {
         val now = System.currentTimeMillis()
-        val batchTs = item.trashedAt
-        val restoredRoot = item.copy(
+        val all = vaultDao.getVaultItemsOnce(item.accountId)
+        val root = all.firstOrNull { it.id == item.id } ?: item
+        val batchTs = root.trashedAt
+        val restoredRoot = root.copy(
             trashed = false,
             trashedAt = null,
             updatedAt = now,
-            version = item.version + 1L
+            version = root.version + 1L
         )
         vaultDao.upsertItem(restoredRoot)
         onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(restoredRoot))
 
         if (batchTs != null) {
-            val all = vaultDao.getVaultItemsOnce(item.accountId)
-            val direct = all.filter { it.parentId == item.id && it.trashed && it.trashedAt == batchTs }
-            val directIds = direct.map { it.id }.toSet()
-            val grand = all.filter { it.parentId in directIds && it.trashed && it.trashedAt == batchTs }
-            (direct + grand).forEach { child ->
-                val updated = child.copy(
-                    trashed = false,
-                    trashedAt = null,
-                    updatedAt = now,
-                    version = child.version + 1L
-                )
-                vaultDao.upsertItem(updated)
-                onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
-            }
+            // Only the batch trashed together with the root comes back, at
+            // any depth; separately-trashed descendants stay in the trash.
+            VaultHierarchyBuilder.descendantsOf(all, root.id)
+                .filter { it.trashed && it.trashedAt == batchTs }
+                .forEach { child ->
+                    val updated = child.copy(
+                        trashed = false,
+                        trashedAt = null,
+                        updatedAt = now,
+                        version = child.version + 1L
+                    )
+                    vaultDao.upsertItem(updated)
+                    onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
+                }
         }
     }
 
@@ -326,10 +461,9 @@ class VaultRepository(
         // hard-deleting, so older remote copies cannot resurrect the email or children.
         val now = System.currentTimeMillis()
         val all = vaultDao.getVaultItemsOnce(item.accountId)
-        val direct = all.filter { it.parentId == item.id && !it.deleted }
-        val directIds = direct.map { it.id }.toSet()
-        val grand = all.filter { it.parentId in directIds && !it.deleted }
-        val targets = (listOf(item) + direct + grand).distinctBy { it.id }
+        val root = all.firstOrNull { it.id == item.id } ?: item
+        val targets = (listOf(root) + VaultHierarchyBuilder.descendantsOf(all, root.id))
+            .distinctBy { it.id }
         targets.forEach { target ->
             val tombstone = target.copy(
                 deleted = true,
@@ -347,14 +481,6 @@ class VaultRepository(
             vaultDao.upsertItem(tombstone)
             onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(tombstone))
         }
-    }
-
-    private suspend fun collectActiveSubtree(accountId: String, root: VaultItemEntity): List<VaultItemEntity> {
-        val all = vaultDao.getVaultItemsOnce(accountId)
-        val direct = all.filter { it.parentId == root.id && !it.deleted }
-        val directIds = direct.map { it.id }.toSet()
-        val grand = all.filter { it.parentId in directIds && !it.deleted }
-        return direct + grand
     }
 
     /**
@@ -401,9 +527,16 @@ class VaultRepository(
                 // If user trashed this deterministic inbox, don't auto-reattach behind their back.
                 if (byDetId != null && byDetId.trashed) continue
                 val domain = VaultHierarchyBuilder.emailDomain(normalizedEmail)
-                val providerLogin = logins.firstOrNull {
-                    VaultHierarchyBuilder.isInboxProviderDomain(it.websiteOrApp, domain)
-                }
+                // Deterministic across devices (stable id order, and a
+                // timestamp derived from the grouped logins instead of the
+                // wall clock): two phones migrating the same legacy rows
+                // produce the same version+updatedAt inbox, so sync merge
+                // treats the second copy as a re-delivery instead of letting
+                // a later-migrating phone with no provider login overwrite
+                // the copied inbox password with an empty secret.
+                val providerLogin = logins
+                    .filter { VaultHierarchyBuilder.isInboxProviderDomain(it.websiteOrApp, domain) }
+                    .minByOrNull { it.id }
                 val emptyEnc = CryptoEngine.encryptString("", dek)
                 val emailEntity = VaultItemEntity(
                     id = detId,
@@ -423,7 +556,7 @@ class VaultRepository(
                     trashed = false,
                     trashedAt = null,
                     createdAt = logins.minOf { it.createdAt },
-                    updatedAt = now,
+                    updatedAt = logins.maxOf { it.updatedAt },
                     version = 1L
                 )
                 vaultDao.upsertItem(emailEntity)

@@ -254,8 +254,15 @@ internal fun AddVaultItemDialog(
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = selectedParentId.isEmpty(),
-                            onClick = { selectedParentId = "" },
+                            // "" (legacy) and the detach sentinel both mean
+                            // unassigned; choosing it stores the sentinel so
+                            // the legacy migration never re-attaches the item.
+                            selected = com.example.modules.vault.VaultHierarchyBuilder
+                                .isUnassignedParent(selectedParentId),
+                            onClick = {
+                                selectedParentId =
+                                    com.example.modules.vault.VaultHierarchyBuilder.UNASSIGNED_PARENT_ID
+                            },
                             label = { Text("بدون ایمیل") },
                             modifier = Modifier.heightIn(min = 48.dp)
                         )

@@ -478,7 +478,12 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         _pendingRecoveryKey.value = null
         container.closeAndLockDatabase()
         _pendingDeepLink.value = null
-        _isUnlocking.value = false
+        // Deliberately NOT resetting _isUnlocking here: if an unlock attempt
+        // is still in flight, clearing the flag would let a second PIN /
+        // biometric attempt start in parallel, and the first attempt's
+        // finally-block would then clear the second attempt's flag. The
+        // in-flight attempt fails its generation check and clears the
+        // flag itself when it finishes.
         _uiState.value = _uiState.value.copy(globalSearchQuery = "", vaultQuery = "")
         _currentTab.value = "home" // Clearing navigation stack prevents back-bypass
         // During setup there is nothing to lock yet; stay in the wizard

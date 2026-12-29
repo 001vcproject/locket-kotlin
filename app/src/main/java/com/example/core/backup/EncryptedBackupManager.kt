@@ -261,10 +261,18 @@ object EncryptedBackupManager {
                 vaultItems.forEach { v ->
                     val obj = JSONObject(SyncRecordSerializer.fromVaultItem(v).jsonPayload)
                     // H-05: fail loudly instead of exporting empty secrets/notes.
-                    val secretPlain = CryptoEngine.decryptString(CipherPayload(v.secretEncrypted, v.secretIv), dek)
-                        .getOrNull() ?: throw BackupDecryptException(
-                        "مورد گاوصندوق «${v.title}» قابل رمزگشایی نیست و پشتیبان ساخته نشد."
-                    )
+                    // An EMAIL inbox may legitimately have no password yet
+                    // (blank ciphertext); that must not block the whole backup.
+                    val secretPlain = if (v.secretEncrypted.isBlank() && v.secretIv.isBlank() &&
+                        v.itemKind == "EMAIL"
+                    ) {
+                        ""
+                    } else {
+                        CryptoEngine.decryptString(CipherPayload(v.secretEncrypted, v.secretIv), dek)
+                            .getOrNull() ?: throw BackupDecryptException(
+                            "مورد گاوصندوق «${v.title}» قابل رمزگشایی نیست و پشتیبان ساخته نشد."
+                        )
+                    }
                     val totpMetaPlain = if (v.totpMetaEncrypted.isNotEmpty() && v.totpMetaIv.isNotEmpty()) {
                         CryptoEngine.decryptString(CipherPayload(v.totpMetaEncrypted, v.totpMetaIv), dek)
                             .getOrNull() ?: throw BackupDecryptException(
@@ -768,7 +776,14 @@ object EncryptedBackupManager {
                         updatedAt = updatedAt,
                         version = version,
                         deleted = o.optBoolean("deleted", false),
-                        parentId = o.optString("parentId", "")
+                        // Legacy backups have no parentId field; restoring
+                        // one over existing data must not wipe the current
+                        // hierarchy placement.
+                        parentId = if (o.has("parentId")) {
+                            o.optString("parentId", "")
+                        } else {
+                            existing?.parentId ?: ""
+                        }
                     )
                     db.vaultDao().upsertItem(entity)
                     appliedRecords.add(SyncRecordSerializer.fromVaultItem(entity))
