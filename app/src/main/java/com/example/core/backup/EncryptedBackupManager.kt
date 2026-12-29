@@ -9,6 +9,7 @@ import com.example.core.sync.SyncRecordSerializer
 import com.example.modules.accounting.DefaultCategories
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
+import com.example.core.util.PersianFormat
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -380,7 +381,11 @@ object EncryptedBackupManager {
                         deleted = o.optBoolean("deleted", false)
                     )
                     val existing = db.accountingDao().findSenderById(id)
-                        ?: db.accountingDao().findSender(accountId, entity.senderAddress)
+                        ?: db.accountingDao().getSendersIncludingDeleted(accountId).firstOrNull {
+                            it.bankId == entity.bankId &&
+                                PersianFormat.canonicalSenderAddress(it.senderAddress) ==
+                                PersianFormat.canonicalSenderAddress(entity.senderAddress)
+                        }
                     if (!shouldApplyRestored(existing?.version, existing?.updatedAt, entity.version, entity.updatedAt)) {
                         skipped++; continue
                     }

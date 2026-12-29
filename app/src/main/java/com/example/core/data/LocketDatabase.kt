@@ -46,7 +46,7 @@ import java.io.File
         OtherAssetEntity::class,
         MarketRateEntity::class
     ],
-    version = 5, // Adds non-bank holdings (other_assets) and cached TGJU market_rates
+    version = 6, // Sender approval keyed by (address, bank) for shared bulk numbers
     exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
@@ -258,8 +258,26 @@ abstract class LocketDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit versioned migration 5 -> 6:
+         * Sender approval is keyed by (account, address, bank) instead of
+         * (account, address) alone, so a shared bulk number can hold one
+         * approval record per bank. Only the unique index changes; every
+         * existing sender row is preserved as-is.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS `index_bank_senders_accountId_senderAddress`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS " +
+                        "`index_bank_senders_accountId_senderAddress_bankId` " +
+                        "ON `bank_senders` (`accountId`, `senderAddress`, `bankId`)"
+                )
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> =
-            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
 
         @Volatile private var instance: LocketDatabase? = null
         @Volatile private var activeDbName: String? = null

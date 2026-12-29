@@ -28,7 +28,7 @@ Offline-first, Persian (`fa-IR`, strict RTL) personal Accounting, Notebook, and 
   - All accounting values are stored and summed as exact `Long` Rial and displayed as integer Toman.
   - Jalali calendar uses `Asia/Tehran` timezone with Saturday→Friday week alignment and leap-year clamping.
 - **Modules**:
-  - **Accounting**: Iranian bank SMS parser, sender approval engine, fee-tolerant reconciliation (`50,000` Rial threshold), internal transfer pairing, categories, Jalali monthly reports.
+  - **Accounting**: Iranian bank SMS parser, sender approval engine keyed by (canonical sender address, bank) so shared bulk numbers approve/reject per bank and address format variants cannot bypass rejection (DB v6, `MIGRATION_5_6`), fee-aware reconciliation (`feeRial` counted in the balance chain; `50,000` Rial / 5,000 Toman tolerance), internal transfer pairing, categories, Jalali monthly reports.
   - **Notebook**: Encrypted notes & checklists, 12 life reminder kinds with quiet hours (medication exempt), debts/installments/checks with exact remainder-safe schedules and Accounting links.
   - **Vault**: Login, TOTP (RFC 6238 + `otpauth://` parser), and token entries; password generator; safe search (never searches secrets); sensitive auto-clearing clipboard.
 - **Appearance**: Standard 3-way System / Light / Dark Material 3 theme with bundled 4-weight `Vazirmatn` font.

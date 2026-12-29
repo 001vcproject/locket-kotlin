@@ -18,7 +18,9 @@ object Money {
     fun rialToToman(rial: Long): Long = rial / 10L
 
     /** Converts user-entered Toman (used only in Notebook debts/checks/settlements) to exact Rial. */
-    fun tomanToRial(toman: Long): Long = toman * 10L
+    fun tomanToRial(toman: Long): Long =
+        runCatching { Math.multiplyExact(toman, 10L) }
+            .getOrElse { if (toman < 0) Long.MIN_VALUE else Long.MAX_VALUE }
 
     /** Sums exact Rial values first, then converts to Toman once. */
     fun sumRialToToman(rials: Iterable<Long>): Long = rialToToman(rials.fold(0L) { acc, v -> acc + v })

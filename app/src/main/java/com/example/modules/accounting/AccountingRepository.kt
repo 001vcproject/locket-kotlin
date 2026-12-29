@@ -226,7 +226,18 @@ class AccountingRepository(
         val learnedRules = accountingDao.getSuggestionRules(accountId)
         // T19: Cache senders, bank accounts, and active OTP hints once instead of querying SQLite per SMS.
         val cachedSenders = accountingDao.getSendersOnce(accountId).toMutableList()
-        val cachedSendersByAddr = cachedSenders.associateByTo(linkedMapOf()) { it.senderAddress }
+        // Approval is keyed by (canonical address, bank): a shared bulk
+        // number holds one record per bank, and address spellings
+        // (+98/0098/0/Persian digits/case) all hit the same record.
+        fun senderKey(address: String, bankId: String) =
+            "${PersianFormat.canonicalSenderAddress(address)}|$bankId"
+        val cachedSendersByKey = cachedSenders.associateByTo(linkedMapOf()) {
+            senderKey(it.senderAddress, it.bankId)
+        }
+        fun sendersAtAddress(address: String) = cachedSenders.filter {
+            PersianFormat.canonicalSenderAddress(it.senderAddress) ==
+                PersianFormat.canonicalSenderAddress(address)
+        }
         mergeStaleDuplicateAccounts(accountId, now)
         hideAccountsWithoutApprovedTransactions(accountId, now, deferredRecords)
         val approvedBankAccountIds = accountingDao.getTransactionsOnce(accountId)
@@ -251,7 +262,7 @@ class AccountingRepository(
                 when (val outcome = IranianBankSmsParser.parse(sms.sender, sms.body, sms.receivedAtMillis)) {
                     // Drops review rows that an older parser version queued for this same SMS.
                     is SmsParseOutcome.Ignored ->
-                        accountingDao.deleteReviewItemsFor(accountId, sms.sender, sms.receivedAtMillis)
+                        deleteReviewItemsCanonical(accountId, sms.sender, sms.receivedAtMillis)
                     is SmsParseOutcome.MerchantHintOnly -> {
                         val hintEntity = OtpMerchantHintEntity(
                             id = UUID.randomUUID().toString(),
@@ -268,8 +279,15 @@ class AccountingRepository(
                     }
                     is SmsParseOutcome.NeedsReview -> {
                         val c = outcome.candidate
-                        val existingSender = cachedSendersByAddr[c.senderAddress] ?: cachedSendersByAddr[sms.sender]
-                        if (existingSender?.status != "REJECTED") {
+                        // Rejection is per (address, bank): only a rejection
+                        // for this bank (or, with no bank hint, rejection of
+                        // every bank known at this address) suppresses review.
+                        val atAddress = sendersAtAddress(sms.sender)
+                        val rejectedForBank = atAddress.any {
+                            it.status == "REJECTED" &&
+                                (c.bankIdHint == null || it.bankId == c.bankIdHint)
+                        } && (c.bankIdHint != null || atAddress.all { it.status == "REJECTED" })
+                        if (!rejectedForBank) {
                             c.bankIdHint?.let { foundBanks.add(it) }
                             accountingDao.upsertReviewItem(
                                 ReviewQueueEntity(
@@ -292,18 +310,25 @@ class AccountingRepository(
                     }
                     is SmsParseOutcome.Transaction -> {
                         val rawParsed = outcome.tx
-                        val knownSender = cachedSendersByAddr[sms.sender]
+                        // Unknown-bank message from a known address inherits
+                        // the bank only when exactly one bank is known at
+                        // that address; a shared bulk number with several
+                        // banks stays unknown and waits for approval.
+                        val knownBanksAtAddress = sendersAtAddress(sms.sender)
+                            .map { it.bankId }
+                            .filter { it != IranianBanks.UNKNOWN.id }
+                            .distinct()
                         val parsed = if (rawParsed.bankId == IranianBanks.UNKNOWN.id &&
-                            knownSender != null && knownSender.bankId != IranianBanks.UNKNOWN.id
-                        ) rawParsed.copy(bankId = knownSender.bankId) else rawParsed
+                            knownBanksAtAddress.size == 1
+                        ) rawParsed.copy(bankId = knownBanksAtAddress.single()) else rawParsed
                         foundBanks.add(parsed.bankId)
-                        accountingDao.deleteReviewItemsFor(accountId, sms.sender, sms.receivedAtMillis)
+                        deleteReviewItemsCanonical(accountId, sms.sender, sms.receivedAtMillis)
                         val decision = SenderApprovalEngine.evaluateNewSender(
                             sms.sender, parsed.bankId, cachedSenders
                         )
 
                         // Upsert sender summary (without storing raw SMS!)
-                        val existingSender = cachedSendersByAddr[sms.sender]
+                        val existingSender = cachedSendersByKey[senderKey(sms.sender, parsed.bankId)]
                         val status = when (decision) {
                             SenderDecision.APPROVE, SenderDecision.AUTO_APPROVE -> "APPROVED"
                             SenderDecision.KEEP_REJECTED -> "REJECTED"
@@ -341,8 +366,9 @@ class AccountingRepository(
                             version = (existingSender?.version ?: 0L) + 1L
                         )
                         accountingDao.upsertSender(senderEntity)
-                        cachedSendersByAddr[sms.sender] = senderEntity
-                        val existingIdx = cachedSenders.indexOfFirst { it.senderAddress == sms.sender }
+                        cachedSendersByKey[senderKey(senderEntity.senderAddress, senderEntity.bankId)] =
+                            senderEntity
+                        val existingIdx = cachedSenders.indexOfFirst { it.id == senderEntity.id }
                         if (existingIdx >= 0) cachedSenders[existingIdx] = senderEntity else cachedSenders.add(senderEntity)
                         emitSyncRecord(SyncRecordSerializer.fromSender(senderEntity), deferredRecords)
 
@@ -657,24 +683,50 @@ class AccountingRepository(
         accountingDao.upsertDiscrepancy(discrepancy.copy(resolved = true, adjustmentTxId = adjId))
     }
 
+    /**
+     * Deletes queued review rows for one SMS, matching the sender address
+     * canonically so a format variant of the same address still cleans up.
+     */
+    private suspend fun deleteReviewItemsCanonical(
+        accountId: String,
+        senderAddress: String,
+        receivedAtMillis: Long
+    ) {
+        val canonical = PersianFormat.canonicalSenderAddress(senderAddress)
+        accountingDao.getReviewItemsOnce(accountId)
+            .filter {
+                it.receivedAt == receivedAtMillis &&
+                    PersianFormat.canonicalSenderAddress(it.senderAddress) == canonical
+            }
+            .forEach { accountingDao.deleteReviewItemById(it.id) }
+    }
+
+    /** True when a stored row belongs to this (canonical address, bank) sender. */
+    private fun BankTransactionEntity.matchesSender(sender: BankSenderEntity): Boolean =
+        bankId == sender.bankId &&
+            PersianFormat.canonicalSenderAddress(senderAddress) ==
+            PersianFormat.canonicalSenderAddress(sender.senderAddress)
+
     suspend fun approveSender(sender: BankSenderEntity): Int {
         val now = System.currentTimeMillis()
         val updated = sender.copy(status = "APPROVED", autoApproved = false, updatedAt = now, version = sender.version + 1)
         accountingDao.upsertSender(updated)
         emitSyncRecord(SyncRecordSerializer.fromSender(updated))
 
-        // T08: Activate any parsed transactions that arrived while this sender was PENDING
-        val pendingTxs = accountingDao.getPendingTransactionsForSender(sender.accountId, sender.senderAddress)
+        // T08: Activate parsed transactions that arrived while this
+        // (address, bank) sender was PENDING. Other banks sharing the same
+        // bulk number stay pending — approval never crosses banks.
+        val pendingTxs = accountingDao.getPendingTransactions(sender.accountId)
+            .filter { it.matchesSender(sender) }
         if (pendingTxs.isNotEmpty()) {
-            accountingDao.approvePendingTransactionsForSender(sender.accountId, sender.senderAddress, now)
             val touched = linkedSetOf<String>()
             for (tx in pendingTxs) {
                 touched.add(tx.bankAccountId)
-                onRecordChanged?.invoke(
-                    SyncRecordSerializer.fromTransaction(
-                        tx.copy(pendingApproval = false, updatedAt = now, version = tx.version + 1)
-                    )
+                val approvedTx = tx.copy(
+                    pendingApproval = false, updatedAt = now, version = tx.version + 1
                 )
+                accountingDao.upsertTransaction(approvedTx)
+                onRecordChanged?.invoke(SyncRecordSerializer.fromTransaction(approvedTx))
             }
             for (baId in touched) {
                 // Account may have been created hidden while the sender was
@@ -712,19 +764,27 @@ class AccountingRepository(
         val updated = sender.copy(status = "REJECTED", autoApproved = false, updatedAt = now, version = sender.version + 1)
         accountingDao.upsertSender(updated)
         emitSyncRecord(SyncRecordSerializer.fromSender(updated))
-        val visibleTxs = accountingDao.getTransactionsForSender(sender.accountId, sender.senderAddress)
-            .filter { !it.pendingApproval }
+        // Only this bank's rows on the (possibly shared) number are touched.
+        val senderTxs = accountingDao.getTransactionsIncludingDeleted(sender.accountId)
+            .filter { !it.deleted && it.matchesSender(sender) }
+        val visibleTxs = senderTxs.filter { !it.pendingApproval }
         // Discard never-approved rows and queued review items for this rejected sender (H-05).
-        accountingDao.discardPendingTransactionsForSender(sender.accountId, sender.senderAddress)
-        accountingDao.deleteReviewItemsForSender(sender.accountId, sender.senderAddress)
+        senderTxs.filter { it.pendingApproval }
+            .forEach { accountingDao.deleteTransactionById(it.id) }
+        val canonical = PersianFormat.canonicalSenderAddress(sender.senderAddress)
+        accountingDao.getReviewItemsOnce(sender.accountId)
+            .filter {
+                it.bankIdHint == sender.bankId &&
+                    PersianFormat.canonicalSenderAddress(it.senderAddress) == canonical
+            }
+            .forEach { accountingDao.deleteReviewItemById(it.id) }
         if (visibleTxs.isNotEmpty()) {
-            accountingDao.hideTransactionsForSender(sender.accountId, sender.senderAddress, now)
             visibleTxs.forEach { tx ->
-                emitSyncRecord(
-                    SyncRecordSerializer.fromTransaction(
-                        tx.copy(pendingApproval = true, updatedAt = now, version = tx.version + 1)
-                    )
+                val hiddenTx = tx.copy(
+                    pendingApproval = true, updatedAt = now, version = tx.version + 1
                 )
+                accountingDao.upsertTransaction(hiddenTx)
+                emitSyncRecord(SyncRecordSerializer.fromTransaction(hiddenTx))
             }
             // Recompute balances of accounts that still have approved rows.
             visibleTxs.map { it.bankAccountId }.distinct().forEach { baId ->
@@ -742,8 +802,12 @@ class AccountingRepository(
         merchant: String = ""
     ) {
         val now = System.currentTimeMillis()
-        val existingSender = accountingDao.findSender(item.accountId, item.senderAddress)
-        val isRejected = existingSender?.status == "REJECTED"
+        val bankIdForCheck = item.bankIdHint ?: IranianBanks.UNKNOWN.id
+        val canonical = PersianFormat.canonicalSenderAddress(item.senderAddress)
+        val isRejected = accountingDao.getSendersOnce(item.accountId).any {
+            it.status == "REJECTED" && it.bankId == bankIdForCheck &&
+                PersianFormat.canonicalSenderAddress(it.senderAddress) == canonical
+        }
         if (approveAsTransaction && !isRejected && amountRial != null && amountRial > 0L) {
             val bankId = item.bankIdHint ?: IranianBanks.UNKNOWN.id
             val bankAccount = findOrCreateBankAccount(item.accountId, bankId, item.extractedTail, now)

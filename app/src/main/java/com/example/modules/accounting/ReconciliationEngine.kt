@@ -34,6 +34,21 @@ object ReconciliationEngine {
     const val INTERNAL_TRANSFER_TIME_WINDOW_MS = 15 * 60_000L // 15 minutes
     const val INTERNAL_TRANSFER_FEE_TOLERANCE_RIAL = 150_000L // 15,000 Toman card-to-card/Paya fee max
 
+    /**
+     * Signed balance change a transaction should cause, fee included.
+     * The parser stores the primary amount and the fee separately: a
+     * withdrawal moves the balance by amount + fee, a deposit by
+     * amount - fee. A fee-only transaction (txType FEE, amount == fee)
+     * moves it by the amount alone — counting the fee again would double
+     * it. Adjustments carry their signed difference in amountRial.
+     */
+    internal fun balanceDeltaRial(tx: BankTransactionEntity): Long = when (tx.direction) {
+        "IN" -> tx.amountRial - tx.feeRial
+        "OUT" -> if (tx.txType == "FEE") -tx.amountRial else -(tx.amountRial + tx.feeRial)
+        "NEUTRAL" -> if (tx.isAdjustment) tx.amountRial else 0L
+        else -> 0L
+    }
+
     /** Orders transactions using balance-chain continuity first, then occurredAt, then arrivalAt. */
     fun orderTransactions(txs: List<BankTransactionEntity>): List<BankTransactionEntity> {
         if (txs.size <= 1) return txs
@@ -54,8 +69,8 @@ object ReconciliationEngine {
                 val b = sortedByTime[i + 1]
                 val ba = a.resultingBalanceRial ?: continue
                 val bb = b.resultingBalanceRial ?: continue
-                val deltaA = if (a.direction == "IN") a.amountRial else if (a.direction == "OUT") -a.amountRial else 0L
-                val deltaB = if (b.direction == "IN") b.amountRial else if (b.direction == "OUT") -b.amountRial else 0L
+                val deltaA = balanceDeltaRial(a)
+                val deltaB = balanceDeltaRial(b)
                 val forwardMatches = abs((ba + deltaB) - bb) <= FEE_TOLERANCE_RIAL
                 val swappedMatches = abs((bb + deltaA) - ba) <= FEE_TOLERANCE_RIAL
                 if (!forwardMatches && swappedMatches) {
@@ -99,12 +114,7 @@ object ReconciliationEngine {
 
         for (i in startIdx until ordered.size) {
             val tx = ordered[i]
-            val delta = when (tx.direction) {
-                "IN" -> tx.amountRial
-                "OUT" -> -tx.amountRial
-                "NEUTRAL" -> if (tx.isAdjustment) tx.amountRial else 0L
-                else -> 0L
-            }
+            val delta = balanceDeltaRial(tx)
             val expected = runningBalance?.let { it + delta }
             val stated = tx.resultingBalanceRial
             if (expected != null && stated != null && !tx.isAdjustment) {

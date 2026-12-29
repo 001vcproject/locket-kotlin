@@ -132,9 +132,37 @@ object PersianFormat {
         return if (trimmed.isNotEmpty()) trimmed.substring(0, 1).uppercase() else ""
     }
 
-    /** Checks if a string looks like a valid Iranian mobile phone number (Persian or Latin digits). */
-    fun isPersonalMobileNumber(sender: String): Boolean {
-        val cleaned = toLatinDigits(sender).replace(Regex("[\\s\\-().]"), "")
-        return Regex("^(\\+989|00989|989|09|9)\\d{9}$").matches(cleaned)
+    /**
+     * Canonical form of an SMS sender address, used ONLY as a matching key
+     * (the address as first seen is what gets stored and displayed).
+     *
+     * The same sender reaches the app in many spellings — `+989999987641`,
+     * `00989999987641`, `09999987641`, `9999987641`, Persian digits, or
+     * `Bank Mellat` / `bank-mellat` / `BANKMELLAT` — and every spelling must
+     * hit the same approval/rejection record, otherwise a rejected sender
+     * walks back in by changing format. Numeric senders collapse to their
+     * national form (country/trunk prefix dropped); alphanumeric sender IDs
+     * collapse to uppercase letters+digits with separators removed.
+     */
+    fun canonicalSenderAddress(raw: String): String {
+        val alnum = toLatinDigits(normalizePersian(raw)).filter { it.isLetterOrDigit() }
+        if (alnum.isEmpty()) return ""
+        if (!alnum.all { it.isDigit() }) return alnum.uppercase()
+        var digits = alnum
+        digits = when {
+            digits.startsWith("0098") -> digits.drop(4)
+            digits.startsWith("098") && digits.length >= 9 -> digits.drop(3)
+            // +98 bulk/mobile: 98200033 -> 200033, 98999987641 -> 9999987641.
+            // Shorter strings starting 98 are left alone: a national bulk ID
+            // like 983000 must not collapse onto the shared 3000.
+            digits.startsWith("98") && digits.length >= 7 -> digits.drop(2)
+            digits.startsWith("0") && digits.length == 11 && digits[1] == '9' -> digits.drop(1)
+            else -> digits
+        }
+        return digits
     }
+
+    /** Checks if a string looks like a valid Iranian mobile phone number (Persian or Latin digits). */
+    fun isPersonalMobileNumber(sender: String): Boolean =
+        Regex("^9\\d{9}$").matches(canonicalSenderAddress(sender))
 }

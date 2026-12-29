@@ -1,6 +1,7 @@
 package com.example.modules.accounting
 
 import androidx.compose.ui.graphics.Color
+import com.example.core.util.PersianFormat
 
 /** Offline brand identity for Iranian banks and credit institutions (31+ incl. Blu & Dima). */
 data class IranianBank(
@@ -165,15 +166,25 @@ object IranianBanks {
         ALL.firstOrNull { it.id == id } ?: UNKNOWN
 
     fun findByExactSender(sender: String): IranianBank? {
-        val clean = sender.trim().uppercase().replace(Regex("[\\s\\-_+]"), "")
+        val clean = PersianFormat.canonicalSenderAddress(sender)
+        if (clean.isEmpty()) return null
         return ALL.firstOrNull { bank ->
-            bank.senders.any { it.uppercase().replace(Regex("[\\s\\-_+]"), "") == clean }
+            bank.senders.any { PersianFormat.canonicalSenderAddress(it) == clean }
         }
     }
 
-    fun findByBin(digits: String): IranianBank? {
-        if (digits.length < 6) return null
+    /** Every bank issuing cards with this BIN (some BINs are shared). */
+    fun findAllByBin(digits: String): List<IranianBank> {
+        if (digits.length < 6) return emptyList()
         val prefix = digits.take(6)
-        return ALL.firstOrNull { it.bins.contains(prefix) }
+        return ALL.filter { it.bins.contains(prefix) }
     }
+
+    /**
+     * The bank for a BIN only when it is unambiguous. Shared BINs
+     * (621986 = Saman/Blu, 610433 = Mellat/Dima) return null here; the
+     * parser must corroborate those from the message itself instead of
+     * guessing whichever bank happens to be listed first.
+     */
+    fun findByBin(digits: String): IranianBank? = findAllByBin(digits).singleOrNull()
 }

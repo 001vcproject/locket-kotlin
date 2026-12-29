@@ -4,10 +4,14 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
-/** Approved/Pending/Rejected SMS sender belonging to one account. */
+/**
+ * Approved/Pending/Rejected SMS sender belonging to one account.
+ * Unique per (account, address, bank): shared bulk numbers carry several
+ * banks, and each bank on the number is approved/rejected separately.
+ */
 @Entity(
     tableName = "bank_senders",
-    indices = [Index(value = ["accountId", "senderAddress"], unique = true)]
+    indices = [Index(value = ["accountId", "senderAddress", "bankId"], unique = true)]
 )
 data class BankSenderEntity(
     @PrimaryKey val id: String,

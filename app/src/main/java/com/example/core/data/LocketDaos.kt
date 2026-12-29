@@ -73,6 +73,12 @@ interface AccountingDao {
     @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND senderAddress = :senderAddress AND pendingApproval = 1 AND deleted = 0")
     suspend fun getPendingTransactionsForSender(accountId: String, senderAddress: String): List<BankTransactionEntity>
 
+    // Sender matching is canonical-address + bank in Kotlin (address
+    // spellings vary, bulk numbers are shared), so callers load the
+    // pending set and filter instead of matching the raw address in SQL.
+    @Query("SELECT * FROM bank_transactions WHERE accountId = :accountId AND pendingApproval = 1 AND deleted = 0")
+    suspend fun getPendingTransactions(accountId: String): List<BankTransactionEntity>
+
     @Query("UPDATE bank_transactions SET pendingApproval = 0, updatedAt = :updatedAt, version = version + 1 WHERE accountId = :accountId AND senderAddress = :senderAddress AND pendingApproval = 1 AND deleted = 0")
     suspend fun approvePendingTransactionsForSender(accountId: String, senderAddress: String, updatedAt: Long): Int
 
@@ -138,6 +144,12 @@ interface AccountingDao {
 
     @Query("DELETE FROM sms_review_queue WHERE accountId = :accountId AND senderAddress = :senderAddress")
     suspend fun deleteReviewItemsForSender(accountId: String, senderAddress: String): Int
+
+    @Query("SELECT * FROM sms_review_queue WHERE accountId = :accountId")
+    suspend fun getReviewItemsOnce(accountId: String): List<ReviewQueueEntity>
+
+    @Query("DELETE FROM sms_review_queue WHERE id = :id")
+    suspend fun deleteReviewItemById(id: String)
 
     @Query("SELECT * FROM balance_discrepancies WHERE accountId = :accountId AND resolved = 0 ORDER BY detectedAt DESC")
     fun observeDiscrepancies(accountId: String): Flow<List<DiscrepancyEntity>>

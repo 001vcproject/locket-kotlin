@@ -2,6 +2,7 @@ package com.example.core.sync
 
 import androidx.room.withTransaction
 import com.example.core.data.*
+import com.example.core.util.PersianFormat
 import com.example.core.util.SafeLogger
 import com.example.modules.notebook.ReminderScheduler
 import org.json.JSONObject
@@ -157,8 +158,15 @@ class SyncRecordApplier(
             SyncRecordSerializer.TYPE_BANK_SENDER -> {
                 val senderAddress = o.getString("senderAddress")
                 val incomingCreatedAt = o.optLong("createdAt", record.updatedAt)
+                // Fallback identity is (canonical address, bank): a shared
+                // bulk number holds one sender record per bank, and address
+                // spellings vary between devices.
                 val existing = db.accountingDao().findSenderById(record.recordId)
-                    ?: db.accountingDao().findSender(accId, senderAddress)
+                    ?: db.accountingDao().getSendersIncludingDeleted(accId).firstOrNull {
+                        it.bankId == o.getString("bankId") &&
+                            PersianFormat.canonicalSenderAddress(it.senderAddress) ==
+                            PersianFormat.canonicalSenderAddress(senderAddress)
+                    }
                 if (existing == null) {
                     db.accountingDao().upsertSender(
                         BankSenderEntity(
