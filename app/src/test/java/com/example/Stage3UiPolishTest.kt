@@ -151,7 +151,7 @@ class Stage3UiPolishTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("جستجو در یادداشت‌ها").assertExists()
         composeRule.onNodeWithText("بخش نمونه")
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Heading, true))
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
     }
 
     @Test
