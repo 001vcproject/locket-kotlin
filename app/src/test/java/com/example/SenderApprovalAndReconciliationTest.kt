@@ -34,6 +34,20 @@ class SenderApprovalAndReconciliationTest {
     }
 
     @Test
+    fun `blu mobile shaped sender needs explicit approval never auto`() {
+        val approved = listOf(sender("blubank", "blu", "APPROVED"))
+        assertEquals(
+            SenderDecision.PENDING,
+            SenderApprovalEngine.evaluateNewSender("+989999987641", "blu", approved)
+        )
+        val rejected = listOf(sender("+989999987641", "blu", "REJECTED"))
+        assertEquals(
+            SenderDecision.KEEP_REJECTED,
+            SenderApprovalEngine.evaluateNewSender("+989999987641", "blu", rejected)
+        )
+    }
+
+    @Test
     fun `exact same bank sender auto approves unless bank was rejected`() {
         val approved = listOf(sender("MELLAT", "mellat", "APPROVED"))
         assertEquals(SenderDecision.AUTO_APPROVE, SenderApprovalEngine.evaluateNewSender("BANKMELLAT", "mellat", approved))

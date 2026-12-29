@@ -151,7 +151,18 @@ object IranianBankSmsParser {
         if (bodyNorm.isBlank()) return SmsParseOutcome.Ignored
 
         // 0. H-03: Personal mobile phone numbers are never auto-parsed or stored.
-        if (PersianFormat.isPersonalMobileNumber(senderNorm)) return SmsParseOutcome.Ignored
+        // Sole exception: an exact known bank sender that is mobile-shaped
+        // (Blu sends from +98 9999987641) whose body carries that bank's own
+        // header. It is only parsed; SenderApprovalEngine still requires the
+        // user's explicit approval for it, never auto-approval.
+        if (PersianFormat.isPersonalMobileNumber(senderNorm)) {
+            val exactBank = IranianBanks.findByExactSender(senderNorm)
+            val head = bodyNorm.take(45).lowercase()
+            val headerMatches = exactBank != null && exactBank.bodyKeywords.any {
+                head.contains(PersianFormat.normalizePersian(it).lowercase())
+            }
+            if (!headerMatches) return SmsParseOutcome.Ignored
+        }
 
         // 0b. Bank login / welcome notices carry no money and must not reach the review queue.
         if (LOGIN_NOTICE_REGEX.containsMatchIn(bodyNorm) && !MONEY_EVIDENCE_REGEX.containsMatchIn(bodyNorm)) {

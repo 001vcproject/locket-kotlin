@@ -70,6 +70,35 @@ class SmsSampleRegressionTest {
     )
 
     @Test
+    fun `blu from its mobile shaped sender is detected`() {
+        // Blu's real sender looks like a personal mobile; it must still parse.
+        check(
+            "+989999987641", "بلو\nبرداشت پول\nکاربر عزیز، 250,000 ریال از حساب شما پرید.\nموجودی: 900,000 ریال\n10:00\n1405.09.05",
+            TxDirection.OUT, 250_000L, 900_000L, "1405/9/5 10:00"
+        )
+        val outcome = IranianBankSmsParser.parse(
+            "09999987641", "بلو\nواریز پول\nکاربر عزیز، 250,000 ریال به حساب شما نشست.\nموجودی: 900,000 ریال", arrival
+        )
+        assertEquals("blu", (outcome as SmsParseOutcome.Transaction).tx.bankId)
+    }
+
+    @Test
+    fun `personal number with blu wording is still ignored`() {
+        val outcome = IranianBankSmsParser.parse(
+            "09120001122", "بلو\nواریز پول\nکاربر عزیز، 250,000 ریال به حساب شما نشست.\nموجودی: 900,000 ریال", arrival
+        )
+        assertEquals(SmsParseOutcome.Ignored, outcome)
+    }
+
+    @Test
+    fun `blu sender promo with link is ignored`() {
+        val outcome = IranianBankSmsParser.parse(
+            "+989999987641", "بلو\nموجودی شما دو برابر می‌شود، روی لینک بزنید https://example.com/x", arrival
+        )
+        assertEquals(SmsParseOutcome.Ignored, outcome)
+    }
+
+    @Test
     fun `tejarat labelled layout`() = check(
         "TejaratBank", "*بانک تجارت*\nحساب: 0000000001111\nبرداشت: 1,411,000 ریال\nاز طریق: شتاب\nمانده: 114,039 ریال\n1405/09/26\n18:23",
         TxDirection.OUT, 1_411_000L, 114_039L, "1405/9/26 18:23"

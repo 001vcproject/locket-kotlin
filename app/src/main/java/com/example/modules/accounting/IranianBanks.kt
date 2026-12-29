@@ -26,7 +26,10 @@ object IranianBanks {
             bodyKeywords = listOf("دیما", "dima"),
             bins = listOf("610433")),
         IranianBank("blu", "بلوبانک (سامان)", "بلو", 0xFF0EA5E9,
-            senders = listOf("BLU", "BLUBANK", "BLU BANK", "98200001100", "200001100"),
+            // Blu's real SMS sender is a mobile-shaped number (+98 9999987641);
+            // it must be listed exactly or the personal-number guard drops it.
+            senders = listOf("BLU", "BLUBANK", "BLU BANK", "98200001100", "200001100",
+                "+989999987641", "989999987641", "09999987641", "9999987641"),
             bodyKeywords = listOf("بلوبانک", "بلو بانک", "blubank", "blu", "بلو\n", "بلو "),
             bins = listOf("621986")),
         IranianBank("melli", "بانک ملی ایران", "ملی", 0xFF1D4ED8,
@@ -162,9 +165,9 @@ object IranianBanks {
         ALL.firstOrNull { it.id == id } ?: UNKNOWN
 
     fun findByExactSender(sender: String): IranianBank? {
-        val clean = sender.trim().uppercase().replace(Regex("[\\s\\-_]"), "")
+        val clean = sender.trim().uppercase().replace(Regex("[\\s\\-_+]"), "")
         return ALL.firstOrNull { bank ->
-            bank.senders.any { it.uppercase().replace(Regex("[\\s\\-_]"), "") == clean }
+            bank.senders.any { it.uppercase().replace(Regex("[\\s\\-_+]"), "") == clean }
         }
     }
 
