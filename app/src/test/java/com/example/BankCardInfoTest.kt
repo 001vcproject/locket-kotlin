@@ -27,7 +27,7 @@ class BankCardInfoTest {
         assertNull(BankCardInfo.cardError(""))
         assertNotNull(BankCardInfo.cardError("6037"))
         assertNotNull(BankCardInfo.cardError("6037000011112222"))
-        assertNull(BankCardInfo.cardError("6037990000001238"))
+        assertNull(BankCardInfo.cardError("6037990000001236"))
         assertNotNull(BankCardInfo.expiryError("ab12"))
         assertNull(BankCardInfo.ibanError("062960000000100324200001"))
         assertNotNull(BankCardInfo.ibanError("062960000000100324200002"))
