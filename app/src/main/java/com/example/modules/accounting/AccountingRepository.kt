@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
+import kotlin.math.abs
 
 /** Raw SMS input passed into the accounting ingestion pipeline. */
 data class RawSmsInput(
@@ -248,7 +249,9 @@ class AccountingRepository(
                 }
 
                 when (val outcome = IranianBankSmsParser.parse(sms.sender, sms.body, sms.receivedAtMillis)) {
-                    is SmsParseOutcome.Ignored -> Unit
+                    // Drops review rows that an older parser version queued for this same SMS.
+                    is SmsParseOutcome.Ignored ->
+                        accountingDao.deleteReviewItemsFor(accountId, sms.sender, sms.receivedAtMillis)
                     is SmsParseOutcome.MerchantHintOnly -> {
                         val hintEntity = OtpMerchantHintEntity(
                             id = UUID.randomUUID().toString(),
@@ -363,8 +366,22 @@ class AccountingRepository(
                         // parsed-only hidden rows (pendingApproval=true) so approving activates full history!
                         if (status == "APPROVED" || status == "PENDING") {
                             val isPending = status == "PENDING"
-                            if (accountingDao.hasFingerprint(accountId, parsed.fingerprint)) {
+                            val stored = accountingDao.findTransactionByFingerprint(accountId, parsed.fingerprint)
+                            if (stored != null) {
                                 dupes++
+                                // Self-repair: re-reading an SMS fixes a date an older parser got wrong.
+                                if (!stored.deleted && abs(stored.occurredAt - parsed.occurredAtMillis) >= ONE_DAY_MS) {
+                                    val fixed = stored.copy(
+                                        occurredAt = parsed.occurredAtMillis,
+                                        updatedAt = now,
+                                        version = stored.version + 1
+                                    )
+                                    accountingDao.upsertTransaction(fixed)
+                                    if (!fixed.pendingApproval) {
+                                        touchedAccountIds.add(fixed.bankAccountId)
+                                        emitSyncRecord(SyncRecordSerializer.fromTransaction(fixed), deferredRecords)
+                                    }
+                                }
                             } else {
                                 val bankAccount = findOrCreateBankAccountCached(
                                     accountId = accountId,
@@ -396,11 +413,17 @@ class AccountingRepository(
                                 }
 
                                 // Optional non-ambiguous OTP merchant enrichment (no OTP stored!)
-                                val otpHints = cachedOtpHints
-                                    .filter { h -> h.amountRial == null || h.amountRial == parsed.amountRial }
-                                val merchantFinal = parsed.merchantOrCounterparty.ifBlank {
-                                    if (otpHints.size == 1) otpHints.first().merchantName else ""
-                                }
+                                // Only a purchase, and only an OTP that arrived around the same time.
+                                val hintMerchant = cachedOtpHints
+                                    .filter { h ->
+                                        parsed.direction == TxDirection.OUT &&
+                                            (h.amountRial == null || h.amountRial == parsed.amountRial) &&
+                                            abs(parsed.arrivalAtMillis - h.createdAt) <= OTP_MATCH_WINDOW_MS
+                                    }
+                                    .map { it.merchantName }
+                                    .distinct()
+                                    .singleOrNull()
+                                val merchantFinal = parsed.merchantOrCounterparty.ifBlank { hintMerchant.orEmpty() }
 
                                 val suggested = if (autoSuggest) {
                                     DefaultCategories.suggestCategoryId(
@@ -1016,6 +1039,8 @@ class AccountingRepository(
 
     companion object {
         private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+        private const val ONE_DAY_MS = 24L * 60L * 60L * 1000L
+        private const val OTP_MATCH_WINDOW_MS = 15L * 60L * 1000L
         fun totalBalanceRial(accounts: List<BankAccountEntity>): Long =
             accounts.filter { !it.deleted && !it.hidden && it.includeInTotal }
                 .fold(0L) { acc, a -> acc + a.latestBalanceRial }

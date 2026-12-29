@@ -61,6 +61,9 @@ object IranianBankSmsParser {
 
     private val PROMO_LINK_REGEX = Regex("(?i)(https?://|www\\.|bit\\.ly|\\.ir/|\\.com/|تخفیف|قرعه‌کشی|قرعه کشی|جشنواره|تبلیغ|لینک)")
     private val SERVICE_ONLY_REGEX = Regex("(خوش آمدید|خوش‌آمدید|ورود به|وارد شد|تحویل کارت|صدور کارت|رمز دوم|تغییر رمز|فعال شد|غیرفعال شد|به سامانه)")
+    // Login / welcome notices. normalizePersian() folds «آ» into «ا», so match both.
+    private val LOGIN_NOTICE_REGEX = Regex("(خوش[ \\u200C]?[آا]مدید|وارد [^\\n]{0,40}شده)")
+    private val MONEY_EVIDENCE_REGEX = Regex("(مانده|موجودی|واریز|برداشت|خرید|ریال|تومان|تومن)")
     private val OTP_REGEX = Regex(
         "(?i)(?:" +
             "رمز\\s*(?:دوم\\s*)?(?:پویا(?:ی\\s*شما)?|یک\\s*بار\\s*مصرف|یک‌بار\\s*مصرف|تراکنش|شما|دوم)?\\s*[:：\\-]?\\s*\\d{4,8}" +
@@ -103,7 +106,7 @@ object IranianBankSmsParser {
     private val BALANCE_LABEL_REGEX = Regex("(?:موجودی|مانده[ \\t\\u00A0]*(?:حساب|فعلی|کل|قابل[ \\t\\u00A0]*برداشت|نهایی)?|باقیمانده|م[ \\t\\u00A0]*:)[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([+\\-]?[\\d,٬ \\t\\u00A0\\.]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال|Rial|IRR)?")
     private val AMOUNT_LABEL_REGEX = Regex("(?:مبلغ|واریز|برداشت|خرید|انتقال|پرداخت|کارمزد|کسر|شارژ|دریافت)[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([+\\-]?[\\d,٬ \\t\\u00A0\\.]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال|Rial|IRR)?")
     private val SIGNED_AMOUNT_REGEX = Regex("(?m)(?:^|[ \\t\\u00A0:])([+\\-])([\\d,٬]{4,})(?!\\d|:)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
-    private val TRAILING_MINUS_REGEX = Regex("(?<!\\d)([\\d,٬]{4,})-(?!\\d|:)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
+    private val TRAILING_SIGN_REGEX = Regex("(?<!\\d)([\\d,٬]{4,})([+\\-])(?!\\d|:)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
     private val FEE_REGEX = Regex("(?:کارمزد|هزینه)[ \\t\\u00A0]*(?:مبلغ)?[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([\\d,٬]+)[ \\t\\u00A0]*(ریال|تومان|تومن|ريال)?")
 
     private val DEPOSIT_WORDS = Regex("(واریز|دریافت|افزایش|سود|حقوق|یارانه|برگشت|بازگشت|بستانکار|شارژ\\s*شد|به‌حساب|به\\s*حساب|نشست|پاداش|سهام)")
@@ -113,10 +116,19 @@ object IranianBankSmsParser {
     private val FULL_DATE_REGEX = Regex("(\\d{2,4})[/\\-.](\\d{1,2})[/\\-.](\\d{1,2})")
     private val SHORT_DATE_REGEX = Regex("\\b(0?[1-9]|1[0-2])/([0-2]?[0-9]|3[01])\\b")
     private val STAMP_DASH_TIME_REGEX = Regex("\\b\\d{3,4}-\\d{1,2}:\\d{2}(?::\\d{2})?\\b")
+    // Refah: "5/09/01-20:07" (only the last digit of the year).
+    private val ONE_DIGIT_YEAR_STAMP_REGEX = Regex("(?<![\\d/])(\\d)/(\\d{1,2})/(\\d{1,2})(?=[ \\t]*-[ \\t]*\\d{1,2}:\\d{2})")
+    // Melli: "0927-01:35" (month and day glued together, no year).
+    private val GLUED_MONTH_DAY_STAMP_REGEX = Regex("(?<![\\d,/])(0?[1-9]|1[0-2])([0-2]\\d|3[01])(?=-\\d{1,2}:\\d{2})")
+    // Sepah "8/26-18:46", Refah "08/06-21:45": month/day then time. Without this the generic
+    // reader takes "08/06-21" as year/month/day.
+    private val MONTH_DAY_STAMP_REGEX = Regex("(?<![\\d/])(0?[1-9]|1[0-2])/([0-3]?\\d)(?=[ \\t]*-[ \\t]*\\d{1,2}:\\d{2})")
     private val TIME_REGEX = Regex("(\\d{1,2}):(\\d{2})(?::(\\d{2}))?")
     private val CARD_NUMBER_REGEX = Regex("\\b(\\d{6})[\\d\\*\\-\\s]{4,10}(\\d{4})\\b")
     private val ACCOUNT_TAIL_REGEX = Regex("(?:حساب|کارت|شماره|ش\\s*ح|سپرده)\\s*[:：\\-\\.]?\\s*[\\d\\*\\-\\.]+?(\\d{4})\\b")
     private val MERCHANT_REGEX = Regex("(?<![\\u0600-\\u06FF])(?:پذیرنده|فروشگاه|در|به[ \\t\\u00A0]+نام|مرکز)(?![\\u0600-\\u06FF])[ \\t\\u00A0]*[:：\\-]?[ \\t\\u00A0]*([\\u0600-\\u06FFa-zA-Z0-9 \\t\\u00A0\\.\\-_]{2,36})")
+
+    private val OTP_PURCHASE_MERCHANT_REGEX = Regex("(?m)^[ \\t]*خرید[ \\t\\r]*\\n[ \\t]*([^\\n:]{2,40}?)[ \\t\\r]*$")
 
     fun parse(
         senderRaw: String,
@@ -141,9 +153,15 @@ object IranianBankSmsParser {
         // 0. H-03: Personal mobile phone numbers are never auto-parsed or stored.
         if (PersianFormat.isPersonalMobileNumber(senderNorm)) return SmsParseOutcome.Ignored
 
+        // 0b. Bank login / welcome notices carry no money and must not reach the review queue.
+        if (LOGIN_NOTICE_REGEX.containsMatchIn(bodyNorm) && !MONEY_EVIDENCE_REGEX.containsMatchIn(bodyNorm)) {
+            return SmsParseOutcome.Ignored
+        }
+
         // 1. Handle OTP purchase messages strictly without storing the OTP code
         if (OTP_REGEX.containsMatchIn(bodyNorm)) {
-            val merchant = extractMerchant(bodyNorm)
+            val merchant = OTP_PURCHASE_MERCHANT_REGEX.find(bodyNorm)?.groupValues?.get(1)?.trim()
+                ?: extractMerchant(bodyNorm)
             val amount = extractLabeledAmount(bodyNorm)
             return if (!merchant.isNullOrBlank()) {
                 SmsParseOutcome.MerchantHintOnly(
@@ -227,7 +245,7 @@ object IranianBankSmsParser {
         }
 
         val finalBankId = bankId ?: IranianBanks.UNKNOWN.id
-        val occurredAt = extractJalaliDateTimeMillis(bodyNorm, arrivalAtMillis)
+        val occurredAt = extractOccurredAtMillis(bodyNorm, arrivalAtMillis)
         val isFeeOnly = FEE_ONLY_WORDS.containsMatchIn(bodyNorm) &&
             !DEPOSIT_WORDS.containsMatchIn(bodyNorm) &&
             !bodyNorm.contains("خرید") && !bodyNorm.contains("انتقال") && !bodyNorm.contains("قبض")
@@ -235,7 +253,11 @@ object IranianBankSmsParser {
         val merchant = extractMerchant(bodyNorm).orEmpty()
 
         // Stable unique fingerprint: sender + normalized text + rounded day/time + resulting balance
-        val dayKey = JalaliCalendar.fromEpochMillis(occurredAt).dayKey()
+        // The day key deliberately keeps the older date reading, so messages imported before
+        // the date fixes still hash to the same fingerprint and are not inserted twice.
+        val dayKey = JalaliCalendar.fromEpochMillis(
+            extractJalaliDateTimeMillis(bodyNorm, arrivalAtMillis)
+        ).dayKey()
         val fingerprintBody = bodyNorm
             .replace('\u066C', ',')
             .replace('\u060C', ',')
@@ -356,9 +378,9 @@ object IranianBankSmsParser {
     }
 
     private fun extractTransactionAmountRial(text: String, balanceRial: Long?): Long? {
-        // 1. Check trailing minus overdraft format (e.g., "150,000-")
-        TRAILING_MINUS_REGEX.find(text)?.let { m ->
-            val v = parseAmountToRial(m.groupValues[1], m.groupValues[2], true)
+        // 1. Sign written after the number (e.g. "150,000-", Melli/Refah "14,015,371+")
+        TRAILING_SIGN_REGEX.find(text)?.let { m ->
+            val v = parseAmountToRial(m.groupValues[1], m.groupValues[3], true)
             if (v != null && v >= 100L && v != balanceRial) return v
         }
 
@@ -405,7 +427,9 @@ object IranianBankSmsParser {
 
     private fun determineDirection(text: String): TxDirection? {
         // Check explicit signed prefix first
-        if (TRAILING_MINUS_REGEX.containsMatchIn(text)) return TxDirection.OUT
+        TRAILING_SIGN_REGEX.find(text)?.let { m ->
+            return if (m.groupValues[2] == "+") TxDirection.IN else TxDirection.OUT
+        }
         SIGNED_AMOUNT_REGEX.find(text)?.let { m ->
             return if (m.groupValues[1] == "+") TxDirection.IN else TxDirection.OUT
         }
@@ -460,6 +484,36 @@ object IranianBankSmsParser {
             numericValue
         }
         return rial.toLong().takeIf { it >= 0L }
+    }
+
+    /** Bank-specific stamps first, then the generic date/time reader. */
+    private fun extractOccurredAtMillis(text: String, fallbackMillis: Long): Long {
+        val base = extractJalaliDateTimeMillis(text, fallbackMillis)
+        val cal = Calendar.getInstance(JalaliCalendar.TEHRAN_TZ).apply { timeInMillis = base }
+        val hour = cal.get(Calendar.HOUR_OF_DAY)
+        val minute = cal.get(Calendar.MINUTE)
+        val arrivalYear = JalaliCalendar.fromEpochMillis(fallbackMillis).year
+
+        fun build(year: Int, month: Int, day: Int): Long? =
+            if (month in 1..12 && day in 1..JalaliCalendar.monthLength(year, month)) {
+                JalaliCalendar.toEpochMillis(JalaliDate(year, month, day), hour, minute, 0)
+            } else null
+
+        ONE_DIGIT_YEAR_STAMP_REGEX.find(text)?.let { m ->
+            val (digit, month, day) = m.destructured
+            var year = arrivalYear - arrivalYear % 10 + digit.toInt()
+            if (year > arrivalYear) year -= 10
+            build(year, month.toInt(), day.toInt())?.let { return it }
+        }
+
+        (MONTH_DAY_STAMP_REGEX.find(text) ?: GLUED_MONTH_DAY_STAMP_REGEX.find(text))?.let { m ->
+            val (month, day) = m.destructured
+            val thisYear = build(arrivalYear, month.toInt(), day.toInt())
+            // A stamp later than the arrival belongs to last year (Esfand SMS read in Farvardin).
+            if (thisYear != null && thisYear <= fallbackMillis + 24L * 3_600_000L) return thisYear
+            build(arrivalYear - 1, month.toInt(), day.toInt())?.let { return it }
+        }
+        return base
     }
 
     private fun extractJalaliDateTimeMillis(text: String, fallbackMillis: Long): Long {
