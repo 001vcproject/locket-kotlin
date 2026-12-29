@@ -49,7 +49,7 @@ object BankCardInfo {
     }
 
     fun expiryError(v: String): String? =
-        if (v.isEmpty() || (v.length == 4 && v.drop(2).toIntOrNull() in 1..12)) null else "تاریخ را به شکل سال و ماه بنویسید؛ مثلاً 0807"
+        if (v.isEmpty() || (v.length == 4 && v.all { it in '0'..'9' } && v.drop(2).toInt() in 1..12)) null else "تاریخ را به شکل سال و ماه بنویسید؛ مثلاً 0807"
 
     fun cvvError(v: String): String? = if (v.isEmpty() || v.length in 3..4) null else "CVV2 سه یا چهار رقم است"
 
