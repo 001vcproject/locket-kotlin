@@ -98,6 +98,7 @@ dependencies {
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.sqlite.ktx)
   implementation(libs.sqlcipher.android)
+  implementation(libs.androidx.work.runtime.ktx)
   // kotlinx-coroutines-android already brings in kotlinx-coroutines-core.
   implementation(libs.kotlinx.coroutines.android)
   testImplementation(libs.androidx.compose.ui.test.junit4)
@@ -106,6 +107,7 @@ dependencies {
   testImplementation(libs.junit)
   testImplementation(libs.kotlinx.coroutines.test)
   testImplementation(libs.robolectric)
+  testImplementation(libs.androidx.work.testing)
   androidTestImplementation(platform(libs.androidx.compose.bom))
   androidTestImplementation(libs.androidx.compose.ui.test.junit4)
   androidTestImplementation(libs.androidx.espresso.core)

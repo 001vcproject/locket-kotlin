@@ -182,7 +182,7 @@ internal fun DailyRatesCard(
                         when (state) {
                             "offline" -> LocketBadgePill("آفلاین", glass.warningColor)
                             "stale" -> LocketBadgePill("قدیمی", glass.warningColor)
-                            "live" -> LocketBadgePill("TGJU", glass.depositColor)
+                            "live" -> Unit
                             else -> LocketBadgePill("در انتظار", MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }

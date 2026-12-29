@@ -26,9 +26,10 @@ data class MarketRatesStatus(
  * Room-backed cache & throttled fetcher for TGJU live rates.
  *
  * Caching & battery policy:
- * - Auto-refresh runs ONLY when unlocked/foregrounded and cached rates are older than 15 minutes.
- * - Manual refresh enforces a 30-second cooldown to avoid wasteful requests.
- * - Zero background polling timers when locked or backgrounded.
+ * - Opening/entering the app triggers an immediate refresh (with a 30-second
+ *   anti-spam coalescing floor so rotations or quick re-entries never duplicate calls).
+ * - When idle (app not opened for > 3 hours), [MarketRatesRefreshWorker] performs
+ *   one constraint-gated batched TGJU fetch via WorkManager (Doze/App Standby safe).
  * - On network error/offline, keeps last known cached prices & their original timestamp untouched.
  */
 class MarketRatesRepository(
@@ -37,7 +38,9 @@ class MarketRatesRepository(
         TgjuRateClient.fetchRates(fetchedAtMillis = now)
     },
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private val onRatesUpdated: ((List<MarketRateEntity>) -> Unit)? = null
+    private val onRatesUpdated: ((List<MarketRateEntity>) -> Unit)? = null,
+    private val onAttemptStarted: ((Long) -> Unit)? = null,
+    private val externalAttemptProvider: (() -> Long)? = null
 ) {
     private val refreshMutex = Mutex()
     @Volatile private var lastAttemptAt: Long = 0L
@@ -58,6 +61,25 @@ class MarketRatesRepository(
         }
     }
 
+    /**
+     * Merges public rates fetched while the DB was locked (e.g. from the 3-hour
+     * background worker or pre-unlock foreground open) if they are newer than Room.
+     */
+    suspend fun mergeExternalRates(external: Collection<MarketRateEntity>) {
+        if (external.isEmpty()) return
+        val existingByKey = assetsDao.getMarketRatesOnce().associateBy { it.assetKey }
+        val newer = external.filter { incoming ->
+            incoming.priceRial > 0L && incoming.fetchedAt > (existingByKey[incoming.assetKey]?.fetchedAt ?: 0L)
+        }
+        if (newer.isNotEmpty()) {
+            assetsDao.upsertMarketRates(newer)
+            val latest = newer.maxOfOrNull { it.fetchedAt }
+            if (latest != null && latest > (_status.value.lastFetchedAt ?: 0L)) {
+                _status.value = _status.value.copy(lastFetchedAt = latest, isOfflineOrError = false, errorFa = null)
+            }
+        }
+    }
+
     suspend fun refreshIfNeeded(force: Boolean = false): Boolean = refreshMutex.withLock {
         val now = clock()
         val cached = assetsDao.getMarketRatesOnce()
@@ -66,11 +88,13 @@ class MarketRatesRepository(
             _status.value = _status.value.copy(lastFetchedAt = latestFetched)
         }
 
-        if (!shouldFetch(latestFetched, lastAttemptAt, now, force)) {
+        val effectiveLastAttempt = maxOf(lastAttemptAt, externalAttemptProvider?.invoke() ?: 0L)
+        if (!shouldFetch(latestFetched, effectiveLastAttempt, now, force)) {
             return@withLock false
         }
 
         lastAttemptAt = now
+        onAttemptStarted?.invoke(now)
         _status.value = _status.value.copy(isRefreshing = true, errorFa = null)
         when (val res = fetcher(now)) {
             is AppResult.Ok -> {
@@ -113,7 +137,8 @@ class MarketRatesRepository(
     companion object {
         const val MIN_AUTO_REFRESH_INTERVAL_MS = 15 * 60_000L // 15 minutes
         const val MIN_MANUAL_REFRESH_COOLDOWN_MS = 30_000L // 30 seconds
-        const val STALE_THRESHOLD_MS = 60 * 60_000L // 60 minutes
+        const val BACKGROUND_REFRESH_INTERVAL_MS = 3L * 60 * 60_000L // 3 hours
+        const val STALE_THRESHOLD_MS = BACKGROUND_REFRESH_INTERVAL_MS // Aligned with 3h refresh policy
         private const val MAX_PLAUSIBLE_JUMP_WINDOW_MS = 7L * 24 * 60 * 60_000L
         private const val MAX_PLAUSIBLE_JUMP_RATIO = 0.60
 

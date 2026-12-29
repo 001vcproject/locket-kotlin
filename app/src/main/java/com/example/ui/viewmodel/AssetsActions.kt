@@ -11,6 +11,13 @@ import kotlinx.coroutines.launch
  */
 internal class AssetsActions(private val host: VmActionHost) {
 
+    fun refreshOnAppOpen() {
+        val repo = host.container.marketRatesRepository ?: return
+        host.scope.launch(Dispatchers.IO) {
+            repo.refreshIfNeeded(force = true)
+        }
+    }
+
     fun refreshMarketRates(force: Boolean = false) {
         val repo = host.container.marketRatesRepository ?: return
         host.scope.launch(Dispatchers.IO) {
@@ -18,7 +25,7 @@ internal class AssetsActions(private val host: VmActionHost) {
             if (force) {
                 val st = repo.status.value
                 when {
-                    updated -> host.emitToast("نرخ‌های روز از TGJU به‌روزرسانی شد.")
+                    updated -> host.emitToast("نرخ‌های روز به‌روزرسانی شد.")
                     st.errorFa != null -> host.emitToast(st.errorFa)
                     else -> host.emitToast("نرخ‌ها به‌روز هستند؛ چند لحظه دیگر دوباره امتحان کنید.")
                 }

@@ -25,6 +25,7 @@ import kotlin.math.abs
 object NotificationRateCache {
     private const val PREFS_NAME = "locket_public_rates_cache"
     private const val KEY_RATES_JSON = "rates_json_v1"
+    private const val KEY_LAST_ATTEMPT_AT = "last_attempt_at_v1"
 
     fun saveRates(context: Context, rates: List<MarketRateEntity>) {
         if (rates.isEmpty()) return
@@ -93,6 +94,19 @@ object NotificationRateCache {
         }.getOrDefault(emptyMap())
     }
 
+    fun getLastAttemptAt(context: Context): Long =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_LAST_ATTEMPT_AT, 0L)
+
+    fun setLastAttemptAt(context: Context, epochMillis: Long) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
+            putLong(KEY_LAST_ATTEMPT_AT, epochMillis)
+        }
+    }
+
+    fun getLatestFetchedAt(context: Context): Long? =
+        loadRates(context).values.maxOfOrNull { it.fetchedAt }?.takeIf { it > 0L }
+
     fun clear(context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit {
             clear()
@@ -118,8 +132,8 @@ data class PersistentNotificationModel(
     val titleFa: String,
     val first: PersistentRateSlot,
     val second: PersistentRateSlot,
-    val statusTextFa: String,
-    val badgeTextFa: String,
+    val updatedTimeFa: String,
+    val compactTimeFa: String,
     val isStale: Boolean,
     val hasAnyRate: Boolean,
     val plainFallbackText: String
@@ -162,16 +176,16 @@ object PersistentNotificationFormatter {
             else -> slot1.isStale || slot2.isStale
         }
 
-        val statusText = when {
-            !hasAny || newestTs == null -> "در انتظار دریافت نرخ روز"
-            anyStale -> "نرخ قدیمی • ${JalaliCalendar.relativeDayLabel(newestTs, nowMillis)} ${JalaliCalendar.formatTime(newestTs)}"
-            else -> "به‌روزرسانی ${JalaliCalendar.relativeDayLabel(newestTs, nowMillis)} • ${JalaliCalendar.formatTime(newestTs)}"
+        val updatedTime = when {
+            !hasAny || newestTs == null -> "در انتظار دریافت"
+            anyStale -> "قدیمی • ${JalaliCalendar.relativeDayLabel(newestTs, nowMillis)} ${JalaliCalendar.formatTime(newestTs)}"
+            else -> "${JalaliCalendar.relativeDayLabel(newestTs, nowMillis)} ${JalaliCalendar.formatTime(newestTs)}"
         }
 
-        val badgeText = when {
-            !hasAny -> "در انتظار"
-            anyStale -> "قدیمی"
-            else -> "ذخیره‌شده"
+        val compactTime = when {
+            !hasAny || newestTs == null -> ""
+            anyStale -> "قدیمی • ${JalaliCalendar.formatTime(newestTs)}"
+            else -> JalaliCalendar.formatTime(newestTs)
         }
 
         val fallback = buildPlainFallbackText(slot1, slot2, anyStale, newestTs, nowMillis)
@@ -180,8 +194,8 @@ object PersistentNotificationFormatter {
             titleFa = titleFa,
             first = slot1,
             second = slot2,
-            statusTextFa = statusText,
-            badgeTextFa = badgeText,
+            updatedTimeFa = updatedTime,
+            compactTimeFa = compactTime,
             isStale = anyStale,
             hasAnyRate = hasAny,
             plainFallbackText = fallback

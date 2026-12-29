@@ -22,5 +22,6 @@ class LocketApplication : Application() {
             this,
             settings.setupCompleted && settings.smsTrackingEnabled
         )
+        com.example.modules.assets.MarketRatesRefreshScheduler.ensureScheduled(this)
     }
 }

@@ -280,7 +280,23 @@ class AppContainer(
                             appContext,
                             enabled = true
                         )
+                        val latest = com.example.core.notifications.NotificationRateCache.getLatestFetchedAt(appContext)
+                        val delayMs = com.example.modules.assets.PublicRateRefresher.computeNextDelayMs(
+                            latest,
+                            System.currentTimeMillis()
+                        )
+                        com.example.modules.assets.MarketRatesRefreshScheduler.scheduleNext(
+                            appContext,
+                            delayMs = delayMs,
+                            replace = true
+                        )
                     }
+                },
+                onAttemptStarted = { ts ->
+                    com.example.core.notifications.NotificationRateCache.setLastAttemptAt(appContext, ts)
+                },
+                externalAttemptProvider = {
+                    com.example.core.notifications.NotificationRateCache.getLastAttemptAt(appContext)
                 }
             )
             syncRecordApplier = SyncRecordApplier(db, reminderScheduler)

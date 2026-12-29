@@ -453,9 +453,18 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             LocketNotifications.syncPersistentStatusNotification(getApplication(), true)
         }
         if (_gate.value == AppGateState.UNLOCKED) {
-            assetsActions.refreshMarketRates(force = false)
+            assetsActions.refreshOnAppOpen()
             if (s.autoSyncEnabled) {
                 viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = false) }
+            }
+        } else if (s.setupCompleted) {
+            // Even before PIN unlock, refresh public market rates on app open
+            // (subject to the 30s coalescing floor) so notification stays current.
+            viewModelScope.launch(Dispatchers.IO) {
+                com.example.modules.assets.PublicRateRefresher.refresh(
+                    getApplication(),
+                    force = true
+                )
             }
         }
         container.realtimePort.startForeground()
@@ -902,8 +911,10 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             }
             viewModelScope.launch(Dispatchers.IO) {
                 if (!isCurrentGeneration(generation)) return@launch
+                val cachedPublic = com.example.core.notifications.NotificationRateCache.loadRates(getApplication()).values
+                container.marketRatesRepository?.mergeExternalRates(cachedPublic)
                 container.marketRatesRepository?.hydrateLastFetchedFromDb()
-                container.marketRatesRepository?.refreshIfNeeded(force = false)
+                container.marketRatesRepository?.refreshIfNeeded(force = true)
             }
             viewModelScope.launch(Dispatchers.IO) {
                 if (!isCurrentGeneration(generation)) return@launch
@@ -1694,7 +1705,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setSmsTrackingEnabled(enabled: Boolean) {
         settingsStore.update { it.copy(smsTrackingEnabled = enabled) }
-        LocketNotifications.syncPersistentStatusNotification(getApplication(), enabled && settings.value.setupCompleted)
+        val active = enabled && settings.value.setupCompleted
+        LocketNotifications.syncPersistentStatusNotification(getApplication(), active)
+        if (active) {
+            com.example.modules.assets.MarketRatesRefreshScheduler.ensureScheduled(getApplication())
+        } else {
+            com.example.modules.assets.MarketRatesRefreshScheduler.cancel(getApplication())
+        }
     }
 
     fun setNotificationRateKeys(firstKey: String, secondKey: String) {

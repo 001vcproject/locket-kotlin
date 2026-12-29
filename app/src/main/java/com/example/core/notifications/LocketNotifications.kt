@@ -283,11 +283,18 @@ object LocketNotifications {
     private fun buildCollapsedRateViews(context: Context, model: PersistentNotificationModel): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.notif_persistent_collapsed)
         views.setTextViewText(R.id.notif_title, model.titleFa)
-        views.setImageViewResource(
-            R.id.notif_status_dot,
-            if (model.isStale) R.drawable.bg_notif_status_dot_stale else R.drawable.bg_notif_status_dot_fresh
+        views.setTextViewText(R.id.notif_updated_time, model.compactTimeFa)
+        views.setTextColor(
+            R.id.notif_updated_time,
+            ContextCompat.getColor(
+                context,
+                if (model.isStale) R.color.notif_stale_text else R.color.notif_text_muted
+            )
         )
-        views.setTextViewText(R.id.notif_collapsed_badge, model.badgeTextFa)
+        views.setViewVisibility(
+            R.id.notif_updated_time,
+            if (model.compactTimeFa.isNotEmpty()) View.VISIBLE else View.GONE
+        )
         views.setTextViewText(R.id.notif_rate1_label, model.first.spec.shortTitleFa)
         views.setTextViewText(R.id.notif_rate1_price, model.first.priceLtrText)
         views.setTextViewText(R.id.notif_rate2_label, model.second.spec.shortTitleFa)
@@ -298,24 +305,14 @@ object LocketNotifications {
     private fun buildExpandedRateViews(context: Context, model: PersistentNotificationModel): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.notif_persistent_expanded)
         views.setTextViewText(R.id.notif_title, model.titleFa)
-        views.setTextViewText(R.id.notif_status_pill, model.badgeTextFa)
-        views.setInt(
-            R.id.notif_status_pill,
-            "setBackgroundResource",
-            if (model.isStale) R.drawable.bg_notif_status_pill_stale else R.drawable.bg_notif_status_pill_fresh
-        )
+        views.setTextViewText(R.id.notif_updated_time, model.updatedTimeFa)
         views.setTextColor(
-            R.id.notif_status_pill,
+            R.id.notif_updated_time,
             ContextCompat.getColor(
                 context,
-                if (model.isStale) R.color.notif_stale_pill_text else R.color.notif_fresh_pill_text
+                if (model.isStale) R.color.notif_stale_text else R.color.notif_text_muted
             )
         )
-        views.setImageViewResource(
-            R.id.notif_status_dot,
-            if (model.isStale) R.drawable.bg_notif_status_dot_stale else R.drawable.bg_notif_status_dot_fresh
-        )
-        views.setTextViewText(R.id.notif_footer_status, model.statusTextFa)
 
         bindRateTile(
             context = context,
@@ -354,11 +351,6 @@ object LocketNotifications {
             views.setViewVisibility(deltaId, View.VISIBLE)
             views.setTextViewText(deltaId, slot.changeText)
             val isDown = slot.changeKind == RateChangeKind.DOWN
-            views.setInt(
-                deltaId,
-                "setBackgroundResource",
-                if (isDown) R.drawable.bg_notif_delta_down else R.drawable.bg_notif_delta_up
-            )
             views.setTextColor(
                 deltaId,
                 ContextCompat.getColor(
@@ -1156,6 +1148,7 @@ class LocketBootReceiver : BroadcastReceiver() {
             context,
             settings.setupCompleted && settings.smsTrackingEnabled
         )
+        com.example.modules.assets.MarketRatesRefreshScheduler.ensureScheduled(context)
         val now = System.currentTimeMillis()
         val twentyFourHoursAgo = now - 24 * 60 * 60 * 1000L
         val db = LocketDatabase.getOpenInstanceOrNull()

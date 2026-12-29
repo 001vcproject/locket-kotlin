@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- Clean, minimal collapsed card: title + honest timestamp + two rate columns.
+     NO logo inside the card (Android displays Locket's L icon as the notification's
+     own small icon), NO source badge, NO decorative pills or dots. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/notif_collapsed_root"
     android:layout_width="match_parent"
@@ -6,37 +9,22 @@
     android:background="@drawable/bg_notif_card"
     android:layoutDirection="rtl"
     android:orientation="vertical"
-    android:paddingStart="10dp"
-    android:paddingTop="6dp"
-    android:paddingEnd="10dp"
-    android:paddingBottom="6dp">
+    android:paddingStart="12dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="8dp">
 
-    <!-- Compact top bar: Locket L logo + title + status dot -->
+    <!-- Row 1: «لاکت فعال است» + quiet update time -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <FrameLayout
-            android:layout_width="20dp"
-            android:layout_height="20dp"
-            android:background="@drawable/bg_notif_logo_badge">
-
-            <ImageView
-                android:id="@+id/notif_logo"
-                android:layout_width="14dp"
-                android:layout_height="14dp"
-                android:layout_gravity="center"
-                android:contentDescription="@string/app_name"
-                android:src="@drawable/ic_locket_logo_notif" />
-        </FrameLayout>
-
         <TextView
             android:id="@+id/notif_title"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
             android:layout_weight="1"
             android:ellipsize="end"
             android:fontFamily="@font/vazirmatn"
@@ -44,21 +32,14 @@
             android:text="@string/persistent_notif_title"
             android:textAlignment="viewStart"
             android:textColor="@color/notif_text_primary"
-            android:textSize="12sp"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
-        <ImageView
-            android:id="@+id/notif_status_dot"
-            android:layout_width="6dp"
-            android:layout_height="6dp"
-            android:layout_marginEnd="4dp"
-            android:contentDescription="@null"
-            android:src="@drawable/bg_notif_status_dot_fresh" />
-
         <TextView
-            android:id="@+id/notif_collapsed_badge"
+            android:id="@+id/notif_updated_time"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
             android:ellipsize="end"
             android:fontFamily="@font/vazirmatn"
             android:maxLines="1"
@@ -66,11 +47,11 @@
             android:textSize="11sp" />
     </LinearLayout>
 
-    <!-- Compact two-column rate row with LTR numeric formatting -->
+    <!-- Row 2: Two balanced rate columns separated by a hairline divider -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="5dp"
         android:baselineAligned="false"
         android:gravity="center_vertical"
         android:orientation="horizontal">
@@ -96,7 +77,7 @@
                 android:id="@+id/notif_rate1_price"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="5dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFamily="@font/vazirmatn"
@@ -104,15 +85,15 @@
                 android:maxLines="1"
                 android:textColor="@color/notif_text_primary"
                 android:textDirection="ltr"
-                android:textSize="12sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <ImageView
             android:layout_width="1dp"
             android:layout_height="14dp"
-            android:layout_marginStart="8dp"
-            android:layout_marginEnd="8dp"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="10dp"
             android:background="@color/notif_divider"
             android:contentDescription="@null" />
 
@@ -137,7 +118,7 @@
                 android:id="@+id/notif_rate2_price"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="5dp"
+                android:layout_marginStart="6dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFamily="@font/vazirmatn"
@@ -145,7 +126,7 @@
                 android:maxLines="1"
                 android:textColor="@color/notif_text_primary"
                 android:textDirection="ltr"
-                android:textSize="12sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>

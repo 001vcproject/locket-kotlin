@@ -8,25 +8,14 @@
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
 
-    <!-- Persistent market-rate notification (light mode) -->
-    <color name="notif_card_bg">#FFF7F9FC</color>
-    <color name="notif_card_stroke">#FFDCE3EE</color>
-    <color name="notif_tile_bg">#FFFFFFFF</color>
-    <color name="notif_tile_stroke">#FFE2E8F0</color>
-    <color name="notif_divider">#FFE2E8F0</color>
-    <color name="notif_logo_bg">#FF1E40AF</color>
-    <color name="notif_logo_tint">#FFFFFFFF</color>
-    <color name="notif_text_primary">#FF0F172A</color>
-    <color name="notif_text_secondary">#FF475569</color>
-    <color name="notif_text_muted">#FF64748B</color>
-    <color name="notif_fresh_dot">#FF10B981</color>
-    <color name="notif_fresh_pill_bg">#FFE6F7F1</color>
-    <color name="notif_fresh_pill_text">#FF047857</color>
-    <color name="notif_stale_dot">#FFD97706</color>
-    <color name="notif_stale_pill_bg">#FFFEF3C7</color>
-    <color name="notif_stale_pill_text">#FFB45309</color>
-    <color name="notif_up_bg">#FFE6F7F1</color>
-    <color name="notif_up_text">#FF047857</color>
-    <color name="notif_down_bg">#FFFEE2E2</color>
-    <color name="notif_down_text">#FFB91C1C</color>
+    <!-- Persistent market-rate notification (light mode — calm editorial palette) -->
+    <color name="notif_card_bg">#FFFFFFFF</color>
+    <color name="notif_card_stroke">#FFE6E8EC</color>
+    <color name="notif_divider">#FFECEEF2</color>
+    <color name="notif_text_primary">#FF111318</color>
+    <color name="notif_text_secondary">#FF5B616E</color>
+    <color name="notif_text_muted">#FF767C89</color>
+    <color name="notif_stale_text">#FFB45309</color>
+    <color name="notif_up_text">#FF057A55</color>
+    <color name="notif_down_text">#FFC81E1E</color>
 </resources>

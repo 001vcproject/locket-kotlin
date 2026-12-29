@@ -98,8 +98,8 @@ class Stage4MediumLowFixesTest {
         assertTrue(MarketRatesRepository.filterPlausibleRates(listOf(glitch), cachedMap, now + 20 * 60_000L).isEmpty())
         assertEquals(1, MarketRatesRepository.filterPlausibleRates(listOf(plausible), cachedMap, now + 20 * 60_000L).size)
 
-        assertFalse(MarketRatesRepository.isItemStale(base, now + 30 * 60_000L))
-        assertTrue(MarketRatesRepository.isItemStale(base, now + 90 * 60_000L))
+        assertFalse(MarketRatesRepository.isItemStale(base, now + 2 * 60 * 60_000L))
+        assertTrue(MarketRatesRepository.isItemStale(base, now + MarketRatesRepository.STALE_THRESHOLD_MS + 60_000L))
     }
 
     @Test
