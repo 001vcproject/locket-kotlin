@@ -170,10 +170,22 @@ object CryptoEngine {
         }
     }
 
-    fun encryptAesGcm(plaintext: ByteArray, keyBytes: ByteArray): CipherPayload {
+    /**
+     * AES-256-GCM encryption. When [aad] is non-null it is bound into the
+     * GCM tag as additional authenticated data: decryption then fails
+     * unless the exact same AAD bytes are presented, so the ciphertext
+     * cannot be transplanted onto different metadata. Null [aad] keeps
+     * the legacy unbound format readable/writable for non-sync callers.
+     */
+    fun encryptAesGcm(
+        plaintext: ByteArray,
+        keyBytes: ByteArray,
+        aad: ByteArray? = null
+    ): CipherPayload {
         val iv = generateRandomBytes(GCM_IV_BYTES)
         val cipher = Cipher.getInstance(AES_GCM)
         cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+        if (aad != null) cipher.updateAAD(aad)
         val encrypted = cipher.doFinal(plaintext)
         return CipherPayload(b64Encode(encrypted), b64Encode(iv))
     }
@@ -181,12 +193,14 @@ object CryptoEngine {
     fun decryptAesGcm(
         payload: CipherPayload,
         keyBytes: ByteArray,
-        logFailure: Boolean = true
+        logFailure: Boolean = true,
+        aad: ByteArray? = null
     ): AppResult<ByteArray> = try {
         val cipher = Cipher.getInstance(AES_GCM)
         val iv = b64Decode(payload.ivBase64)
         val ct = b64Decode(payload.ciphertextBase64)
         cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+        if (aad != null) cipher.updateAAD(aad)
         AppResult.Ok(cipher.doFinal(ct))
     } catch (e: Exception) {
         if (logFailure) {
@@ -195,15 +209,21 @@ object CryptoEngine {
         AppResult.Err(AppError.EncryptionFailed)
     }
 
-    fun encryptString(plaintext: String, keyBytes: ByteArray): CipherPayload =
-        encryptAesGcm(plaintext.toByteArray(StandardCharsets.UTF_8), keyBytes)
+    fun encryptString(
+        plaintext: String,
+        keyBytes: ByteArray,
+        aad: ByteArray? = null
+    ): CipherPayload =
+        encryptAesGcm(plaintext.toByteArray(StandardCharsets.UTF_8), keyBytes, aad = aad)
 
     fun decryptString(
         payload: CipherPayload,
         keyBytes: ByteArray,
-        logFailure: Boolean = true
+        logFailure: Boolean = true,
+        aad: ByteArray? = null
     ): AppResult<String> =
-        decryptAesGcm(payload, keyBytes, logFailure = logFailure).map { String(it, StandardCharsets.UTF_8) }
+        decryptAesGcm(payload, keyBytes, logFailure = logFailure, aad = aad)
+            .map { String(it, StandardCharsets.UTF_8) }
 
     fun wrapDekWithSecret(
         dek: ByteArray,

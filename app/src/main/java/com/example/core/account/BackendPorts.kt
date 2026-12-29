@@ -58,6 +58,11 @@ data class DeviceSession(
 /**
  * Sync envelope holding ONLY device-encrypted ciphertext.
  * Neither LocalMockBackend nor a future Supabase backend ever sees readable data.
+ *
+ * [ciphertextBase64] is base64 AES-256-GCM output; records written by
+ * current builds additionally carry the `locket-sync-v2:` marker prefix
+ * and are AAD-bound to the envelope metadata (see SyncRecordCrypto).
+ * Legacy unprefixed ciphertexts remain readable.
  */
 data class EncryptedEnvelope(
     val accountId: String,

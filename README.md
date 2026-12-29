@@ -9,7 +9,7 @@ Offline-first, Persian (`fa-IR`, strict RTL) personal Accounting, Notebook, and 
   - On lock, the SQLCipher handle is closed and key byte arrays are zeroized.
   - Room `exportSchema = true` with schemas under `app/schemas/` and explicit versioned migrations (`MIGRATION_1_2`); zero destructive fallbacks.
 - **Persistent encrypted sync outbox**:
-  - Every Accounting, Notebook, and Vault record mutation (including deletes as tombstones and incremented versions) is serialized via `SyncRecordSerializer`, encrypted with AES-256-GCM under the account DEK, and persisted in the `sync_outbox` table inside the encrypted database.
+  - Every Accounting, Notebook, and Vault record mutation (including deletes as tombstones and incremented versions) is serialized via `SyncRecordSerializer`, encrypted with AES-256-GCM under the account DEK, and persisted in the `sync_outbox` table inside the encrypted database. New ciphertexts are AAD-bound to their record metadata (account, type, id, version, stamp, tombstone; `locket-sync-v2:` marker, see `SyncRecordCrypto`) so they cannot be transplanted or replayed under different metadata; legacy unbound records already on the server remain readable and are upgraded the next time they change.
   - Corrupt/unreadable records are isolated in `sync_quarantine` so sync never stalls.
   - Per-account pull watermarks persist in `sync_meta`.
   - Conflict resolution is deterministic: higher `version` → tombstone (`deleted = true`) → newer `updatedAt` → lexicographical `originDeviceId`.

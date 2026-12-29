@@ -1,8 +1,6 @@
 package com.example.core.sync
 
 import com.example.core.account.*
-import com.example.core.crypto.CipherPayload
-import com.example.core.crypto.CryptoEngine
 import com.example.core.data.SyncDao
 import com.example.core.data.SyncMetaEntity
 import com.example.core.data.SyncQuarantineEntity
@@ -383,7 +381,11 @@ class SyncEngine(
             updateStatus(record.accountId, SyncStateKind.LOCAL_MODE, q.reasonFa)
             return AppResult.Err(AppError.CorruptRecord(record.recordType))
         }
-        val payload = CryptoEngine.encryptString(record.jsonPayload, dek)
+        // AAD v2: bind the ciphertext to this record's metadata
+        // (account/type/id/version/stamp/tombstone) so it cannot be
+        // transplanted or replayed under different metadata. Legacy
+        // unbound records already on the server stay readable on pull.
+        val payload = SyncRecordCrypto.encrypt(record, dek)
         val env = EncryptedEnvelope(
             accountId = record.accountId,
             recordType = record.recordType,
@@ -603,10 +605,11 @@ class SyncEngine(
                                 SafeLogger.w("Sync", "Quarantined unknown record type=${env.recordType}")
                                 continue
                             }
-                            val decrypted = CryptoEngine.decryptString(
-                                CipherPayload(env.ciphertextBase64, env.ivBase64),
-                                dek
-                            )
+                            // V2 records authenticate against the
+                            // envelope metadata (tamper/transplant =>
+                            // quarantine below); legacy records decrypt
+                            // unbound exactly as before.
+                            val decrypted = SyncRecordCrypto.decrypt(env, dek)
                             when (decrypted) {
                                 is AppResult.Ok -> {
                                     val plain = PlainSyncRecord(
