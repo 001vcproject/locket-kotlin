@@ -196,7 +196,15 @@ fun JalaliDatePickerDialog(
                                             .weight(1f)
                                             .heightIn(min = 48.dp)
                                             .clip(CircleShape)
-                                            .clickable { selected = date },
+                                            .semantics(mergeDescendants = true) {
+                                                contentDescription = date.formatLong() +
+                                                    if (isToday) "، امروز" else ""
+                                            }
+                                            .selectable(
+                                                selected = isSelected,
+                                                role = Role.Button,
+                                                onClick = { selected = date }
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Box(

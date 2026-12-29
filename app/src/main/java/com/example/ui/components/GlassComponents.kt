@@ -173,6 +173,7 @@ fun GlassCard(
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(color = (accentTint ?: MaterialTheme.colorScheme.primary).copy(alpha = 0.16f)),
+                role = Role.Button,
                 onClick = onClick
             )
             .padding(padding)
@@ -248,7 +249,7 @@ fun LocketPrimaryButton(
     val contentColor = if (enabled) {
         MaterialTheme.colorScheme.onPrimary
     } else {
-        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f)
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
     }
 
     Box(
@@ -270,6 +271,7 @@ fun LocketPrimaryButton(
                 enabled = enabled && !busy,
                 interactionSource = interaction,
                 indication = ripple(color = contentColor.copy(alpha = 0.22f)),
+                role = Role.Button,
                 onClick = onClick
             )
             .padding(horizontal = 20.dp, vertical = 13.dp),

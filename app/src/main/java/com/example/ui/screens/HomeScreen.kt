@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -615,7 +616,7 @@ private fun QuickActionTile(
                 scaleY = s
             }
             .clip(RoundedCornerShape(16.dp))
-            .clickable(interactionSource = interaction, indication = ripple(color = tint.copy(alpha = 0.20f)), onClick = onClick)
+            .clickable(interactionSource = interaction, indication = ripple(color = tint.copy(alpha = 0.20f)), role = Role.Button, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp)

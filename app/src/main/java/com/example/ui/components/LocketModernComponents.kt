@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -387,6 +388,7 @@ fun LocketListRow(
             .clickable(
                 indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
                 interactionSource = interaction,
+                role = Role.Button,
                 onClick = onClick
             )
             .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -566,7 +568,7 @@ fun FilterMenuButton(
                     color = if (isActiveFilter) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f) else glass.glassBorderSubtle,
                     shape = RoundedCornerShape(14.dp)
                 )
-                .clickable { expanded = true }
+                .clickable(role = Role.Button) { expanded = true }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)

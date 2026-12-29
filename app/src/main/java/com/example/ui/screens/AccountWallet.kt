@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -199,6 +200,7 @@ internal fun BankCard(
                     Modifier.clickable(
                         interactionSource = interaction,
                         indication = ripple(color = Color.White),
+                        role = Role.Button,
                         onClick = onClick
                     )
                 } else Modifier

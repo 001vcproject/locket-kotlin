@@ -552,6 +552,7 @@ internal fun KeypadCircleButton(label: String, testTag: String? = null, onClick:
             .clickable(
                 interactionSource = interaction,
                 indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center

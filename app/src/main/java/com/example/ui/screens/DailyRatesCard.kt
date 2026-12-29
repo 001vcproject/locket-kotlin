@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -268,7 +269,7 @@ internal fun DailyRatesCard(
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(14.dp))
-                .clickable(onClick = onOpenOtherAssets)
+                .clickable(role = Role.Button, onClick = onOpenOtherAssets)
                 .padding(horizontal = 6.dp, vertical = 6.dp)
                 .testTag("daily_rates_open_assets"),
             verticalAlignment = Alignment.CenterVertically,
@@ -372,7 +373,7 @@ private fun DailyRateTile(
                     Text(
                         text = spec.symbolBadge,
                         color = if (glass.isDark) lerp(spec.accentColor, Color.White, 0.35f) else lerp(spec.accentColor, Color.Black, 0.25f),
-                        fontSize = 10.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
                     )
@@ -399,7 +400,7 @@ private fun DailyRateTile(
                         text = "$arrow $pctStr٪",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontFamily = VazirmatnFamily,
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         ),
                         color = deltaColor
@@ -425,7 +426,7 @@ private fun DailyRateTile(
                         if (itemStale && sourceLabel != null) append(" • ")
                         if (sourceLabel != null) append("منبع: ").append(sourceLabel)
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                     color = if (itemStale) glass.warningColor else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

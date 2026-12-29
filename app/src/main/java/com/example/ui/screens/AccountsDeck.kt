@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -195,7 +196,7 @@ internal fun BankAccountsOverviewSection(
                             .clip(RoundedCornerShape(14.dp))
                             .background(glass.glassSurface)
                             .border(0.75.dp, glass.glassBorderSubtle, RoundedCornerShape(14.dp))
-                            .clickable { showHiddenDialog = true }
+                            .clickable(role = Role.Button) { showHiddenDialog = true }
                             .padding(horizontal = 10.dp, vertical = 6.dp)
                             .testTag("open_hidden_accounts"),
                         verticalAlignment = Alignment.CenterVertically,
