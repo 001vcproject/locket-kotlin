@@ -566,7 +566,8 @@ class SyncRecordApplier(
                         createdAt = o.optLong("createdAt", record.updatedAt),
                         updatedAt = record.updatedAt,
                         version = record.version,
-                        deleted = record.deleted
+                        deleted = record.deleted,
+                        parentId = o.optString("parentId", "")
                     )
                 )
                 true

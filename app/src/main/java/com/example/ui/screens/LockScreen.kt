@@ -99,6 +99,7 @@ fun LockScreen(vm: LocketViewModel) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val isUnlocking by vm.isUnlocking.collectAsStateWithLifecycle()
     val pinLen = vm.pinLock.pinLength
     var entered by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
@@ -136,7 +137,7 @@ fun LockScreen(vm: LocketViewModel) {
     }
 
     fun submitDigit(digit: String) {
-        if (lockoutSecs > 0 || entered.length >= pinLen) return
+        if (isUnlocking || lockoutSecs > 0 || entered.length >= pinLen) return
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         errorMsg = null
         entered += digit
@@ -155,6 +156,7 @@ fun LockScreen(vm: LocketViewModel) {
     }
 
     fun launchBiometric() {
+        if (isUnlocking) return
         val activity = context as? FragmentActivity ?: return
         val accId = settings.activeAccountId ?: return
         val cipher = vm.prepareBiometricUnlockCipher(accId) ?: run {
@@ -264,32 +266,49 @@ fun LockScreen(vm: LocketViewModel) {
                         )
                     }
                 }
-                Box(modifier = Modifier.height(24.dp), contentAlignment = Alignment.Center) {
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = lockoutSecs > 0 || errorMsg != null,
-                        enter = fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) +
-                            androidx.compose.animation.slideInVertically(LocketMotion.smoothTween(170, animationsEnabled)) { it / 3 },
-                        exit = fadeOut(LocketMotion.exitTween(110, animationsEnabled))
-                    ) {
-                        Text(
-                            text = if (lockoutSecs > 0)
-                                "قفل موقت: ${PersianFormat.formatInt(lockoutSecs)} ثانیه دیگر"
-                            else errorMsg.orEmpty(),
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center
-                        )
+                Box(modifier = Modifier.height(28.dp), contentAlignment = Alignment.Center) {
+                    if (isUnlocking) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = "در حال بازگشایی امن...",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = lockoutSecs > 0 || errorMsg != null,
+                            enter = fadeIn(LocketMotion.smoothTween(150, animationsEnabled)) +
+                                androidx.compose.animation.slideInVertically(LocketMotion.smoothTween(170, animationsEnabled)) { it / 3 },
+                            exit = fadeOut(LocketMotion.exitTween(110, animationsEnabled))
+                        ) {
+                            Text(
+                                text = if (lockoutSecs > 0)
+                                    "قفل موقت: ${PersianFormat.formatInt(lockoutSecs)} ثانیه دیگر"
+                                else errorMsg.orEmpty(),
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
 
             // H-11: keypad is always LTR (1-2-3), even in forced RTL.
             PinKeypad(
-                canShowBiometric = canShowBiometric,
+                canShowBiometric = canShowBiometric && !isUnlocking,
                 onDigit = { submitDigit(it) },
                 onBackspace = {
-                    if (entered.isNotEmpty()) {
+                    if (!isUnlocking && entered.isNotEmpty()) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         entered = entered.dropLast(1)
                     }

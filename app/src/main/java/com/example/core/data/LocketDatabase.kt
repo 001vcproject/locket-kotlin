@@ -46,7 +46,7 @@ import java.io.File
         OtherAssetEntity::class,
         MarketRateEntity::class
     ],
-    version = 7, // Card details on bank accounts
+    version = 8, // Email-first Vault hierarchy (parentId on vault_items)
     exportSchema = true
 )
 abstract class LocketDatabase : RoomDatabase() {
@@ -285,8 +285,29 @@ abstract class LocketDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Explicit versioned migration 7 -> 8:
+         * Adds `parentId` to `vault_items` (default '') and an index on
+         * (accountId, parentId) so email inboxes, their extra secret fields/tokens,
+         * and linked sites form a syncable, tombstone-safe hierarchy without
+         * losing or altering any existing Vault row.
+         */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `vault_items` ADD COLUMN `parentId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_vault_items_accountId_parentId` " +
+                        "ON `vault_items` (`accountId`, `parentId`)"
+                )
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> =
-            arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+            arrayOf(
+                MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4,
+                MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7,
+                MIGRATION_7_8
+            )
 
         @Volatile private var instance: LocketDatabase? = null
         @Volatile private var activeDbName: String? = null

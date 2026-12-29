@@ -29,6 +29,29 @@ class VaultActions(private val host: VmActionHost) {
         return repo.decryptItem(item, dek).getOrNull()
     }
 
+    fun saveVaultEmail(
+        email: String,
+        label: String,
+        password: String,
+        notes: String,
+        existing: VaultItemEntity? = null,
+        onDone: (VaultItemEntity?, AppError?) -> Unit
+    ) {
+        val accId = host.settings.value.activeAccountId ?: return
+        val dek = host.activeDek() ?: return
+        val repo = host.container.vaultRepository ?: return
+        host.scope.launch(Dispatchers.IO) {
+            val res = repo.saveEmail(accId, dek, email, label, password, notes, existing)
+            when (res) {
+                is AppResult.Ok -> {
+                    host.emitToast(host.string(R.string.toast_vault_saved))
+                    onDone(res.value, null)
+                }
+                is AppResult.Err -> onDone(null, res.error)
+            }
+        }
+    }
+
     fun saveVaultItem(
         itemKind: String,
         title: String,
@@ -40,6 +63,7 @@ class VaultActions(private val host: VmActionHost) {
         digits: Int = 6,
         period: Int = 30,
         existing: VaultItemEntity? = null,
+        parentId: String? = null,
         onDone: (AppError?) -> Unit
     ) {
         val accId = host.settings.value.activeAccountId ?: return
@@ -47,7 +71,7 @@ class VaultActions(private val host: VmActionHost) {
         val repo = host.container.vaultRepository ?: return
         host.scope.launch(Dispatchers.IO) {
             val res = repo.saveItem(
-                accId, dek, itemKind, title, usernameOrLabel, websiteOrApp, secret, notes, algorithm, digits, period, existing
+                accId, dek, itemKind, title, usernameOrLabel, websiteOrApp, secret, notes, algorithm, digits, period, existing, parentId
             )
             when (res) {
                 is AppResult.Ok -> {
@@ -59,10 +83,32 @@ class VaultActions(private val host: VmActionHost) {
         }
     }
 
+    fun reassignVaultItemParent(item: VaultItemEntity, newParentId: String, onDone: (AppError?) -> Unit = {}) {
+        val repo = host.container.vaultRepository ?: return
+        host.scope.launch(Dispatchers.IO) {
+            when (val res = repo.reassignItemParent(item, newParentId)) {
+                is AppResult.Ok -> {
+                    host.emitToast("انتقال مورد انجام شد.")
+                    onDone(null)
+                }
+                is AppResult.Err -> onDone(res.error)
+            }
+        }
+    }
+
+    fun migrateVaultHierarchyIfNeeded() {
+        val accId = host.settings.value.activeAccountId ?: return
+        val dek = host.activeDek() ?: return
+        val repo = host.container.vaultRepository ?: return
+        host.scope.launch(Dispatchers.IO) {
+            runCatching { repo.migrateLegacyItemsIfNeeded(accId, dek) }
+        }
+    }
+
     fun toggleVaultFav(item: VaultItemEntity) { host.scope.launch(Dispatchers.IO) { host.container.vaultRepository?.toggleFavorite(item) } }
-    fun trashVaultItem(item: VaultItemEntity) { host.scope.launch(Dispatchers.IO) { host.container.vaultRepository?.moveToTrash(item) } }
-    fun restoreVaultItem(item: VaultItemEntity) { host.scope.launch(Dispatchers.IO) { host.container.vaultRepository?.restoreFromTrash(item) } }
-    fun deleteVaultForever(item: VaultItemEntity) { host.scope.launch(Dispatchers.IO) { host.container.vaultRepository?.deletePermanently(item) } }
+    fun trashVaultItem(item: VaultItemEntity) { host.scope.launch(Dispatchers.IO) { host.container.vaultRepository?.moveToTrashCascade(item) } }
+    fun restoreVaultItem(item: VaultItemEntity) { host.scope.launch(Dispatchers.IO) { host.container.vaultRepository?.restoreFromTrashCascade(item) } }
+    fun deleteVaultForever(item: VaultItemEntity) { host.scope.launch(Dispatchers.IO) { host.container.vaultRepository?.deletePermanentlyCascade(item) } }
 
     fun copySecret(label: String, secret: String) {
         val repo = host.requireVaultRepo() ?: return

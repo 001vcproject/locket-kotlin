@@ -75,13 +75,20 @@ import kotlinx.coroutines.withContext
 internal fun AddVaultItemDialog(
     existing: VaultItemEntity? = null,
     initialDecrypted: com.example.modules.vault.DecryptedVaultItem? = null,
+    defaultKind: String = "LOGIN",
+    fixedParentId: String? = null,
+    availableParents: List<VaultItemEntity> = emptyList(),
+    allowedKinds: List<Pair<String, String>> = listOf("LOGIN" to "ورود", "TOTP" to "TOTP", "TOKEN" to "توکن"),
     onDismiss: () -> Unit,
-    onSave: (String, String, String, String, String, String, TotpAlgorithm, Int, Int, (String) -> Unit) -> Unit
+    onSave: (String, String, String, String, String, String, TotpAlgorithm, Int, Int, String?, (String) -> Unit) -> Unit
 ) {
     // H-07/M-06: secrets live in remember, never rememberSaveable (saved
     // state). Non-secret draft fields are saveable so rotation keeps them.
     var kind by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
-        mutableStateOf(existing?.itemKind ?: "LOGIN")
+        mutableStateOf(existing?.itemKind?.takeIf { it != "EMAIL" } ?: defaultKind)
+    }
+    var selectedParentId by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.parentId ?: fixedParentId.orEmpty())
     }
     var title by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
         mutableStateOf(existing?.title.orEmpty())
@@ -114,20 +121,30 @@ internal fun AddVaultItemDialog(
         title != existing.title || user != existing.usernameOrLabel ||
             site != existing.websiteOrApp ||
             secret != initialDecrypted?.secret.orEmpty() ||
-            notes != initialDecrypted?.notes.orEmpty() || otpAuthUri.isNotBlank()
+            notes != initialDecrypted?.notes.orEmpty() || otpAuthUri.isNotBlank() ||
+            selectedParentId != existing.parentId
+    }
+
+    val dialogTitle = when {
+        existing != null -> "ویرایش مورد گاوصندوق"
+        kind == "LOGIN" -> "افزودن سایت"
+        kind == "TOTP" -> "افزودن کد یک‌بارمصرف"
+        else -> "افزودن توکن / فیلد امن"
     }
 
     LocketFullScreenEditor(
         onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
-        title = { Text(if (existing != null) "ویرایش مورد گاوصندوق" else "افزودن به گاوصندوق", fontWeight = FontWeight.Bold) },
+        title = { Text(dialogTitle, fontWeight = FontWeight.Bold) },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("LOGIN" to "ورود", "TOTP" to "TOTP", "TOKEN" to "توکن").forEach { (id, lbl) ->
-                        FilterChip(selected = kind == id, onClick = { kind = id; errorText = null }, label = { Text(lbl) }, modifier = Modifier.heightIn(min = 48.dp))
+                if (allowedKinds.size > 1) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        allowedKinds.forEach { (id, lbl) ->
+                            FilterChip(selected = kind == id, onClick = { kind = id; errorText = null }, label = { Text(lbl) }, modifier = Modifier.heightIn(min = 48.dp))
+                        }
                     }
                 }
                 val animsOn = LocalAnimationsEnabled.current
@@ -229,11 +246,46 @@ internal fun AddVaultItemDialog(
                     maxLines = 4,
                     showClearButton = false
                 )
+                if (fixedParentId == null && availableParents.isNotEmpty()) {
+                    Text(
+                        "ایمیل مرتبط",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = selectedParentId.isEmpty(),
+                            onClick = { selectedParentId = "" },
+                            label = { Text("بدون ایمیل") },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                        availableParents.forEach { parent ->
+                            FilterChip(
+                                selected = selectedParentId == parent.id,
+                                onClick = { selectedParentId = parent.id },
+                                label = {
+                                    LtrText(
+                                        parent.usernameOrLabel.ifBlank { parent.title },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
+                        }
+                    }
+                }
                 errorText?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
         },
         confirmButton = {
-            Button(onClick = { onSave(kind, title, user, site, secret, notes, algo, digits, period) { errorText = it } }) {
+            Button(
+                onClick = {
+                    val effectiveParent = fixedParentId ?: selectedParentId
+                    onSave(kind, title, user, site, secret, notes, algo, digits, period, effectiveParent) { errorText = it }
+                },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("vault_item_save_button")
+            ) {
                 Text("ذخیره امن")
             }
         },
@@ -465,6 +517,258 @@ internal fun VaultItemDetailDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") }
+        }
+    )
+}
+
+@Composable
+internal fun AddEditEmailDialog(
+    existing: VaultItemEntity? = null,
+    initialDecrypted: com.example.modules.vault.DecryptedVaultItem? = null,
+    onDismiss: () -> Unit,
+    onSave: (email: String, label: String, password: String, notes: String, onErr: (String) -> Unit) -> Unit
+) {
+    var email by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(existing?.usernameOrLabel.orEmpty())
+    }
+    var label by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
+        mutableStateOf(
+            if (existing != null && existing.title != existing.usernameOrLabel) existing.title else ""
+        )
+    }
+    // Secrets live strictly in remember (never rememberSaveable).
+    var password by remember(existing?.id) { mutableStateOf(initialDecrypted?.secret.orEmpty()) }
+    var notes by remember(existing?.id) { mutableStateOf(initialDecrypted?.notes.orEmpty()) }
+    var errorText by remember { mutableStateOf<String?>(null) }
+    var confirmDiscard by remember { mutableStateOf(false) }
+
+    val dirty = if (existing == null) {
+        email.isNotBlank() || label.isNotBlank() || password.isNotBlank() || notes.isNotBlank()
+    } else {
+        email != existing.usernameOrLabel ||
+            label != (if (existing.title != existing.usernameOrLabel) existing.title else "") ||
+            password != initialDecrypted?.secret.orEmpty() ||
+            notes != initialDecrypted?.notes.orEmpty()
+    }
+
+    LocketFullScreenEditor(
+        onDismissRequest = { if (dirty) confirmDiscard = true else onDismiss() },
+        title = {
+            Text(
+                if (existing != null) "ویرایش ایمیل" else "افزودن ایمیل جدید",
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    "هر ایمیل به‌عنوان یک صندوق اصلی نمایش داده می‌شود و رمز، توکن‌ها و سایت‌های متصل زیر آن قرار می‌گیرند.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                LocketCodeField(
+                    value = email,
+                    onValueChange = { email = it; errorText = null },
+                    label = "نشانی ایمیل",
+                    placeholder = "name@example.com",
+                    keyboardType = KeyboardType.Email,
+                    modifier = Modifier.testTag("vault_email_input")
+                )
+                LocketTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = "برچسب دلخواه (اختیاری)",
+                    placeholder = "مثلاً: ایمیل کاری یا شخصی",
+                    singleLine = true
+                )
+                SecretTextField(
+                    value = password,
+                    onValueChange = { password = it; errorText = null },
+                    label = "رمز ایمیل (اختیاری)",
+                    modifier = Modifier.fillMaxWidth(),
+                    testTag = "vault_email_password_input"
+                )
+                LocketTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = "یادداشت (اختیاری)",
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
+                    showClearButton = false
+                )
+                errorText?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(email, label, password, notes) { errorText = it } },
+                modifier = Modifier.heightIn(min = 48.dp).testTag("vault_email_save_button")
+            ) {
+                Text("ذخیره ایمیل")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { if (dirty) confirmDiscard = true else onDismiss() },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("انصراف")
+            }
+        }
+    )
+
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            shape = LocketDialogShape,
+            title = { Text("خروج بدون ذخیره؟", fontWeight = FontWeight.Bold) },
+            text = { Text("اطلاعات واردشده هنوز در گاوصندوق ذخیره نشده است.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDiscard = false; onDismiss() }) {
+                    Text("دور انداختن", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                Button(onClick = { confirmDiscard = false }) { Text("ادامه ویرایش") }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun ReassignParentDialog(
+    item: VaultItemEntity,
+    emails: List<VaultItemEntity>,
+    sites: List<VaultItemEntity>,
+    onSelectParent: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val canAttachToSites = item.itemKind == "TOKEN" || item.itemKind == "TOTP"
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = LocketDialogShape,
+        title = { Text("انتقال «${item.title}»", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "مقصد جدید را برای این مورد انتخاب کنید:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (emails.isNotEmpty()) {
+                    Text("ایمیل‌ها", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    emails.forEach { email ->
+                        val selected = item.parentId == email.id
+                        GlassCard(
+                            onClick = { onSelectParent(email.id) },
+                            accentTint = if (selected) MaterialTheme.colorScheme.primary else null,
+                            padding = 12.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.AlternateEmail, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                LtrText(
+                                    email.usernameOrLabel.ifBlank { email.title },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (selected) {
+                                    Icon(Icons.Rounded.Check, "انتخاب‌شده", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (canAttachToSites && sites.isNotEmpty()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("سایت‌های متصل", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    sites.forEach { site ->
+                        val selected = item.parentId == site.id
+                        GlassCard(
+                            onClick = { onSelectParent(site.id) },
+                            accentTint = if (selected) MaterialTheme.colorScheme.primary else null,
+                            padding = 12.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.Language, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text(
+                                    site.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (selected) {
+                                    Icon(Icons.Rounded.Check, "انتخاب‌شده", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                OutlinedButton(
+                    onClick = { onSelectParent("") },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text("قرار دادن در «موارد بدون ایمیل»")
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("بستن") }
+        }
+    )
+}
+
+@Composable
+internal fun VaultCascadeConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    isDestructive: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = LocketDialogShape,
+        title = { Text(title, fontWeight = FontWeight.Bold) },
+        text = { Text(message, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = if (isDestructive) {
+                    ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                } else {
+                    ButtonDefaults.buttonColors()
+                },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
         }
     )
 }

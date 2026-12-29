@@ -285,6 +285,7 @@ object SyncRecordSerializer {
                 put("favorite", e.favorite)
                 put("trashed", e.trashed)
                 e.trashedAt?.let { put("trashedAt", it) }
+                put("parentId", e.parentId)
                 put("createdAt", e.createdAt)
                 put("updatedAt", updatedAtOverride)
                 put("version", if (deletedOverride && !e.deleted) e.version + 1 else e.version)

@@ -49,6 +49,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     private val _gate = MutableStateFlow(computeInitialGate())
     val gate: StateFlow<AppGateState> = _gate.asStateFlow()
 
+    private val _isUnlocking = MutableStateFlow(false)
+    val isUnlocking: StateFlow<Boolean> = _isUnlocking.asStateFlow()
+
     private val _activeDek = MutableStateFlow<ByteArray?>(null)
     val activeDek: StateFlow<ByteArray?> = _activeDek.asStateFlow()
 
@@ -475,6 +478,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         _pendingRecoveryKey.value = null
         container.closeAndLockDatabase()
         _pendingDeepLink.value = null
+        _isUnlocking.value = false
         _uiState.value = _uiState.value.copy(globalSearchQuery = "", vaultQuery = "")
         _currentTab.value = "home" // Clearing navigation stack prevents back-bypass
         // During setup there is nothing to lock yet; stay in the wizard
@@ -725,35 +729,41 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Unlock & Biometric ----
 
     fun unlockWithPin(pin: String, onResult: (Boolean, String?) -> Unit) {
+        if (_isUnlocking.value) return
         val generation = sessionGeneration
+        _isUnlocking.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            val accId = settings.value.activeAccountId
-            if (accId == null) {
-                onResult(false, "حساب فعالی یافت نشد.")
-                return@launch
-            }
-            when (val res = pinLock.unlockKeysWithPin(accId, pin)) {
-                is AppResult.Ok -> {
-                    val devId = settings.value.activeDeviceId
-                    val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey, generation)
-                    if (opened) {
-                        onResult(true, null)
-                        checkDeviceRevocationInBackground(accId, devId)
-                    } else {
-                        onResult(false, AppError.EncryptionFailed.userMessageFa)
+            try {
+                val accId = settings.value.activeAccountId
+                if (accId == null) {
+                    onResult(false, "حساب فعالی یافت نشد.")
+                    return@launch
+                }
+                when (val res = pinLock.unlockKeysWithPin(accId, pin)) {
+                    is AppResult.Ok -> {
+                        val devId = settings.value.activeDeviceId
+                        val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey, generation)
+                        if (opened) {
+                            onResult(true, null)
+                            checkDeviceRevocationInBackground(accId, devId)
+                        } else {
+                            onResult(false, AppError.EncryptionFailed.userMessageFa)
+                        }
+                    }
+                    is AppResult.Err -> {
+                        val waitSec = ((pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
+                        val msg = if (waitSec > 0) {
+                            "پین اشتباه است. لطفاً ${PersianFormat.formatInt(waitSec)} ثانیه صبر کنید."
+                        } else if (res.error is AppError.WrongCredentials) {
+                            "پین واردشده نادرست است."
+                        } else {
+                            res.error.userMessageFa
+                        }
+                        onResult(false, msg)
                     }
                 }
-                is AppResult.Err -> {
-                    val waitSec = ((pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
-                    val msg = if (waitSec > 0) {
-                        "پین اشتباه است. لطفاً ${PersianFormat.formatInt(waitSec)} ثانیه صبر کنید."
-                    } else if (res.error is AppError.WrongCredentials) {
-                        "پین واردشده نادرست است."
-                    } else {
-                        res.error.userMessageFa
-                    }
-                    onResult(false, msg)
-                }
+            } finally {
+                _isUnlocking.value = false
             }
         }
     }
@@ -805,27 +815,33 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun unlockWithBiometricCipher(authenticatedCipher: Cipher, onResult: (Boolean, String?) -> Unit) {
+        if (_isUnlocking.value) return
         val accId = settings.value.activeAccountId ?: return onResult(false, "حساب فعالی یافت نشد.")
         val generation = sessionGeneration
+        _isUnlocking.value = true
         viewModelScope.launch(Dispatchers.IO) {
-            when (val res = pinLock.finishBiometricUnlock(accId, authenticatedCipher)) {
-                is AppResult.Ok -> {
-                    val devId = settings.value.activeDeviceId
-                    val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey, generation)
-                    if (opened) {
-                        onResult(true, null)
-                        checkDeviceRevocationInBackground(accId, devId)
-                    } else {
-                        onResult(false, AppError.EncryptionFailed.userMessageFa)
+            try {
+                when (val res = pinLock.finishBiometricUnlock(accId, authenticatedCipher)) {
+                    is AppResult.Ok -> {
+                        val devId = settings.value.activeDeviceId
+                        val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey, generation)
+                        if (opened) {
+                            onResult(true, null)
+                            checkDeviceRevocationInBackground(accId, devId)
+                        } else {
+                            onResult(false, AppError.EncryptionFailed.userMessageFa)
+                        }
+                    }
+                    is AppResult.Err -> {
+                        if (res.error is AppError.BiometricInvalidated) {
+                            pinLock.consumeBiometricInvalidationNotice()
+                            settingsStore.update { it.copy(fingerprintEnabled = false) }
+                        }
+                        onResult(false, res.error.userMessageFa)
                     }
                 }
-                is AppResult.Err -> {
-                    if (res.error is AppError.BiometricInvalidated) {
-                        pinLock.consumeBiometricInvalidationNotice()
-                        settingsStore.update { it.copy(fingerprintEnabled = false) }
-                    }
-                    onResult(false, res.error.userMessageFa)
-                }
+            } finally {
+                _isUnlocking.value = false
             }
         }
     }
@@ -842,27 +858,12 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
         return try {
-            _activeDek.value = dek
-            activeDbKey = dbKey
             // Ensure legacy upgraded users also get their DEK-wrapped DB key persisted
             if (!pinLock.hasDekWrappedDatabaseKey(accountId)) {
                 pinLock.storeDekWrappedDatabaseKey(accountId, dek, dbKey)
             }
+            // Critical path: open and verify SQLCipher database only.
             val db = container.openEncryptedDatabase(dbKey, accountId)
-            container.syncEngine.refreshStatus(accountId)
-            // M-09: the auto-sync toggle is wired — when on, the encrypted
-            // queue is processed automatically after unlock (local-only
-            // until Supabase is connected; the status copy stays honest).
-            if (settings.value.autoSyncEnabled) {
-                viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = false) }
-            }
-            viewModelScope.launch(Dispatchers.IO) {
-                container.marketRatesRepository?.hydrateLastFetchedFromDb()
-                container.marketRatesRepository?.refreshIfNeeded(force = false)
-            }
-            runCatching { LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db) }
-            drainLockedSmsSpool(accountId)
-            refreshProfileAndAdminState()
             // Final commit under the session lock: if lockNow() ran while
             // the DB was opening, do not resurrect the session.
             val committed = commitIfCurrent(generation) {
@@ -875,6 +876,33 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 dbKey.fill(0)
                 container.closeAndLockDatabase()
                 return false
+            }
+            // Defer all non-essential DB scans, spool drains, Vault migration,
+            // alarm reconciliation, market rates, and remote Supabase calls
+            // until AFTER the UI flips to UNLOCKED so unlock feels immediate.
+            viewModelScope.launch(Dispatchers.IO) {
+                if (!isCurrentGeneration(generation)) return@launch
+                runCatching { container.syncEngine.refreshStatus(accountId) }
+                if (!isCurrentGeneration(generation)) return@launch
+                runCatching { container.vaultRepository?.migrateLegacyItemsIfNeeded(accountId, dek) }
+                if (!isCurrentGeneration(generation)) return@launch
+                runCatching { LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db) }
+                if (!isCurrentGeneration(generation)) return@launch
+                drainLockedSmsSpool(accountId)
+            }
+            if (settings.value.autoSyncEnabled) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    if (isCurrentGeneration(generation)) runSyncCycle(force = false)
+                }
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                if (!isCurrentGeneration(generation)) return@launch
+                container.marketRatesRepository?.hydrateLastFetchedFromDb()
+                container.marketRatesRepository?.refreshIfNeeded(force = false)
+            }
+            viewModelScope.launch(Dispatchers.IO) {
+                if (!isCurrentGeneration(generation)) return@launch
+                refreshProfileAndAdminState()
             }
             true
         } catch (t: Throwable) {
@@ -1222,6 +1250,15 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun decryptVaultItemSafe(item: VaultItemEntity): DecryptedVaultItem? =
         vaultActions.decryptVaultItemSafe(item)
 
+    fun saveVaultEmail(
+        email: String,
+        label: String,
+        password: String,
+        notes: String,
+        existing: VaultItemEntity? = null,
+        onDone: (VaultItemEntity?, AppError?) -> Unit
+    ) = vaultActions.saveVaultEmail(email, label, password, notes, existing, onDone)
+
     fun saveVaultItem(
         itemKind: String,
         title: String,
@@ -1233,9 +1270,16 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         digits: Int = 6,
         period: Int = 30,
         existing: VaultItemEntity? = null,
+        parentId: String? = null,
         onDone: (AppError?) -> Unit
     ) =
-        vaultActions.saveVaultItem(itemKind, title, usernameOrLabel, websiteOrApp, secret, notes, algorithm, digits, period, existing, onDone)
+        vaultActions.saveVaultItem(itemKind, title, usernameOrLabel, websiteOrApp, secret, notes, algorithm, digits, period, existing, parentId, onDone)
+
+    fun reassignVaultItemParent(item: VaultItemEntity, newParentId: String, onDone: (AppError?) -> Unit = {}) =
+        vaultActions.reassignVaultItemParent(item, newParentId, onDone)
+
+    fun migrateVaultHierarchyIfNeeded() =
+        vaultActions.migrateVaultHierarchyIfNeeded()
 
     fun toggleVaultFav(item: VaultItemEntity) =
         vaultActions.toggleVaultFav(item)

@@ -767,7 +767,8 @@ object EncryptedBackupManager {
                         createdAt = o.optLong("createdAt", now),
                         updatedAt = updatedAt,
                         version = version,
-                        deleted = o.optBoolean("deleted", false)
+                        deleted = o.optBoolean("deleted", false),
+                        parentId = o.optString("parentId", "")
                     )
                     db.vaultDao().upsertItem(entity)
                     appliedRecords.add(SyncRecordSerializer.fromVaultItem(entity))

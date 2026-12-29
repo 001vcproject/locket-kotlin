@@ -54,14 +54,23 @@ object GlobalSearch {
             SearchHit(r.title, ReminderKind.fromId(r.reminderType).labelFa, "یادآور", "notebook_reminder", targetId = r.id)
         }
 
+        val activeVaultById = vaultItems.filter { !it.trashed && !it.deleted }.associateBy { it.id }
         val vaultHits = vaultItems.filter { item ->
-            !item.trashed && (
+            !item.trashed && !item.deleted && (
                 PersianFormat.searchKey(item.title).contains(q) ||
                     PersianFormat.searchKey(item.usernameOrLabel).contains(q) ||
                     PersianFormat.searchKey(item.websiteOrApp).contains(q)
                 )
         }.take(8).map { v ->
-            SearchHit(v.title, v.usernameOrLabel.ifBlank { v.websiteOrApp }, "گاوصندوق", "vault_item", targetId = v.id)
+            val parent = activeVaultById[v.parentId]
+            val subtitle = when (v.itemKind) {
+                com.example.modules.vault.VaultItemKind.EMAIL -> "ایمیل"
+                else -> listOfNotNull(
+                    v.usernameOrLabel.ifBlank { v.websiteOrApp }.takeIf { it.isNotBlank() },
+                    parent?.usernameOrLabel?.ifBlank { parent.title }?.takeIf { it.isNotBlank() }
+                ).joinToString(" • ")
+            }
+            SearchHit(v.title, subtitle, "گاوصندوق", "vault_item", targetId = v.id)
         }
 
         return txHits + noteHits + reminderHits + vaultHits

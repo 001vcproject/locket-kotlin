@@ -290,6 +290,12 @@ interface VaultDao {
     @Query("SELECT * FROM vault_items WHERE id = :id LIMIT 1")
     suspend fun findById(id: String): VaultItemEntity?
 
+    @Query("SELECT * FROM vault_items WHERE accountId = :accountId AND parentId = :parentId AND deleted = 0")
+    suspend fun getChildrenOnce(accountId: String, parentId: String): List<VaultItemEntity>
+
+    @Query("SELECT * FROM vault_items WHERE accountId = :accountId AND parentId = :parentId")
+    suspend fun getChildrenIncludingDeleted(accountId: String, parentId: String): List<VaultItemEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertItem(item: VaultItemEntity)
 

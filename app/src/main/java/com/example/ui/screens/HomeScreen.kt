@@ -35,10 +35,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -552,23 +554,29 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                                 "بیشینه ${Money.formatTomanFromRial(maxRial, false)}",
                             modifier = Modifier.fillMaxWidth().height(110.dp)
                         )
-                        // Axis labels: earliest day at the start (right in
-                        // RTL), latest at the end, matching the chart.
+                        // Standard LTR chronological axis: earliest day on the left,
+                        // latest day on the right, matching the chart coordinates.
                         Spacer(Modifier.height(6.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "${PersianFormat.formatInt(trendPoints.first().first.day)} ${JalaliCalendar.monthName(trendPoints.first().first.month)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                "${PersianFormat.formatInt(trendPoints.last().first.day)} ${JalaliCalendar.monthName(trendPoints.last().first.month)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                    Text(
+                                        "${PersianFormat.formatInt(trendPoints.first().first.day)} ${JalaliCalendar.monthName(trendPoints.first().first.month)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                    Text(
+                                        "${PersianFormat.formatInt(trendPoints.last().first.day)} ${JalaliCalendar.monthName(trendPoints.last().first.month)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
                         if (pointRials.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))
@@ -740,12 +748,10 @@ internal fun BalanceSparklineChart(
             val range = (maxV - minV).coerceAtLeast(1f)
             val padY = 14f
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 10f))
-            // RTL time axis: earliest point at the right (start), latest
-            // at the left, matching the axis labels under the chart. The
-            // old left-to-right plot put the first day's label under the
-            // last point.
+            // Standard LTR chronological axis: earliest point on the left (0),
+            // latest point on the right (width), matching the LTR axis labels.
             val coords = points.mapIndexed { idx, v ->
-                val x = size.width * (1f - idx.toFloat() / (points.size - 1))
+                val x = computeSparklineX(idx, points.size, size.width)
                 val y = size.height - ((v - minV) / range) * (size.height - padY * 2f) - padY
                 Offset(x, y)
             }
@@ -782,7 +788,7 @@ internal fun BalanceSparklineChart(
                         pathEffect = dashEffect
                     )
                 }
-                clipRect(left = size.width * (1f - sweep)) {
+                clipRect(right = size.width * sweep) {
                     drawPath(path = fillPath, brush = fillBrush)
                     drawPath(path = strokePath, color = lineColor, style = strokeStyle)
                 }
@@ -794,4 +800,10 @@ internal fun BalanceSparklineChart(
             }
         }
     )
+}
+
+/** Standard LTR x-coordinate mapping for time-series sparklines (index 0 at left edge). */
+internal fun computeSparklineX(index: Int, count: Int, width: Float): Float {
+    if (count <= 1) return 0f
+    return width * (index.toFloat() / (count - 1).toFloat())
 }

@@ -299,18 +299,34 @@ data class RejectedLinkEntity(
     val rejectedAt: Long
 )
 
-/** Vault items: Login, TOTP, Service Token. Secrets strictly encrypted with account DEK. */
+/**
+ * Vault items: Email inboxes (EMAIL), linked sites (LOGIN), TOTP authenticators (TOTP),
+ * and tokens / extra secret fields (TOKEN).
+ *
+ * Hierarchy (via [parentId], keeping sync record_type = "vault_item" for full
+ * backward compatibility with the live Supabase schema):
+ * - Top-level EMAIL inbox: `parentId = ""`
+ * - Email extra field / token / TOTP: `parentId = email.id`
+ * - Linked site (LOGIN) under an email: `parentId = email.id`
+ * - Site extra field / token / TOTP: `parentId = site.id`
+ * - Legacy or detached unmapped items: `parentId = ""` (or points to deleted/missing parent)
+ *
+ * Secrets are strictly encrypted with the account DEK (AES-256-GCM).
+ */
 @Entity(
     tableName = "vault_items",
-    indices = [Index(value = ["accountId"])]
+    indices = [
+        Index(value = ["accountId"]),
+        Index(value = ["accountId", "parentId"])
+    ]
 )
 data class VaultItemEntity(
     @PrimaryKey val id: String,
     val accountId: String,
-    val itemKind: String, // LOGIN, TOTP, TOKEN
+    val itemKind: String, // EMAIL, LOGIN, TOTP, TOKEN
     val title: String, // searchable
-    val usernameOrLabel: String = "", // searchable
-    val websiteOrApp: String = "", // searchable
+    val usernameOrLabel: String = "", // searchable (canonical email for EMAIL, username/label otherwise)
+    val websiteOrApp: String = "", // searchable (provider domain for EMAIL, site URL otherwise)
     val secretEncrypted: String, // AES-256-GCM ciphertext (password / TOTP secret / API token)
     val secretIv: String,
     val totpMetaEncrypted: String = "", // Encrypted JSON: algorithm, digits, period, issuer
@@ -323,7 +339,8 @@ data class VaultItemEntity(
     val createdAt: Long,
     val updatedAt: Long,
     val version: Long = 1L,
-    val deleted: Boolean = false
+    val deleted: Boolean = false,
+    val parentId: String = ""
 )
 
 /** App Notification Center entries (discrepancies, unknown senders, due reminders, alerts). */
