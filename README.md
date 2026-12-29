@@ -13,7 +13,13 @@ Offline-first, Persian (`fa-IR`, strict RTL) personal Accounting, Notebook, and 
   - Corrupt/unreadable records are isolated in `sync_quarantine` so sync never stalls.
   - Per-account pull watermarks persist in `sync_meta`.
   - Conflict resolution is deterministic: higher `version` → tombstone (`deleted = true`) → newer `updatedAt` → lexicographical `originDeviceId`.
-  - `LocalMockBackend` runs fully offline and **only ever holds ciphertext**.
+  - `LocalMockBackend` remains as the offline/test backend and **only ever holds ciphertext**; production builds use the live Supabase backend below.
+- **Live Supabase backend** (`SupabaseBackend`, connected 2026-12-28 to the dedicated "Locket Kotlin" project, separate from the Flutter Locket project; see `supabase/SETUP_GUIDE.md` and `supabase/migrations/`):
+  - Mandatory account: the first registered account is `main_admin`; every later registration needs a server-generated, email-bound invite code.
+  - Devices are bound to the GoTrue session; sync/key-wrap access requires an active device row (fail-closed), so revoking a device cuts its server access.
+  - Ciphertext only on the server: `key_wraps` holds password/recovery-wrapped DEKs, `sync_records` holds AES-256-GCM envelopes; the DEK never leaves the device unwrapped. Key-wrap writes are insert-only at registration and verified via `return=representation` (exactly one row) afterwards.
+  - Auth/wrap secrets are domain-separated; the raw password is never sent to GoTrue or used directly as the DEK wrapping secret.
+  - Recovery-key password reset goes through the `recovery-reset` Edge Function with a server-side recovery verifier (`supabase/migrations/0003_stage2_recovery_verifier.sql`); the recovery key and DEK never leave the device.
 - **Neutral silent notifications**:
   - Bank transaction notifications use strictly neutral copy (`«تراکنش بانکی جدید»`), `setSilent(true)`, `VISIBILITY_SECRET`, and are grouped under the persistent shade summary notification whose sole text is `«لاکت فعال است»`. No bank name, direction, or amount is ever placed in a transaction notification.
   - When the encrypted database is locked, `LocketReminderReceiver` posts a neutral alert without opening the database.
@@ -64,7 +70,7 @@ GitHub Actions workflow at `.github/workflows/android-ci.yml` uses the pre-insta
 ## Honest Limitations & Current Status
 
 1. **Direct SMS Permissions (`RECEIVE_SMS` / `READ_SMS`)**: Declared in `AndroidManifest.xml` for direct installation (APK sideloading), backed by the purely passive `BankSmsBroadcastReceiver` (priority `-999`, bounded `goAsync()`, never `abortBroadcast()`), `DirectAndroidSmsSource` (90-day import with progress/cancel), and `LockedSmsSpool`. Because of `RECEIVE_SMS` / `READ_SMS`, **this build is not eligible for the Google Play Creator Program** without removing direct SMS permissions and reverting to Share/Paste intake.
-2. **Cloud Sync / Backend**: Live Supabase backend is **not connected yet**. `SupabaseConfig` contains placeholders and the app honestly runs in local offline mode against `LocalMockBackend` (with `SyncRecordApplier` applying decrypted pulled records deterministically back to Room).
+2. **Cloud Sync / Backend**: Live Supabase backend **is connected** (`SupabaseConfig` points at the dedicated Locket Kotlin project with the public anon/publishable key only; RLS + device-bound sessions enforce access). Honest limits that remain: email confirmation and email password-reset are **off** because no custom SMTP is configured yet (`mailer_autoconfirm` is on server-side, so email ownership is unverified and registration is gated by main-admin bootstrap + invite codes instead); Realtime is not subscribed — foreground `syncOnce` push/pull is the sync path; `LocalMockBackend` is only the offline/test fallback.
 3. **Standalone Export Notes**:
    - `applicationId` is set to `ir.locket.locket`. `namespace` remains `com.example` (kept to satisfy AI Studio environment conventions and avoid churning every package/import across the codebase).
    - `metadata.json` is kept solely because the AI Studio platform requires it; it can be removed in a standalone GitHub repo.

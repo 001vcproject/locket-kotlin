@@ -20,7 +20,11 @@ enum class SenderDecision { APPROVE, AUTO_APPROVE, PENDING, KEEP_REJECTED }
  * 4. Rejected (address, bank) pairs stay rejected and are never
  *    auto-approved again.
  * 5. Only an EXACT sender-name match to a confidently identified bank that
- *    already has an approved sender may auto-approve.
+ *    already has an approved sender may auto-approve — and even then the
+ *    message itself must corroborate the bank: either its masked account
+ *    tail matches a tail already known for that bank, or the body carries
+ *    the bank's name. Sender IDs alone are rentable/spoofable, so a bare
+ *    exact-name match is no longer enough.
  * 6. Unknown or ambiguous senders always require explicit user approval.
  */
 object SenderApprovalEngine {
@@ -28,7 +32,10 @@ object SenderApprovalEngine {
     fun evaluateNewSender(
         senderAddress: String,
         detectedBankId: String?,
-        existingSenders: List<BankSenderEntity>
+        existingSenders: List<BankSenderEntity>,
+        messageBody: String? = null,
+        maskedTail: String? = null,
+        knownTailsForBank: Set<String> = emptySet()
     ): SenderDecision {
         val canonical = PersianFormat.canonicalSenderAddress(senderAddress)
         val sameAddress = existingSenders.filter {
@@ -78,6 +85,36 @@ object SenderApprovalEngine {
         val bankAlreadyApproved = existingSenders.any {
             !it.deleted && it.bankId == detectedBankId && it.status == "APPROVED"
         }
-        return if (bankAlreadyApproved) SenderDecision.AUTO_APPROVE else SenderDecision.PENDING
+        if (!bankAlreadyApproved) return SenderDecision.PENDING
+
+        // Corroboration from the message itself (tail or bank name).
+        val tailDigits = maskedTail?.let { PersianFormat.toLatinDigits(it) }
+            ?.filter { it.isDigit() }
+            ?.takeIf { it.length >= 4 }
+        val knownTailDigits = knownTailsForBank
+            .map { PersianFormat.toLatinDigits(it).filter { c -> c.isDigit() } }
+            .filter { it.length >= 4 }
+            .toSet() + existingSenders
+            .filter { !it.deleted && it.bankId == detectedBankId && it.status == "APPROVED" }
+            .mapNotNull { it.maskedTail }
+            .map { PersianFormat.toLatinDigits(it).filter { c -> c.isDigit() } }
+            .filter { it.length >= 4 }
+        val tailMatches = tailDigits != null && tailDigits in knownTailDigits
+        val body = messageBody?.let { PersianFormat.normalizePersian(it) }.orEmpty()
+        val bankNameInBody = body.isNotEmpty() && (
+            body.contains(PersianFormat.normalizePersian(exactBank.nameFa)) ||
+                exactBank.bodyKeywords.any { kw ->
+                    // Only strong keywords count as "bank name" evidence;
+                    // short generic words (e.g. a bare city/common noun)
+                    // appear in unrelated messages.
+                    kw.length >= 5 &&
+                        body.contains(PersianFormat.normalizePersian(kw))
+                }
+            )
+        return if (tailMatches || bankNameInBody) {
+            SenderDecision.AUTO_APPROVE
+        } else {
+            SenderDecision.PENDING
+        }
     }
 }

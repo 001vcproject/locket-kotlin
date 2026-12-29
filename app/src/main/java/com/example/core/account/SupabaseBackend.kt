@@ -64,32 +64,62 @@ interface SupabaseTransport {
 }
 
 class UrlConnectionTransport : SupabaseTransport {
+
+    /** Thrown when a request/response body exceeds the hard cap. */
+    class BodyTooLargeException : IOException("HTTP body exceeds cap")
+
     override fun request(
         method: String,
         url: String,
         headers: Map<String, String>,
         body: String?
     ): SupabaseTransport.Response {
+        val bodyBytes = body?.toByteArray(Charsets.UTF_8)
+        if (bodyBytes != null && bodyBytes.size > MAX_BODY_BYTES) {
+            throw BodyTooLargeException()
+        }
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method
             connectTimeout = 15_000
             readTimeout = 30_000
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
-            if (body != null) {
+            if (bodyBytes != null) {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
             }
         }
         try {
-            if (body != null) {
-                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            if (bodyBytes != null) {
+                conn.outputStream.use { it.write(bodyBytes) }
             }
             val status = conn.responseCode
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            // Bounded read: a hostile/broken endpoint (or MITM on a
+            // captive portal) must not OOM the app with an endless body.
+            // 16 MiB still fits a full pull page (25 x 256 KiB records,
+            // base64-inflated) with headroom.
+            val text = stream?.use { readBoundedUtf8(it, MAX_BODY_BYTES) }.orEmpty()
             return SupabaseTransport.Response(status, text)
         } finally {
             conn.disconnect()
+        }
+    }
+
+    companion object {
+        const val MAX_BODY_BYTES: Int = 16 * 1024 * 1024
+
+        internal fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Int): String {
+            val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 64 * 1024))
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                total += read
+                if (total > maxBytes) throw BodyTooLargeException()
+                out.write(buffer, 0, read)
+            }
+            return out.toString(Charsets.UTF_8.name())
         }
     }
 }
@@ -205,11 +235,16 @@ class SupabaseBackend(
         if (prefer != null) headers["Prefer"] = prefer
         return try {
             val res = transport.request(method, projectUrl.trimEnd('/') + path, headers, body?.toString())
-            if (res.status in 200..299) {
+            if (res.body.length > UrlConnectionTransport.MAX_BODY_BYTES) {
+                HttpOutcome.Err(AppError.ServerUnavailable, res.status)
+            } else if (res.status in 200..299) {
                 HttpOutcome.Ok(res.status, res.body)
             } else {
                 HttpOutcome.Err(mapHttpError(res.status, res.body), res.status, res.body)
             }
+        } catch (e: UrlConnectionTransport.BodyTooLargeException) {
+            SafeLogger.w("Supabase", "HTTP body over cap")
+            HttpOutcome.Err(AppError.ServerUnavailable)
         } catch (e: IOException) {
             SafeLogger.w("Supabase", "Network failure: ${e.javaClass.simpleName}")
             HttpOutcome.Err(AppError.NetworkOffline)
@@ -443,12 +478,41 @@ class SupabaseBackend(
             }
         }
 
+    /**
+     * A key-wrap write is only trusted when PostgREST returns
+     * `return=representation` with EXACTLY ONE row for this account.
+     * With `return=minimal`, a PATCH that matched zero rows (RLS/device
+     * revocation, wrong account filter) still returned 2xx, so callers
+     * reported e.g. a regenerated recovery key or changed password that
+     * the server never stored — the user would save a dead key.
+     */
+    private fun keyWrapWriteConfirmed(outcome: HttpOutcome, accountId: String): HttpOutcome =
+        when (outcome) {
+            is HttpOutcome.Err -> outcome
+            is HttpOutcome.Ok -> {
+                val arr = runCatching { parseJsonArray(outcome.body) }.getOrNull()
+                val row = if (arr != null && arr.length() == 1) {
+                    runCatching { arr.getJSONObject(0) }.getOrNull()
+                } else {
+                    null
+                }
+                if (row != null && row.optString("account_id") == accountId) {
+                    outcome
+                } else {
+                    SafeLogger.w("Supabase", "Key-wrap write not confirmed by exactly one row")
+                    HttpOutcome.Err(AppError.ServerUnavailable, outcome.status)
+                }
+            }
+        }
+
     private fun fetchKeyWrapsLocked(s: Session): AppResult<AccountKeyBundle> {
         val path = "/rest/v1/key_wraps?account_id=eq.${enc(s.accountId)}&select=*"
         return when (val res = rawRequest("GET", path, null, s.accessToken)) {
             is HttpOutcome.Ok -> {
                 val arr = parseJsonArray(res.body)
-                if (arr.length() == 0) {
+                if (arr.length() != 1) {
+                    // Exactly one wrap row per account (PK); zero or
+                    // several means server state cannot be trusted.
                     AppResult.Err(AppError.EncryptionFailed)
                 } else {
                     val o = arr.getJSONObject(0)
@@ -596,9 +660,16 @@ class SupabaseBackend(
                 recoveryVerifierSalt = CryptoEngine.b64Encode(verifierSalt),
                 recoveryVerifierIterations = kdfIterations
             )
-            var insert = rawRequest(
-                "POST", "/rest/v1/key_wraps", rowWithVerifier, s.accessToken,
-                prefer = "resolution=merge-duplicates,return=minimal"
+            // Insert-ONLY (no resolution=merge-duplicates): registration
+            // must never overwrite an existing wrap row. An upsert here
+            // would let a retried/duplicated registration silently replace
+            // the account DEK wraps, orphaning every synced record.
+            var insert = keyWrapWriteConfirmed(
+                rawRequest(
+                    "POST", "/rest/v1/key_wraps", rowWithVerifier, s.accessToken,
+                    prefer = "return=representation"
+                ),
+                s.accountId
             )
             // Graceful fallback while migration 0003 is not yet applied on the live DB.
             if (insert is HttpOutcome.Err &&
@@ -606,16 +677,43 @@ class SupabaseBackend(
                 insert.rawBody.contains("recovery_verifier", ignoreCase = true)
             ) {
                 val legacyRow = keyWrapRow(s.accountId, pwWrap, recWrap, 1)
-                insert = rawRequest(
-                    "POST", "/rest/v1/key_wraps", legacyRow, s.accessToken,
-                    prefer = "resolution=merge-duplicates,return=minimal"
+                insert = keyWrapWriteConfirmed(
+                    rawRequest(
+                        "POST", "/rest/v1/key_wraps", legacyRow, s.accessToken,
+                        prefer = "return=representation"
+                    ),
+                    s.accountId
                 )
             }
             if (insert is HttpOutcome.Err && insert.error == AppError.NetworkOffline) {
-                insert = rawRequest(
-                    "POST", "/rest/v1/key_wraps", rowWithVerifier, s.accessToken,
-                    prefer = "resolution=merge-duplicates,return=minimal"
+                insert = keyWrapWriteConfirmed(
+                    rawRequest(
+                        "POST", "/rest/v1/key_wraps", rowWithVerifier, s.accessToken,
+                        prefer = "return=representation"
+                    ),
+                    s.accountId
                 )
+            }
+            if (insert is HttpOutcome.Err && insert.status == 409) {
+                // A wrap row already exists. This is only safe to accept
+                // when it is OUR row from an earlier attempt whose response
+                // was lost: it must unwrap (with this password's wrap
+                // secret) to exactly the DEK generated above. Anything
+                // else means a different DEK owns the account — fail
+                // instead of proceeding with a mismatched local DEK /
+                // recovery key.
+                val existing = fetchKeyWrapsLocked(s).getOrNull()
+                val existingDek = existing?.let {
+                    CryptoEngine.unwrapDekWithSecret(
+                        it.passwordWrap, wrapSecret, logFailure = false
+                    ).getOrNull()
+                }
+                val isOurRow = existingDek != null &&
+                    java.security.MessageDigest.isEqual(existingDek, dek)
+                existingDek?.fill(0)
+                if (isOurRow) {
+                    insert = HttpOutcome.Ok(200, "[]")
+                }
             }
             when (insert) {
                 is HttpOutcome.Ok -> AppResult.Ok(AuthSession(profile, deviceId, dek) to recoveryKey)
@@ -701,7 +799,11 @@ class SupabaseBackend(
                         .put("password_kdf_iterations", upgradedWrap.iterations)
                         .put("password_wrap_iv", upgradedWrap.ivBase64)
                         .put("key_version", bundle.keyVersion + 1)
-                    if (rawRequest("PATCH", patchPath, patch, s.accessToken, prefer = "return=minimal") is HttpOutcome.Ok) {
+                    if (keyWrapWriteConfirmed(
+                            rawRequest("PATCH", patchPath, patch, s.accessToken, prefer = "return=representation"),
+                            s.accountId
+                        ) is HttpOutcome.Ok
+                    ) {
                         wrapUpdated = true
                         nextVersion = bundle.keyVersion + 1
                     }
@@ -715,7 +817,10 @@ class SupabaseBackend(
                             .put("password_kdf_iterations", bundle.passwordWrap.iterations)
                             .put("password_wrap_iv", bundle.passwordWrap.ivBase64)
                             .put("key_version", nextVersion + 1)
-                        rawRequest("PATCH", patchPath, rollback, s.accessToken, prefer = "return=minimal")
+                        keyWrapWriteConfirmed(
+                            rawRequest("PATCH", patchPath, rollback, s.accessToken, prefer = "return=representation"),
+                            s.accountId
+                        )
                     }
                 }
             }
@@ -752,9 +857,12 @@ class SupabaseBackend(
                 .put("recovery_verifier_salt", CryptoEngine.b64Encode(verifierSalt))
                 .put("recovery_verifier_iterations", kdfIterations)
                 .put("key_version", bundle.keyVersion + 1)
-            var res = rawRequest(
-                "PATCH", "/rest/v1/key_wraps?account_id=eq.${enc(accountId)}",
-                patch, s.accessToken, prefer = "return=minimal"
+            var res = keyWrapWriteConfirmed(
+                rawRequest(
+                    "PATCH", "/rest/v1/key_wraps?account_id=eq.${enc(accountId)}",
+                    patch, s.accessToken, prefer = "return=representation"
+                ),
+                accountId
             )
             if (res is HttpOutcome.Err &&
                 res.status in listOf(400, 404) &&
@@ -763,9 +871,12 @@ class SupabaseBackend(
                 patch.remove("recovery_verifier_hash")
                 patch.remove("recovery_verifier_salt")
                 patch.remove("recovery_verifier_iterations")
-                res = rawRequest(
-                    "PATCH", "/rest/v1/key_wraps?account_id=eq.${enc(accountId)}",
-                    patch, s.accessToken, prefer = "return=minimal"
+                res = keyWrapWriteConfirmed(
+                    rawRequest(
+                        "PATCH", "/rest/v1/key_wraps?account_id=eq.${enc(accountId)}",
+                        patch, s.accessToken, prefer = "return=representation"
+                    ),
+                    accountId
                 )
             }
             when (val out = res) {
@@ -809,8 +920,12 @@ class SupabaseBackend(
                     .put("password_wrap_iv", newWrap.ivBase64)
                     .put("key_version", bundle.keyVersion + 1)
                 val patchPath = "/rest/v1/key_wraps?account_id=eq.${enc(accountId)}"
-                when (val res = rawRequest(
-                    "PATCH", patchPath, patch, s.accessToken, prefer = "return=minimal"
+                when (val res = keyWrapWriteConfirmed(
+                    rawRequest(
+                        "PATCH", patchPath, patch, s.accessToken,
+                        prefer = "return=representation"
+                    ),
+                    accountId
                 )) {
                     is HttpOutcome.Err -> return@withLock AppResult.Err(res.error)
                     is HttpOutcome.Ok -> Unit
@@ -826,9 +941,12 @@ class SupabaseBackend(
                             .put("password_kdf_iterations", bundle.passwordWrap.iterations)
                             .put("password_wrap_iv", bundle.passwordWrap.ivBase64)
                             .put("key_version", bundle.keyVersion + 2)
-                        rawRequest(
-                            "PATCH", patchPath, rollback, s.accessToken,
-                            prefer = "return=minimal"
+                        keyWrapWriteConfirmed(
+                            rawRequest(
+                                "PATCH", patchPath, rollback, s.accessToken,
+                                prefer = "return=representation"
+                            ),
+                            accountId
                         )
                         AppResult.Err(res.error)
                     }
@@ -879,6 +997,13 @@ class SupabaseBackend(
             iterations = prepJson.optInt("recovery_kdf_iterations", kdfIterations)
         )
         if (verifierSaltB64.isBlank() || recWrap.wrappedBase64.isBlank() || recWrap.saltBase64.isBlank()) {
+            return@withContext AppResult.Err(AppError.ServerUnavailable)
+        }
+        // Server-supplied KDF parameters are untrusted input: reject
+        // out-of-bounds counts before deriving (downgrade / CPU DoS).
+        if (!CryptoEngine.isKdfParamsInBounds(verifierIter) ||
+            !CryptoEngine.isKdfParamsInBounds(recWrap.iterations)
+        ) {
             return@withContext AppResult.Err(AppError.ServerUnavailable)
         }
 
@@ -1240,8 +1365,12 @@ class SupabaseBackend(
             val res = transport.request(
                 "POST", projectUrl.trimEnd('/') + path, headers, payload.toString()
             )
-            if (res.status in 200..299) HttpOutcome.Ok(res.status, res.body)
+            if (res.body.length > UrlConnectionTransport.MAX_BODY_BYTES) {
+                HttpOutcome.Err(AppError.ServerUnavailable, res.status)
+            } else if (res.status in 200..299) HttpOutcome.Ok(res.status, res.body)
             else HttpOutcome.Err(mapHttpError(res.status, res.body), res.status, res.body)
+        } catch (e: UrlConnectionTransport.BodyTooLargeException) {
+            HttpOutcome.Err(AppError.ServerUnavailable)
         } catch (e: IOException) {
             HttpOutcome.Err(AppError.NetworkOffline)
         } catch (e: Exception) {

@@ -324,7 +324,13 @@ class AccountingRepository(
                         foundBanks.add(parsed.bankId)
                         deleteReviewItemsCanonical(accountId, sms.sender, sms.receivedAtMillis)
                         val decision = SenderApprovalEngine.evaluateNewSender(
-                            sms.sender, parsed.bankId, cachedSenders
+                            sms.sender, parsed.bankId, cachedSenders,
+                            messageBody = sms.body,
+                            maskedTail = parsed.maskedTail,
+                            knownTailsForBank = cachedBankAccountsByKey.values
+                                .filter { it.bankId == parsed.bankId }
+                                .map { it.maskedTail }
+                                .toSet()
                         )
 
                         // Upsert sender summary (without storing raw SMS!)

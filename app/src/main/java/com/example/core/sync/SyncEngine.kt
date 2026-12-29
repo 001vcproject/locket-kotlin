@@ -5,7 +5,6 @@ import com.example.core.crypto.CipherPayload
 import com.example.core.crypto.CryptoEngine
 import com.example.core.data.SyncDao
 import com.example.core.data.SyncMetaEntity
-import com.example.core.data.SyncOutboxEntity
 import com.example.core.data.SyncQuarantineEntity
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
@@ -13,6 +12,7 @@ import com.example.core.util.SafeLogger
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import java.util.UUID
 
 /** Sync-ready record envelope produced locally before encryption. */
@@ -43,7 +43,9 @@ data class SyncCycleResult(
     val error: AppError? = null,
     val appliedCount: Int = 0,
     val supersededEnvelopes: List<EncryptedEnvelope> = emptyList(),
-    val permanentFailures: List<QuarantinedRecord> = emptyList()
+    val permanentFailures: List<QuarantinedRecord> = emptyList(),
+    /** True when this call was coalesced away because a cycle is already running. */
+    val alreadyRunning: Boolean = false
 )
 
 /**
@@ -96,19 +98,19 @@ class RoomSyncOutboxStore(
 ) : SyncOutboxStore {
     override suspend fun upsertOutbox(envelope: EncryptedEnvelope, enqueuedAt: Long) {
         val dao = syncDaoProvider() ?: return
-        dao.upsertOutboxItem(
-            SyncOutboxEntity(
-                accountId = envelope.accountId,
-                recordType = envelope.recordType,
-                recordId = envelope.recordId,
-                ciphertextBase64 = envelope.ciphertextBase64,
-                ivBase64 = envelope.ivBase64,
-                version = envelope.version,
-                updatedAt = envelope.updatedAt,
-                deleted = envelope.deleted,
-                originDeviceId = envelope.originDeviceId,
-                enqueuedAt = enqueuedAt
-            )
+        // Version-guarded: never let a stale envelope overwrite a newer
+        // queued one for the same record (see SyncDao).
+        dao.upsertOutboxItemIfNewer(
+            accountId = envelope.accountId,
+            recordType = envelope.recordType,
+            recordId = envelope.recordId,
+            ciphertextBase64 = envelope.ciphertextBase64,
+            ivBase64 = envelope.ivBase64,
+            version = envelope.version,
+            updatedAt = envelope.updatedAt,
+            deleted = envelope.deleted,
+            originDeviceId = envelope.originDeviceId,
+            enqueuedAt = enqueuedAt
         )
     }
 
@@ -224,7 +226,16 @@ class InMemorySyncOutboxStore : SyncOutboxStore {
     private val recentSeqs = mutableMapOf<String, Set<Long>>()
 
     override suspend fun upsertOutbox(envelope: EncryptedEnvelope, enqueuedAt: Long) {
-        outbox["${envelope.accountId}|${envelope.recordType}|${envelope.recordId}"] = enqueuedAt to envelope
+        val key = "${envelope.accountId}|${envelope.recordType}|${envelope.recordId}"
+        val existing = outbox[key]?.second
+        // Same version guard as the Room store.
+        if (existing != null &&
+            (existing.version > envelope.version ||
+                (existing.version == envelope.version && existing.updatedAt > envelope.updatedAt))
+        ) {
+            return
+        }
+        outbox[key] = enqueuedAt to envelope
     }
 
     override suspend fun getOutboxBatch(accountId: String, limit: Int): List<EncryptedEnvelope> =
@@ -321,6 +332,9 @@ class SyncEngine(
     )
     val status: StateFlow<SyncStatus> = _status.asStateFlow()
 
+    /** Single-flight guard: at most one push/pull cycle runs at a time. */
+    private val syncMutex = Mutex()
+
     private var backoffAttempts: Int = 0
     private var nextAllowedAttemptAt: Long = 0L
 
@@ -344,6 +358,19 @@ class SyncEngine(
         dek: ByteArray,
         deviceId: String
     ): AppResult<EncryptedEnvelope> {
+        if (record.recordType !in SyncRecordSerializer.ALL_RECORD_TYPES) {
+            // Unknown local type can never be accepted by the server
+            // allowlist; quarantine visibly instead of queueing a
+            // permanent-failure loop or dropping it silently.
+            val q = QuarantinedRecord(
+                recordType = record.recordType,
+                recordId = record.recordId,
+                reasonFa = "نوع رکورد برای همگام‌سازی شناخته‌شده نیست و در صف قرنطینه شد.",
+                timestamp = System.currentTimeMillis()
+            )
+            outboxStore.upsertQuarantine(record.accountId, q)
+            return AppResult.Err(AppError.CorruptRecord(record.recordType))
+        }
         val rawBytes = record.jsonPayload.toByteArray(Charsets.UTF_8)
         if (rawBytes.size > maxPayloadBytes) {
             val q = QuarantinedRecord(
@@ -382,8 +409,47 @@ class SyncEngine(
      * intact; after pulling the winning remote record, [onResolveSuperseded] may
      * return merged records bumped above the remote version so the engine retries
      * and converges across devices.
+     *
+     * Single-flight entry point. Concurrent callers (auto-sync on unlock +
+     * foreground + manual button) previously ran overlapping cycles that
+     * double-pushed, raced the pull cursor/seen-set, and clobbered each
+     * other's backoff/status. A second call now returns immediately with
+     * [SyncCycleResult.alreadyRunning] instead of queueing behind (and
+     * possibly outliving) the running cycle.
      */
     suspend fun syncOnce(
+        accountId: String,
+        deviceId: String,
+        dek: ByteArray,
+        isOnWifi: Boolean,
+        wifiOnly: Boolean,
+        force: Boolean = false,
+        pageApplier: SyncPageApplier? = null,
+        onResolveSuperseded: (suspend (
+            accountId: String,
+            superseded: List<EncryptedEnvelope>,
+            remoteRecords: List<PlainSyncRecord>
+        ) -> List<PlainSyncRecord>)? = null
+    ): SyncCycleResult {
+        if (!syncMutex.tryLock()) {
+            return SyncCycleResult(
+                pushedCount = 0,
+                pulledRecords = emptyList(),
+                quarantined = outboxStore.getQuarantined(accountId),
+                alreadyRunning = true
+            )
+        }
+        return try {
+            syncOnceLocked(
+                accountId, deviceId, dek, isOnWifi, wifiOnly, force,
+                pageApplier, onResolveSuperseded
+            )
+        } finally {
+            syncMutex.unlock()
+        }
+    }
+
+    private suspend fun syncOnceLocked(
         accountId: String,
         deviceId: String,
         dek: ByteArray,
@@ -515,6 +581,26 @@ class SyncEngine(
                                 advancedReadCursor = true
                             }
                             if (env.serverSeq > 0L && env.serverSeq in seenSeqs) {
+                                continue
+                            }
+                            if (env.recordType !in SyncRecordSerializer.ALL_RECORD_TYPES) {
+                                // Unknown type (e.g. written by a newer app
+                                // version): quarantine and clamp the cursor
+                                // before its seq exactly like a decrypt
+                                // failure — never count it applied, never
+                                // advance past it, never drop it silently.
+                                val q = QuarantinedRecord(
+                                    recordType = env.recordType,
+                                    recordId = env.recordId,
+                                    reasonFa = "نوع این رکورد در این نسخه شناخته‌شده نیست و برای بررسی نگه داشته شد.",
+                                    timestamp = now
+                                )
+                                outboxStore.upsertQuarantine(accountId, q)
+                                if (env.serverSeq > 0L) {
+                                    minDecryptFailedSeq = minDecryptFailedSeq?.let { minOf(it, env.serverSeq) }
+                                        ?: env.serverSeq
+                                }
+                                SafeLogger.w("Sync", "Quarantined unknown record type=${env.recordType}")
                                 continue
                             }
                             val decrypted = CryptoEngine.decryptString(

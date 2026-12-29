@@ -54,6 +54,31 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
 
     @Volatile private var activeDbKey: ByteArray? = null
 
+    /**
+     * Session generation: incremented on every lock/sign-out/wipe.
+     * Async flows (sign-in, register, PIN/biometric unlock, recovery,
+     * sync, backup) capture the generation at start and must not commit
+     * session state if it changed meanwhile — otherwise a slow unlock
+     * finishing after lockNow() resurrected the session (DEK restored,
+     * gate UNLOCKED, DB reopened) behind the user's back.
+     */
+    @Volatile private var sessionGeneration: Long = 0L
+    private val sessionLock = Any()
+
+    private fun isCurrentGeneration(generation: Long): Boolean =
+        generation == sessionGeneration
+
+    /** Runs [block] under the session lock iff [generation] is still current. */
+    private fun commitIfCurrent(generation: Long, block: () -> Unit): Boolean =
+        synchronized(sessionLock) {
+            if (generation != sessionGeneration) {
+                false
+            } else {
+                block()
+                true
+            }
+        }
+
     private val _profile = MutableStateFlow<AccountProfile?>(null)
     val profile: StateFlow<AccountProfile?> = _profile.asStateFlow()
 
@@ -392,11 +417,15 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         if (_gate.value != AppGateState.UNLOCKED) return
         if (externalExemption.isActive()) return
         val delayMs = autoLockDelayMs(settings.autoLockMinutes)
+        val generationAtSchedule = sessionGeneration
         autoLockJob = container.appScope.launch {
             if (delayMs > 0L) delay(delayMs)
             // Re-check: a picker may have been launched meanwhile, or the
-            // user may already have locked/unlocked again.
-            if (!externalExemption.isActive() && _gate.value == AppGateState.UNLOCKED) {
+            // user may already have locked/unlocked again (generation
+            // changed) — never lock a newer session from a stale timer.
+            if (!externalExemption.isActive() && _gate.value == AppGateState.UNLOCKED &&
+                isCurrentGeneration(generationAtSchedule)
+            ) {
                 lockNow()
             }
         }
@@ -431,10 +460,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         autoLockJob?.cancel()
         autoLockJob = null
         externalExemption.clear()
-        _activeDek.value?.fill(0)
-        _activeDek.value = null
-        activeDbKey?.fill(0)
-        activeDbKey = null
+        synchronized(sessionLock) {
+            sessionGeneration++
+            _activeDek.value?.fill(0)
+            _activeDek.value = null
+            activeDbKey?.fill(0)
+            activeDbKey = null
+        }
         pendingRecoveryForWrap = null
         _pendingRecoveryKey.value = null
         container.closeAndLockDatabase()
@@ -488,6 +520,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         inviteCode: String?,
         onResult: (AppError?) -> Unit
     ) {
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val res = container.authPort.register(
                 email = email,
@@ -499,6 +532,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             when (res) {
                 is AppResult.Ok -> {
                     val (session, recoveryKey) = res.value
+                    if (!isCurrentGeneration(generation)) {
+                        session.dek.fill(0)
+                        onResult(AppError.Unauthorized)
+                        return@launch
+                    }
                     _activeDek.value = session.dek
                     _profile.value = session.profile
                     _pendingRecoveryKey.value = recoveryKey
@@ -527,6 +565,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         wipePreviousIfDifferent: Boolean = false,
         onResult: (AppError?) -> Unit
     ) {
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val prevId = settings.value.activeAccountId
             val res = container.authPort.signIn(
@@ -537,6 +576,11 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             when (res) {
                 is AppResult.Ok -> {
                     val session = res.value
+                    if (!isCurrentGeneration(generation)) {
+                        session.dek.fill(0)
+                        onResult(AppError.Unauthorized)
+                        return@launch
+                    }
                     val accId = session.profile.id
                     if (wipePreviousIfDifferent && prevId != null && prevId != accId) {
                         pinLock.clearAccountKeys(prevId)
@@ -615,6 +659,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             onResult(AppError.Validation("ابتدا حساب کاربری محلی را بسازید یا وارد شوید."))
             return
         }
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val existingDbFile = LocketDatabase.databaseFileForAccount(getApplication(), accId)
             val dbKey = activeDbKey ?: pinLock.unwrapDatabaseKeyWithDek(accId, dek) ?: run {
@@ -638,9 +683,18 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                         pinLock.storeRecoveryWrappedKeys(accId, rk, dek, dbKey)
                         pendingRecoveryForWrap = null
                     }
+                    if (!isCurrentGeneration(generation)) {
+                        onResult(AppError.Unauthorized)
+                        return@launch
+                    }
                     activeDbKey = dbKey
                     try {
                         container.openEncryptedDatabase(dbKey, accId)
+                        if (!isCurrentGeneration(generation)) {
+                            container.closeAndLockDatabase()
+                            onResult(AppError.Unauthorized)
+                            return@launch
+                        }
                         container.accountingRepository?.ensureDefaultCategories(accId)
                         container.syncEngine.refreshStatus(accId)
                     } catch (t: Throwable) {
@@ -667,6 +721,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     // ---- Unlock & Biometric ----
 
     fun unlockWithPin(pin: String, onResult: (Boolean, String?) -> Unit) {
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val accId = settings.value.activeAccountId
             if (accId == null) {
@@ -676,7 +731,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             when (val res = pinLock.unlockKeysWithPin(accId, pin)) {
                 is AppResult.Ok -> {
                     val devId = settings.value.activeDeviceId
-                    val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey)
+                    val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey, generation)
                     if (opened) {
                         onResult(true, null)
                         checkDeviceRevocationInBackground(accId, devId)
@@ -747,11 +802,12 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
 
     fun unlockWithBiometricCipher(authenticatedCipher: Cipher, onResult: (Boolean, String?) -> Unit) {
         val accId = settings.value.activeAccountId ?: return onResult(false, "حساب فعالی یافت نشد.")
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             when (val res = pinLock.finishBiometricUnlock(accId, authenticatedCipher)) {
                 is AppResult.Ok -> {
                     val devId = settings.value.activeDeviceId
-                    val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey)
+                    val opened = openUnlockedSession(accId, res.value.accountDek, res.value.databaseKey, generation)
                     if (opened) {
                         onResult(true, null)
                         checkDeviceRevocationInBackground(accId, devId)
@@ -770,7 +826,17 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun openUnlockedSession(accountId: String, dek: ByteArray, dbKey: ByteArray): Boolean {
+    private suspend fun openUnlockedSession(
+        accountId: String,
+        dek: ByteArray,
+        dbKey: ByteArray,
+        generation: Long = sessionGeneration
+    ): Boolean {
+        if (!isCurrentGeneration(generation)) {
+            dek.fill(0)
+            dbKey.fill(0)
+            return false
+        }
         return try {
             _activeDek.value = dek
             activeDbKey = dbKey
@@ -793,7 +859,19 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db) }
             drainLockedSmsSpool(accountId)
             refreshProfileAndAdminState()
-            _gate.value = AppGateState.UNLOCKED
+            // Final commit under the session lock: if lockNow() ran while
+            // the DB was opening, do not resurrect the session.
+            val committed = commitIfCurrent(generation) {
+                _activeDek.value = dek
+                activeDbKey = dbKey
+                _gate.value = AppGateState.UNLOCKED
+            }
+            if (!committed) {
+                dek.fill(0)
+                dbKey.fill(0)
+                container.closeAndLockDatabase()
+                return false
+            }
             true
         } catch (t: Throwable) {
             SafeLogger.e("LocketVM", "Failed to open encrypted DB session", t.javaClass.simpleName)
@@ -842,6 +920,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         newPin: String,
         onResult: (AppError?) -> Unit
     ) {
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             val accId = settings.value.activeAccountId
             if (accId == null) {
@@ -866,7 +945,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             pinLock.storeDekWrappedDatabaseKey(accId, keys.accountDek, keys.databaseKey)
-            val opened = openUnlockedSession(accId, keys.accountDek, keys.databaseKey)
+            val opened = openUnlockedSession(accId, keys.accountDek, keys.databaseKey, generation)
             if (opened) {
                 emitToast("قفل با کلید بازیابی باز شد و پین جدید ثبت گردید.")
                 onResult(null)
@@ -898,10 +977,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun wipeLocalAccountAndReset() {
         val accId = settings.value.activeAccountId
         viewModelScope.launch(Dispatchers.IO) {
-            _activeDek.value?.fill(0)
-            _activeDek.value = null
-            activeDbKey?.fill(0)
-            activeDbKey = null
+            synchronized(sessionLock) {
+                sessionGeneration++
+                _activeDek.value?.fill(0)
+                _activeDek.value = null
+                activeDbKey?.fill(0)
+                activeDbKey = null
+            }
             pendingRecoveryForWrap = null
             container.closeAndLockDatabase()
             container.lockedSmsSpool.clear()
@@ -1192,10 +1274,16 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         accountAdminActions.changePassword(current, next, onDone)
 
     fun resetPasswordWithRecoveryKey(email: String, recoveryKey: String, newPassword: String, onDone: (AppError?) -> Unit) {
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             when (val res = container.authPort.resetPasswordWithRecoveryKey(email, recoveryKey, newPassword)) {
                 is AppResult.Ok -> {
                     val s = res.value
+                    if (!isCurrentGeneration(generation)) {
+                        s.dek.fill(0)
+                        onDone(AppError.Unauthorized)
+                        return@launch
+                    }
                     _activeDek.value = s.dek
                     _profile.value = s.profile
                     // Keep the existing encrypted DB locked until user chooses a new PIN wrapping if needed
@@ -1225,6 +1313,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             onDone(AppError.Validation("پین جدید باید دقیقاً ۴ یا ۶ رقم باشد."))
             return
         }
+        val generation = sessionGeneration
         viewModelScope.launch(Dispatchers.IO) {
             when (val res = container.authPort.resetPasswordWithRecoveryKey(email, recoveryKey, newPassword)) {
                 is AppResult.Err -> onDone(res.error)
@@ -1280,7 +1369,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                             setupStepIndex = 5
                         )
                     }
-                    val opened = openUnlockedSession(accId, session.dek, dbKey)
+                    val opened = openUnlockedSession(accId, session.dek, dbKey, generation)
                     if (opened) {
                         container.accountingRepository?.ensureDefaultCategories(accId)
                         emitToast("رمز عبور و پین جدید ثبت شد و پایگاه‌داده باز گردید.")
@@ -1303,6 +1392,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
      * connectivity check instead of a hardcoded "on Wi-Fi".
      */
     private suspend fun runSyncCycle(force: Boolean) {
+        val generation = sessionGeneration
         val accId = settings.value.activeAccountId ?: return
         val devId = settings.value.activeDeviceId ?: "local"
         // Copy DEK so lockNow() zeroing _activeDek cannot corrupt an in-flight sync operation.
@@ -1359,7 +1449,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 append(".")
             }
             // Automatic cycles stay silent; the manual button reports.
-            if (force) emitToast(msg)
+            // A cycle that outlived a lock does not report into the
+            // locked/new session.
+            if (force && isCurrentGeneration(generation)) emitToast(msg)
         } finally {
             dek.fill(0)
         }
@@ -1391,11 +1483,14 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun exportEncryptedBackup(passphrase: String, onDone: (String?, AppError?) -> Unit) {
+        val generation = sessionGeneration
         val accId = settings.value.activeAccountId ?: return
-        val dek = _activeDek.value ?: return
-        val db = container.database ?: return
+        // Copy: lockNow() zeroes the live DEK in place.
+        val dek = _activeDek.value?.copyOf() ?: return
+        val db = container.database ?: run { dek.fill(0); return }
         val displayName = _profile.value?.displayName.orEmpty()
         viewModelScope.launch(Dispatchers.IO) {
+          try {
             // H-05: a record that fails to decrypt aborts the export loudly.
             val payload = try {
                 EncryptedBackupManager.buildFullDatabasePayload(db, accId, dek)
@@ -1407,9 +1502,14 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 EncryptedBackupManager.exportEncrypted(payload, passphrase, displayName)
             }
             when (res) {
-                is AppResult.Ok -> onDone(res.value, null)
+                is AppResult.Ok ->
+                    if (isCurrentGeneration(generation)) onDone(res.value, null)
+                    else onDone(null, AppError.Unauthorized)
                 is AppResult.Err -> onDone(null, res.error)
             }
+          } finally {
+            dek.fill(0)
+          }
         }
     }
 
@@ -1425,15 +1525,25 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun restoreBackup(text: String, passphrase: String, onDone: (AppError?) -> Unit) {
+        val generation = sessionGeneration
         val accId = settings.value.activeAccountId ?: return
-        val dek = _activeDek.value ?: return
-        val db = container.database ?: return
+        val dek = _activeDek.value?.copyOf() ?: return
+        val db = container.database ?: run { dek.fill(0); return }
         viewModelScope.launch(Dispatchers.IO) {
+          try {
+            if (!isCurrentGeneration(generation)) {
+                onDone(AppError.Unauthorized)
+                return@launch
+            }
             val res = kotlinx.coroutines.withContext(Dispatchers.Default) {
                 EncryptedBackupManager.decryptAndPreview(text, passphrase)
             }
             when (res) {
                 is AppResult.Ok -> {
+                    if (!isCurrentGeneration(generation)) {
+                        onDone(AppError.Unauthorized)
+                        return@launch
+                    }
                     try {
                         // H-06: enqueue applied rows for sync and reschedule
                         // alarms from the restored reminders.
@@ -1455,6 +1565,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 is AppResult.Err -> onDone(res.error)
             }
+          } finally {
+            dek.fill(0)
+          }
         }
     }
 
@@ -1464,10 +1577,13 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             container.authPort.signOut(accId, devId)
             pinLock.clearAccountKeys(accId)
-            _activeDek.value?.fill(0)
-            _activeDek.value = null
-            activeDbKey?.fill(0)
-            activeDbKey = null
+            synchronized(sessionLock) {
+                sessionGeneration++
+                _activeDek.value?.fill(0)
+                _activeDek.value = null
+                activeDbKey?.fill(0)
+                activeDbKey = null
+            }
             container.closeAndLockDatabase()
             _profile.value = null
             settingsStore.update { it.copy(activeAccountId = null, activeDeviceId = null, setupCompleted = false, setupStepIndex = 1) }

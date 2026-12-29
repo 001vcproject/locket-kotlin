@@ -44,6 +44,25 @@ object CryptoEngine {
     private const val GCM_IV_BYTES = 12
     private const val KEY_BYTES = 32
     const val DEFAULT_KDF_ITERATIONS = 120_000
+
+    /**
+     * Hard bounds for every PBKDF2 parameter set, including values read
+     * back from the server, a backup file, or local prefs. Without them a
+     * tampered/hostile iteration count is either a downgrade (tiny count)
+     * or a CPU DoS on unlock/sign-in (huge count), and a giant salt is a
+     * memory sink. No legitimate writer exceeds [DEFAULT_KDF_ITERATIONS]
+     * by much; the floor stays at 1_000 only so legacy/test wraps at that
+     * level still unwrap — production writers use >= 60_000.
+     */
+    const val MIN_KDF_ITERATIONS = 1_000
+    const val MAX_KDF_ITERATIONS = 2_000_000
+    const val MIN_KDF_SALT_BYTES = 8
+    const val MAX_KDF_SALT_BYTES = 64
+    const val MAX_KDF_SECRET_CHARS = 4_096
+
+    fun isKdfParamsInBounds(iterations: Int, saltBytes: Int? = null): Boolean =
+        iterations in MIN_KDF_ITERATIONS..MAX_KDF_ITERATIONS &&
+            (saltBytes == null || saltBytes in MIN_KDF_SALT_BYTES..MAX_KDF_SALT_BYTES)
     private val secureRandom = SecureRandom()
 
     private val RECOVERY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -72,6 +91,10 @@ object CryptoEngine {
 
     /** Derives a 256-bit key using PBKDF2-HMAC-SHA256 over UTF-8 bytes (supports Persian passwords). */
     fun deriveKey(secret: String, salt: ByteArray, iterations: Int = DEFAULT_KDF_ITERATIONS): ByteArray {
+        require(isKdfParamsInBounds(iterations, salt.size)) {
+            "KDF parameters out of bounds"
+        }
+        require(secret.length <= MAX_KDF_SECRET_CHARS) { "KDF secret too long" }
         // PBKDF2WithHmacSHA256 takes CharArray; normalize non-ASCII consistently via UTF-8 hex-free bytes
         val utf8Bytes = secret.toByteArray(StandardCharsets.UTF_8)
         val charEncoded = CharArray(utf8Bytes.size) { (utf8Bytes[it].toInt() and 0xFF).toChar() }
@@ -209,6 +232,11 @@ object CryptoEngine {
     ): AppResult<ByteArray> {
         val salt = runCatching { b64Decode(wrapped.saltBase64) }.getOrNull()
             ?: return AppResult.Err(AppError.EncryptionFailed)
+        if (!isKdfParamsInBounds(wrapped.iterations, salt.size) ||
+            secret.length > MAX_KDF_SECRET_CHARS
+        ) {
+            return AppResult.Err(AppError.EncryptionFailed)
+        }
         val kek = deriveKey(secret, salt, wrapped.iterations)
         return try {
             decryptAesGcm(

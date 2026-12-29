@@ -386,7 +386,10 @@ class Stage3CrossDeviceTest {
                             iterations = p.getInt("password_kdf_iterations")
                         )
                         serverKeyVersion = p.getInt("key_version")
-                        SupabaseTransport.Response(204, "")
+                        SupabaseTransport.Response(
+                            200,
+                            JSONArray().put(JSONObject().put("account_id", uid)).toString()
+                        )
                     }
                     method == "PUT" && url.endsWith("/auth/v1/user") -> {
                         userPutCount++

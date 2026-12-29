@@ -86,6 +86,9 @@ object EncryptedBackupManager {
         if (passphrase.length < 6) {
             return AppResult.Err(AppError.Validation("رمز فایل پشتیبان باید حداقل ۶ نویسه باشد."))
         }
+        if (!CryptoEngine.isKdfParamsInBounds(kdfIterations)) {
+            return AppResult.Err(AppError.Validation("پارامترهای رمزنگاری پشتیبان نامعتبر است."))
+        }
         val sanitized = stripForbiddenKeys(JSONObject(contentJson.toString()))
         val envelope = JSONObject().apply {
             put("formatVersion", BACKUP_FORMAT_VERSION)
@@ -134,6 +137,11 @@ object EncryptedBackupManager {
         val salt = runCatching { CryptoEngine.b64Decode(fileObj.getString("salt")) }.getOrNull()
             ?: return AppResult.Err(AppError.BackupError("ساختار فایل پشتیبان آسیب دیده است."))
         val iterations = fileObj.optInt("iterations", 80_000)
+        if (!CryptoEngine.isKdfParamsInBounds(iterations, salt.size)) {
+            // A crafted backup file must not downgrade the KDF or hang
+            // the app deriving with an absurd iteration count.
+            return AppResult.Err(AppError.BackupError("ساختار فایل پشتیبان آسیب دیده است."))
+        }
         val iv = fileObj.optString("iv")
         val ct = fileObj.optString("ciphertext")
         val key = CryptoEngine.deriveKey(passphrase, salt, iterations)
@@ -174,6 +182,23 @@ object EncryptedBackupManager {
      * envelope so restore works across fresh accounts or devices with a different DEK.
      */
     suspend fun buildFullDatabasePayload(
+        db: LocketDatabase,
+        accountId: String,
+        dek: ByteArray
+    ): JSONObject {
+        // Work on a private copy: the caller passes the live session DEK,
+        // which lockNow() zeroes in place. Without the copy, locking
+        // mid-export corrupted the in-flight backup (decrypt failures /
+        // silently wrong ciphertext); the copy is zeroed when done.
+        val dekCopy = dek.copyOf()
+        return try {
+            buildFullDatabasePayloadInternal(db, accountId, dekCopy)
+        } finally {
+            dekCopy.fill(0)
+        }
+    }
+
+    private suspend fun buildFullDatabasePayloadInternal(
         db: LocketDatabase,
         accountId: String,
         dek: ByteArray
@@ -330,6 +355,27 @@ object EncryptedBackupManager {
      * Backups in format v2 without the newer arrays still restore.
      */
     suspend fun restoreFullDatabasePayload(
+        db: LocketDatabase,
+        accountId: String,
+        dek: ByteArray,
+        data: JSONObject,
+        onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
+        afterRestore: (suspend () -> Unit)? = null
+    ): BackupRestoreSummary {
+        // Private DEK copy, zeroed afterwards — see buildFullDatabasePayload.
+        // A lock mid-restore must not zero the key under the transaction
+        // and re-encrypt restored secrets under a zeroed key.
+        val dekCopy = dek.copyOf()
+        return try {
+            restoreFullDatabasePayloadInternal(
+                db, accountId, dekCopy, data, onRecordChanged, afterRestore
+            )
+        } finally {
+            dekCopy.fill(0)
+        }
+    }
+
+    private suspend fun restoreFullDatabasePayloadInternal(
         db: LocketDatabase,
         accountId: String,
         dek: ByteArray,

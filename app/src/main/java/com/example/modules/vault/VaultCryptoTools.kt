@@ -14,11 +14,20 @@ enum class TotpAlgorithm(val hmacName: String) {
     SHA512("HmacSHA512");
 
     companion object {
-        fun fromString(raw: String?): TotpAlgorithm = when (raw?.uppercase()?.replace("-", "")) {
-            "SHA256" -> SHA256
-            "SHA512" -> SHA512
-            else -> SHA1
-        }
+        /**
+         * Parses an algorithm name. Absent/blank means the otpauth default
+         * (SHA1); a present-but-unknown value (e.g. MD5, SHA384) returns
+         * null so callers REJECT it instead of silently generating SHA1
+         * codes that will never match the issuer.
+         */
+        fun fromString(raw: String?): TotpAlgorithm? =
+            when (raw?.trim()?.uppercase()?.replace("-", "")?.replace("_", "")) {
+                null, "" -> SHA1
+                "SHA1" -> SHA1
+                "SHA256" -> SHA256
+                "SHA512" -> SHA512
+                else -> null
+            }
     }
 }
 
@@ -38,6 +47,16 @@ data class TotpConfig(
 object TotpEngine {
 
     private const val BASE32_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+    /**
+     * Minimum decoded secret size: 10 bytes (80 bits, a 16-char Base32
+     * secret — the smallest issuers commonly provision). Shorter secrets
+     * are brute-forceable and almost always a truncated paste.
+     */
+    const val MIN_SECRET_BYTES: Int = 10
+
+    fun isSecretLongEnough(secretBase32: String): Boolean =
+        (decodeBase32(secretBase32)?.size ?: 0) >= MIN_SECRET_BYTES
 
     fun decodeBase32(input: String): ByteArray? {
         val cleaned = input.uppercase().replace(Regex("[\\s\\-=]"), "")
@@ -71,6 +90,12 @@ object TotpEngine {
         }
         val key = decodeBase32(config.secretBase32)
             ?: return AppResult.Err(AppError.Validation("کلید Base32 نامعتبر است."))
+        if (key.size < MIN_SECRET_BYTES) {
+            key.fill(0)
+            return AppResult.Err(
+                AppError.Validation("کلید مخفی TOTP بیش از حد کوتاه است (حداقل ۱۶ نویسه Base32).")
+            )
+        }
         return try {
             val counter = epochSeconds / config.periodSeconds.toLong()
             val counterBytes = ByteBuffer.allocate(8).putLong(counter).array()
@@ -109,11 +134,19 @@ object TotpEngine {
             if (decodeBase32(secret) == null) {
                 return AppResult.Err(AppError.Validation("کلید مخفی داخل لینک نامعتبر است."))
             }
+            if (!isSecretLongEnough(secret)) {
+                return AppResult.Err(
+                    AppError.Validation("کلید مخفی داخل لینک بیش از حد کوتاه است.")
+                )
+            }
             val rawLabel = uri.path?.removePrefix("/").orEmpty()
             val issuerParam = uri.getQueryParameter("issuer").orEmpty()
             val issuer = issuerParam.ifBlank { if (rawLabel.contains(":")) rawLabel.substringBefore(":") else "" }
             val label = if (rawLabel.contains(":")) rawLabel.substringAfter(":").trim() else rawLabel
             val algorithm = TotpAlgorithm.fromString(uri.getQueryParameter("algorithm"))
+                ?: return AppResult.Err(
+                    AppError.Validation("الگوریتم کد یک‌بارمصرف در لینک پشتیبانی نمی‌شود.")
+                )
             val digits = uri.getQueryParameter("digits")?.toIntOrNull() ?: 6
             val period = uri.getQueryParameter("period")?.toIntOrNull() ?: 30
             if (digits != 6 && digits != 8) {
@@ -158,20 +191,32 @@ object PasswordGenerator {
         excludeAmbiguous: Boolean = true
     ): String {
         val safeLen = length.coerceIn(8, 32)
-        val pool = buildString {
-            if (useUpper) append(UPPER)
-            if (useLower) append(LOWER)
-            if (useDigits) append(DIGITS)
-            if (useSymbols) append(SYMBOLS)
-        }.let { raw ->
-            val base = raw.ifEmpty { LOWER + DIGITS }
-            if (excludeAmbiguous) base.filterNot { it in AMBIGUOUS }.ifEmpty { base } else base
+        fun cleaned(raw: String): String =
+            if (excludeAmbiguous) raw.filterNot { it in AMBIGUOUS }.ifEmpty { raw } else raw
+        // Every SELECTED class is guaranteed to appear at least once:
+        // sampling the pooled alphabet alone could (and eventually did)
+        // produce e.g. a 16-char password with no digit/symbol, which
+        // sites requiring those classes then reject.
+        val classes = buildList {
+            if (useUpper) add(cleaned(UPPER))
+            if (useLower) add(cleaned(LOWER))
+            if (useDigits) add(cleaned(DIGITS))
+            if (useSymbols) add(cleaned(SYMBOLS))
+        }.ifEmpty { listOf(cleaned(LOWER), cleaned(DIGITS)) }
+        val pool = classes.joinToString("")
+        val chars = ArrayList<Char>(safeLen)
+        // One guaranteed char per selected class (safeLen >= 8 > 4 classes).
+        classes.forEach { cls -> chars.add(cls[csprng.nextInt(cls.length)]) }
+        while (chars.size < safeLen) {
+            chars.add(pool[csprng.nextInt(pool.length)])
         }
-        return buildString(safeLen) {
-            repeat(safeLen) {
-                append(pool[csprng.nextInt(pool.length)])
-            }
+        // Fisher-Yates with the CSPRNG so guaranteed chars are not
+        // predictably positioned at the front.
+        for (i in chars.lastIndex downTo 1) {
+            val j = csprng.nextInt(i + 1)
+            val tmp = chars[i]; chars[i] = chars[j]; chars[j] = tmp
         }
+        return chars.joinToString("")
     }
 
     fun evaluateStrength(password: String): PasswordStrength {

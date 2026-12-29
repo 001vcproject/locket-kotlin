@@ -329,6 +329,43 @@ interface SyncDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOutboxItem(item: SyncOutboxEntity)
 
+    /**
+     * Version-guarded outbox upsert (single atomic statement, no
+     * check-then-write race): an older/equal-but-older-timestamp envelope
+     * can never overwrite a newer queued one. Without this, a slow
+     * re-enqueue of a stale snapshot (e.g. seed-all racing a fresh edit)
+     * silently replaced the newer ciphertext in the outbox and the edit
+     * never reached the server. INSERT..SELECT..WHERE NOT EXISTS is used
+     * instead of ON CONFLICT DO UPDATE so it also works on the older
+     * SQLite versions shipped with minSdk devices / Robolectric.
+     */
+    @Query(
+        """INSERT OR REPLACE INTO sync_outbox
+           (accountId, recordType, recordId, ciphertextBase64, ivBase64,
+            version, updatedAt, deleted, originDeviceId, enqueuedAt)
+           SELECT :accountId, :recordType, :recordId, :ciphertextBase64, :ivBase64,
+                  :version, :updatedAt, :deleted, :originDeviceId, :enqueuedAt
+           WHERE NOT EXISTS (
+               SELECT 1 FROM sync_outbox
+               WHERE accountId = :accountId AND recordType = :recordType
+                 AND recordId = :recordId
+                 AND (version > :version
+                      OR (version = :version AND updatedAt > :updatedAt))
+           )"""
+    )
+    suspend fun upsertOutboxItemIfNewer(
+        accountId: String,
+        recordType: String,
+        recordId: String,
+        ciphertextBase64: String,
+        ivBase64: String,
+        version: Long,
+        updatedAt: Long,
+        deleted: Boolean,
+        originDeviceId: String,
+        enqueuedAt: Long
+    )
+
     @Query("DELETE FROM sync_outbox WHERE accountId = :accountId AND recordType = :recordType AND recordId = :recordId")
     suspend fun deleteOutboxItem(accountId: String, recordType: String, recordId: String)
 

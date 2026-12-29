@@ -577,7 +577,14 @@ class SyncRecordApplier(
                 )
                 true
             }
-            else -> false
+            // Unknown type must NOT return false-as-applied: the page
+            // applier counts a non-throwing record as succeeded and would
+            // advance the cursor past it, silently dropping data written
+            // by a newer app version. Throwing routes it to quarantine
+            // with the cursor clamped before its seq.
+            else -> throw IllegalArgumentException(
+                "Unknown sync record type: ${record.recordType}"
+            )
         }
     }
 

@@ -28,7 +28,10 @@ data class SpooledSmsItem(
  */
 class LockedSmsSpool(
     private val spoolDir: File,
-    private val keystore: KeystoreProvider
+    private val keystore: KeystoreProvider,
+    private val maxEntries: Int = MAX_ENTRIES,
+    private val ttlMillis: Long = TTL_MILLIS,
+    private val nowMillis: () -> Long = { System.currentTimeMillis() }
 ) {
     constructor(context: Context, keystore: KeystoreProvider) :
         this(File(context.filesDir, "locked_sms_spool"), keystore)
@@ -50,7 +53,22 @@ class LockedSmsSpool(
             SafeLogger.w("LockedSmsSpool", "Rejected OTP payload from encrypted spool")
             return null
         }
+        if (input.body.length > MAX_BODY_CHARS || input.sender.length > MAX_SENDER_CHARS) {
+            SafeLogger.w("LockedSmsSpool", "Rejected oversized spool payload")
+            return null
+        }
         return synchronized(lock) {
+            val now = nowMillis()
+            val entries = pruneExpiredLocked(readArrayLocked(), now)
+            // Hard cap: a flood of (spoofed) SMS while locked must not
+            // grow the spool without bound / fill the disk. When full,
+            // reject the NEW entry and keep the already-queued ones
+            // (earliest real transactions) instead of evicting them.
+            if (entries.length() >= maxEntries) {
+                if (entries.length() > 0) writeAtomicLocked(entries.toString())
+                SafeLogger.w("LockedSmsSpool", "Spool full; rejecting new entry")
+                return null
+            }
             val id = UUID.randomUUID().toString()
             val json = JSONObject()
                 .put("sender", input.sender)
@@ -61,12 +79,14 @@ class LockedSmsSpool(
             val encrypted = keystore.encryptWithDeviceKey(json)
             json.fill(0)
 
-            val entries = readArrayLocked()
             entries.put(
                 JSONObject()
                     .put("id", id)
                     .put("ct", encrypted.ciphertextBase64)
                     .put("iv", encrypted.ivBase64)
+                    // Plaintext enqueue timestamp (no content) so TTL
+                    // pruning never needs to decrypt first.
+                    .put("enqueuedAt", now)
             )
             writeAtomicLocked(entries.toString())
             id
@@ -74,7 +94,13 @@ class LockedSmsSpool(
     }
 
     fun pendingCount(): Int = synchronized(lock) {
-        if (!spoolFile.exists()) 0 else readArrayLocked().length()
+        if (!spoolFile.exists()) {
+            0
+        } else {
+            val pruned = pruneExpiredLocked(readArrayLocked(), nowMillis())
+            persistPrunedLocked(pruned)
+            pruned.length()
+        }
     }
 
     /**
@@ -83,7 +109,8 @@ class LockedSmsSpool(
      */
     fun peekAll(): List<SpooledSmsItem> = synchronized(lock) {
         if (!spoolFile.exists()) return emptyList()
-        val entries = readArrayLocked()
+        val entries = pruneExpiredLocked(readArrayLocked(), nowMillis())
+        persistPrunedLocked(entries)
         val results = mutableListOf<SpooledSmsItem>()
         for (i in 0 until entries.length()) {
             val obj = entries.optJSONObject(i) ?: continue
@@ -151,6 +178,34 @@ class LockedSmsSpool(
         shredFileLocked()
     }
 
+    /**
+     * Drops entries older than the TTL. Legacy entries without an
+     * `enqueuedAt` fall back to the spool file's mtime, so a spool left
+     * untouched past the TTL still expires instead of living forever.
+     */
+    private fun pruneExpiredLocked(entries: JSONArray, now: Long): JSONArray {
+        val legacyTs = runCatching { spoolFile.lastModified() }.getOrDefault(now)
+        val kept = JSONArray()
+        for (i in 0 until entries.length()) {
+            val obj = entries.optJSONObject(i) ?: continue
+            val enqueuedAt = if (obj.has("enqueuedAt")) obj.optLong("enqueuedAt", now) else legacyTs
+            if (now - enqueuedAt <= ttlMillis) kept.put(obj)
+        }
+        return kept
+    }
+
+    private fun persistPrunedLocked(entries: JSONArray) {
+        // Only rewrite when pruning actually removed something; callers
+        // compare against the on-disk length via a fresh read would race
+        // the lock, so track by re-reading under the same lock is safe
+        // but wasteful — instead always persist the pruned set when the
+        // file exists and differs in length from what is on disk.
+        if (!spoolFile.exists()) return
+        val onDisk = readArrayLocked()
+        if (onDisk.length() == entries.length()) return
+        if (entries.length() == 0) shredFileLocked() else writeAtomicLocked(entries.toString())
+    }
+
     private fun readArrayLocked(): JSONArray {
         val f = spoolFile
         if (!f.exists()) return JSONArray()
@@ -191,5 +246,16 @@ class LockedSmsSpool(
         }
         val tmp = File(spoolDir, "pending_encrypted_sms_v1.json.tmp")
         if (tmp.exists()) runCatching { tmp.delete() }
+    }
+
+    companion object {
+        /** Max queued SMS while locked; far above any real locked period. */
+        const val MAX_ENTRIES: Int = 500
+
+        /** Entries not drained within 90 days (the import window) expire. */
+        const val TTL_MILLIS: Long = 90L * 24 * 60 * 60 * 1000
+
+        const val MAX_BODY_CHARS: Int = 64 * 1024
+        const val MAX_SENDER_CHARS: Int = 256
     }
 }

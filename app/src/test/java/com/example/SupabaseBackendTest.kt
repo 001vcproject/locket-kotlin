@@ -29,7 +29,12 @@ class SupabaseBackendTest {
         }
     }
 
-    private data class Call(val method: String, val url: String, val body: String?)
+    private data class Call(
+        val method: String,
+        val url: String,
+        val body: String?,
+        val headers: Map<String, String> = emptyMap()
+    )
 
     private class FakeTransport(
         val handler: (Call) -> SupabaseTransport.Response
@@ -41,7 +46,7 @@ class SupabaseBackendTest {
             headers: Map<String, String>,
             body: String?
         ): SupabaseTransport.Response {
-            val call = Call(method, url, body)
+            val call = Call(method, url, body, headers)
             calls.add(call)
             return handler(call)
         }
@@ -92,7 +97,10 @@ class SupabaseBackendTest {
                 call.url.contains("/rest/v1/profiles") ->
                     SupabaseTransport.Response(200, profileBody())
                 call.url.contains("/rest/v1/key_wraps") ->
-                    SupabaseTransport.Response(201, "")
+                    SupabaseTransport.Response(
+                        201,
+                        JSONArray().put(JSONObject().put("account_id", uid)).toString()
+                    )
                 else -> SupabaseTransport.Response(404, "{}")
             }
         }
@@ -110,6 +118,8 @@ class SupabaseBackendTest {
         assertTrue(row.getString("password_wrap_iv").isNotBlank())
         assertTrue(row.getString("recovery_wrap_iv").isNotBlank())
         assertFalse(wrapCall.body!!.contains("password-123"))
+        // Registration wrap insert is insert-only, never an upsert.
+        assertEquals("return=representation", wrapCall.headers["Prefer"])
         assertNotNull(store.value)
         assertTrue(store.value!!.contains("refresh-token"))
     }

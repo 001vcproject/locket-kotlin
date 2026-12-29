@@ -48,12 +48,47 @@ class SenderApprovalAndReconciliationTest {
     }
 
     @Test
-    fun `exact same bank sender auto approves unless bank was rejected`() {
+    fun `exact same bank sender auto approves only with tail or bank name evidence`() {
         val approved = listOf(sender("MELLAT", "mellat", "APPROVED"))
-        assertEquals(SenderDecision.AUTO_APPROVE, SenderApprovalEngine.evaluateNewSender("BANKMELLAT", "mellat", approved))
+        // Bare exact sender-name match is no longer enough.
+        assertEquals(SenderDecision.PENDING, SenderApprovalEngine.evaluateNewSender("BANKMELLAT", "mellat", approved))
+        // Bank name in the body corroborates.
+        assertEquals(
+            SenderDecision.AUTO_APPROVE,
+            SenderApprovalEngine.evaluateNewSender(
+                "BANKMELLAT", "mellat", approved,
+                messageBody = "بانک ملت\nواریز ۱۰۰٬۰۰۰ ریال"
+            )
+        )
+        // Known account tail corroborates even without the bank name.
+        assertEquals(
+            SenderDecision.AUTO_APPROVE,
+            SenderApprovalEngine.evaluateNewSender(
+                "BANKMELLAT", "mellat", approved,
+                messageBody = "واریز ۱۰۰٬۰۰۰ ریال",
+                maskedTail = "1234",
+                knownTailsForBank = setOf("1234")
+            )
+        )
+        // Unknown tail does not.
+        assertEquals(
+            SenderDecision.PENDING,
+            SenderApprovalEngine.evaluateNewSender(
+                "BANKMELLAT", "mellat", approved,
+                messageBody = "واریز ۱۰۰٬۰۰۰ ریال",
+                maskedTail = "9999",
+                knownTailsForBank = setOf("1234")
+            )
+        )
 
         val rejected = listOf(sender("MELLAT", "mellat", "REJECTED"))
-        assertEquals(SenderDecision.PENDING, SenderApprovalEngine.evaluateNewSender("BANKMELLAT", "mellat", rejected))
+        assertEquals(
+            SenderDecision.PENDING,
+            SenderApprovalEngine.evaluateNewSender(
+                "BANKMELLAT", "mellat", rejected,
+                messageBody = "بانک ملت\nواریز"
+            )
+        )
     }
 
     @Test

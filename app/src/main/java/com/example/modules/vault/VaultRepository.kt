@@ -71,11 +71,15 @@ class VaultRepository(
                     .getOrNull() ?: return AppResult.Err(AppError.EncryptionFailed)
             } else null
             val meta = metaStr?.let { runCatching { JSONObject(it) }.getOrNull() }
+            // Unknown stored algorithm: fail loudly instead of silently
+            // generating SHA1 codes that never match the issuer.
+            val algorithm = TotpAlgorithm.fromString(meta?.optString("algorithm"))
+                ?: return AppResult.Err(AppError.EncryptionFailed)
             TotpConfig(
                 secretBase32 = secret,
                 issuer = meta?.optString("issuer").orEmpty(),
                 label = entity.usernameOrLabel,
-                algorithm = TotpAlgorithm.fromString(meta?.optString("algorithm")),
+                algorithm = algorithm,
                 digits = meta?.optInt("digits", 6) ?: 6,
                 periodSeconds = meta?.optInt("period", 30) ?: 30
             )
@@ -105,6 +109,11 @@ class VaultRepository(
         }
         if (itemKind == "TOTP" && TotpEngine.decodeBase32(secret) == null) {
             return AppResult.Err(AppError.Validation("کلید TOTP باید در قالب Base32 معتبر باشد."))
+        }
+        if (itemKind == "TOTP" && !TotpEngine.isSecretLongEnough(secret)) {
+            return AppResult.Err(
+                AppError.Validation("کلید TOTP بیش از حد کوتاه است (حداقل ۱۶ نویسه Base32).")
+            )
         }
 
         val now = System.currentTimeMillis()
@@ -179,8 +188,12 @@ class VaultRepository(
     }
 
     /**
-     * Copies a secret using Android sensitive-clipboard protection and clears the clipboard
-     * after [clearAfterSeconds] WITHOUT reading clipboard content in the background (T13).
+     * Copies a secret using Android sensitive-clipboard protection and,
+     * after [clearAfterSeconds], clears the clipboard ONLY if it still
+     * holds exactly this secret. Previously it cleared unconditionally,
+     * wiping whatever the user had copied since. If the current clip
+     * cannot be read (background restrictions) or differs, it is left
+     * untouched — never destroy the user's newer copy on a guess.
      */
     fun copySecretWithAutoClear(context: Context, label: String, secret: String, clearAfterSeconds: Int) {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -197,13 +210,26 @@ class VaultRepository(
             delay(clearAfterSeconds.coerceIn(10, 60) * 1000L)
             withContext(Dispatchers.Main) {
                 runCatching {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        clipboard.clearPrimaryClip()
-                    } else {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                    val current = clipboard.primaryClip
+                        ?.takeIf { it.itemCount > 0 }
+                        ?.getItemAt(0)
+                        ?.coerceToText(context)
+                        ?.toString()
+                    if (shouldClearClipboard(current, secret)) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            clipboard.clearPrimaryClip()
+                        } else {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                        }
                     }
                 }
             }
         }
+    }
+
+    companion object {
+        /** Clear only when the clipboard still holds exactly [copied]. */
+        fun shouldClearClipboard(currentText: String?, copied: String): Boolean =
+            currentText != null && currentText == copied
     }
 }
