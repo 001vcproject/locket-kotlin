@@ -349,9 +349,11 @@ object EncryptedBackupManager {
      * - default-category ID prefixes are remapped to [accountId] (also in
      *   transaction and suggestion-rule references);
      * - suggestion rules and rejected links are included;
-     * - every applied row is reported to [onRecordChanged] so the caller
-     *   enqueues it for sync, and [afterRestore] runs last so the caller
-     *   reschedules alarms from the restored reminders.
+     * - every applied row is reported to [onRecordChanged] INSIDE the
+     *   restore transaction so the caller enqueues it for sync
+     *   atomically with the restore (Task B), and [afterRestore] runs
+     *   after commit so the caller reschedules alarms from the
+     *   restored reminders.
      * Backups in format v2 without the newer arrays still restore.
      */
     suspend fun restoreFullDatabasePayload(
@@ -834,13 +836,19 @@ object EncryptedBackupManager {
                     rOtherAssets++
                 }
             }
+
+            // Task B (atomic data+outbox): enqueue every applied row
+            // INSIDE the restore transaction, before commit. Previously
+            // this flush ran after commit, so a crash or a missing DEK
+            // between commit and enqueue left restored rows that would
+            // never sync. Now restore + outbox commit or roll back
+            // together; only alarm rescheduling (afterRestore) waits
+            // until after commit.
+            if (onRecordChanged != null) {
+                for (record in appliedRecords) onRecordChanged.invoke(record)
+            }
         }
 
-        // H-06: enqueue applied rows for sync and let the caller reschedule
-        // alarms — both after the restore transaction has committed.
-        if (onRecordChanged != null) {
-            for (record in appliedRecords) onRecordChanged.invoke(record)
-        }
         afterRestore?.invoke()
 
         return BackupRestoreSummary(

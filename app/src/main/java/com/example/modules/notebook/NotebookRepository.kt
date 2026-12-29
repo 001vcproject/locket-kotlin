@@ -104,9 +104,42 @@ class NotebookRepository(
     private val accountingDao: AccountingDao,
     private val alertsDao: AlertsDao,
     private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
-    private val reminderScheduler: ReminderScheduler = NoOpReminderScheduler
+    private val reminderScheduler: ReminderScheduler = NoOpReminderScheduler,
+    /**
+     * Task B: wraps every mutation (data write + sync hook) in one Room
+     * transaction. Production (AppContainer) always passes the open
+     * encrypted database; null is only a DAO-only unit-test seam.
+     */
+    private val database: LocketDatabase? = null,
+    /** Fired once after the outermost mutation transaction commits. */
+    private val onTransactionCommitted: (suspend () -> Unit)? = null
 ) {
     private val paymentMutex = Mutex()
+
+    private suspend fun <T> atomic(block: suspend () -> T): T =
+        runAtomicMutation(database, onTransactionCommitted, block)
+
+    /**
+     * Atomic mutation whose reminder-alarm actions run only AFTER the
+     * transaction commits (Task B): an alarm must never be armed or
+     * cancelled for a write that later rolls back. Scheduler failures
+     * do not fail the committed write; unlock reconcile re-arms alarms.
+     */
+    private suspend fun <T> mutation(
+        block: suspend (afterCommit: MutableList<() -> Unit>) -> T
+    ): T {
+        val afterCommit = mutableListOf<() -> Unit>()
+        val result = atomic { block(afterCommit) }
+        afterCommit.forEach { action ->
+            runCatching { action() }
+                .onFailure {
+                    com.example.core.util.SafeLogger.w(
+                        "Notebook", "Reminder alarm update failed after commit"
+                    )
+                }
+        }
+        return result
+    }
 
     fun observeNotes(accountId: String): Flow<List<NoteEntity>> = notebookDao.observeNotes(accountId)
     fun observeReminders(accountId: String): Flow<List<ReminderEntity>> = notebookDao.observeReminders(accountId)
@@ -155,36 +188,38 @@ class NotebookRepository(
             updatedAt = now,
             version = (existing?.version ?: 0L) + 1L
         )
-        notebookDao.upsertNote(entity)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromNote(entity))
-        return entity
+        return atomic {
+            notebookDao.upsertNote(entity)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromNote(entity))
+            entity
+        }
     }
 
-    suspend fun togglePin(note: NoteEntity) {
+    suspend fun togglePin(note: NoteEntity) = atomic {
         val updated = note.copy(pinned = !note.pinned, updatedAt = System.currentTimeMillis(), version = note.version + 1)
         notebookDao.upsertNote(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
     }
 
-    suspend fun toggleArchive(note: NoteEntity) {
+    suspend fun toggleArchive(note: NoteEntity) = atomic {
         val updated = note.copy(archived = !note.archived, trashed = false, updatedAt = System.currentTimeMillis(), version = note.version + 1)
         notebookDao.upsertNote(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
     }
 
-    suspend fun moveToTrash(note: NoteEntity) {
+    suspend fun moveToTrash(note: NoteEntity) = atomic {
         val updated = note.copy(trashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis(), version = note.version + 1)
         notebookDao.upsertNote(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
     }
 
-    suspend fun restoreFromTrash(note: NoteEntity) {
+    suspend fun restoreFromTrash(note: NoteEntity) = atomic {
         val updated = note.copy(trashed = false, trashedAt = null, updatedAt = System.currentTimeMillis(), version = note.version + 1)
         notebookDao.upsertNote(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromNote(updated))
     }
 
-    suspend fun deleteNoteForever(note: NoteEntity) {
+    suspend fun deleteNoteForever(note: NoteEntity) = atomic {
         // M-04: keep a local tombstone. Hard-deleting the row made an older
         // remote copy look brand-new to the sync applier and resurrected it.
         val now = System.currentTimeMillis()
@@ -244,10 +279,12 @@ class NotebookRepository(
             updatedAt = now,
             version = (existing?.version ?: 0L) + 1L
         )
-        notebookDao.upsertReminder(entity)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(entity))
-        reminderScheduler.schedule(entity)
-        return AppResult.Ok(entity)
+        return mutation { afterCommit ->
+            notebookDao.upsertReminder(entity)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(entity))
+            afterCommit.add { reminderScheduler.schedule(entity) }
+            AppResult.Ok(entity)
+        }
     }
 
     /**
@@ -256,9 +293,10 @@ class NotebookRepository(
      * (the old code set nextTriggerAt = snooze time, so the following fire
      * advanced the recurrence a second time and skipped an occurrence).
      */
-    suspend fun snoozeReminder(reminder: ReminderEntity, minutes: Int): ReminderEntity {
+    suspend fun snoozeReminder(reminder: ReminderEntity, minutes: Int): ReminderEntity =
+        mutation { afterCommit ->
         val current = notebookDao.findReminderById(reminder.id) ?: reminder
-        if (current.completed || current.deleted) return current
+        if (current.completed || current.deleted) return@mutation current
         val now = System.currentTimeMillis()
         val updated = current.copy(
             snoozedUntil = now + minutes * 60_000L,
@@ -268,8 +306,8 @@ class NotebookRepository(
         )
         notebookDao.upsertReminder(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
-        reminderScheduler.schedule(updated)
-        return updated
+        afterCommit.add { reminderScheduler.schedule(updated) }
+        updated
     }
 
     /**
@@ -278,13 +316,14 @@ class NotebookRepository(
      * that was already advanced (alarm fire of the next cycle, double tap,
      * stale UI), this is a no-op instead of skipping another occurrence.
      */
-    suspend fun completeOrAdvanceReminder(reminder: ReminderEntity): ReminderEntity {
+    suspend fun completeOrAdvanceReminder(reminder: ReminderEntity): ReminderEntity =
+        mutation { afterCommit ->
         val current = notebookDao.findReminderById(reminder.id) ?: reminder
-        if (current.completed || current.deleted) return current
+        if (current.completed || current.deleted) return@mutation current
         if (ReminderRecurrence.occurrenceTriggerAt(reminder) <
             ReminderRecurrence.occurrenceTriggerAt(current)
         ) {
-            return current
+            return@mutation current
         }
         val now = System.currentTimeMillis()
         val spec = current.recurrenceSpec()
@@ -299,13 +338,16 @@ class NotebookRepository(
         }
         notebookDao.upsertReminder(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(updated))
-        if (updated.completed) reminderScheduler.cancel(updated.id) else reminderScheduler.schedule(updated)
-        return updated
+        afterCommit.add {
+            if (updated.completed) reminderScheduler.cancel(updated.id)
+            else reminderScheduler.schedule(updated)
+        }
+        updated
     }
 
-    suspend fun deleteReminder(id: String): ReminderEntity? {
+    suspend fun deleteReminder(id: String): ReminderEntity? = mutation { afterCommit ->
         val existing = notebookDao.findReminderById(id)
-        reminderScheduler.cancel(id)
+        afterCommit.add { reminderScheduler.cancel(id) }
         if (existing != null) {
             // M-04: tombstone, not a hard delete (see deleteNoteForever).
             val now = System.currentTimeMillis()
@@ -316,10 +358,10 @@ class NotebookRepository(
             notebookDao.upsertReminder(tombstone)
             onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(tombstone))
         }
-        return existing
+        existing
     }
 
-    suspend fun restoreReminder(snapshot: ReminderEntity) {
+    suspend fun restoreReminder(snapshot: ReminderEntity) = mutation { afterCommit ->
         // M-04: the stored tombstone is one version ahead of the snapshot;
         // the restore must outrank it or other devices reject the undo.
         val storedVersion = notebookDao.findReminderById(snapshot.id)?.version ?: snapshot.version
@@ -330,7 +372,7 @@ class NotebookRepository(
         )
         notebookDao.upsertReminder(restored)
         onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(restored))
-        if (!restored.completed) reminderScheduler.schedule(restored)
+        if (!restored.completed) afterCommit.add { reminderScheduler.schedule(restored) }
     }
 
     /**
@@ -356,15 +398,15 @@ class NotebookRepository(
         checkNumberTail: String? = null,
         note: String = "",
         existing: DebtEntity? = null
-    ): AppResult<DebtEntity> {
-        if (personName.trim().isEmpty()) return AppResult.Err(AppError.Validation("نام شخص را وارد کنید."))
-        if (totalAmountRial <= 0L) return AppResult.Err(AppError.Validation("مبلغ باید بزرگ‌تر از صفر باشد."))
+    ): AppResult<DebtEntity> = mutation { afterCommit ->
+        if (personName.trim().isEmpty()) return@mutation AppResult.Err(AppError.Validation("نام شخص را وارد کنید."))
+        if (totalAmountRial <= 0L) return@mutation AppResult.Err(AppError.Validation("مبلغ باید بزرگ‌تر از صفر باشد."))
         // L-04: cap installment count (360 monthly = 30 years) so a typo
         // cannot create an unbounded schedule/reminder fan-out.
         if (itemKind == "INSTALLMENT_PLAN" &&
             installmentCount !in 1..MAX_INSTALLMENT_COUNT
         ) {
-            return AppResult.Err(
+            return@mutation AppResult.Err(
                 AppError.Validation(
                     "تعداد اقساط باید بین ۱ تا ${PersianFormat.formatInt(MAX_INSTALLMENT_COUNT)} باشد."
                 )
@@ -373,7 +415,7 @@ class NotebookRepository(
         val now = System.currentTimeMillis()
         if (existing != null) {
             if (totalAmountRial < existing.paidAmountRial) {
-                return AppResult.Err(AppError.Validation("مبلغ کل نمی‌تواند کمتر از مبلغ پرداخت‌شده فعلی باشد."))
+                return@mutation AppResult.Err(AppError.Validation("مبلغ کل نمی‌تواند کمتر از مبلغ پرداخت‌شده فعلی باشد."))
             }
             // H-04: editing rebuilds linked reminders via syncLinkedReminders
             // below. The installment schedule itself is preserved once payments
@@ -410,8 +452,8 @@ class NotebookRepository(
             )
             notebookDao.upsertDebt(updatedDebt)
             onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updatedDebt))
-            syncLinkedReminders(updatedDebt)
-            return AppResult.Ok(updatedDebt)
+            syncLinkedRemindersLocked(updatedDebt, afterCommit)
+            return@mutation AppResult.Ok(updatedDebt)
         }
 
         val debtId = UUID.randomUUID().toString()
@@ -469,7 +511,7 @@ class NotebookRepository(
                 )
                 notebookDao.upsertReminder(remEntity)
                 onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(remEntity))
-                reminderScheduler.schedule(remEntity)
+                afterCommit.add { reminderScheduler.schedule(remEntity) }
             }
         } else {
             val dueMillis = JalaliCalendar.toEpochMillis(dueDate, 9, 0, 0)
@@ -492,9 +534,9 @@ class NotebookRepository(
             )
             notebookDao.upsertReminder(remEntity)
             onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(remEntity))
-            reminderScheduler.schedule(remEntity)
+            afterCommit.add { reminderScheduler.schedule(remEntity) }
         }
-        return AppResult.Ok(debt)
+        AppResult.Ok(debt)
     }
 
     /**
@@ -510,17 +552,17 @@ class NotebookRepository(
         installmentIndex: Int? = null,
         paidAt: Long = System.currentTimeMillis(),
         note: String = ""
-    ): AppResult<DebtPaymentEntity> = paymentMutex.withLock {
+    ): AppResult<DebtPaymentEntity> = paymentMutex.withLock { mutation { afterCommit ->
         val debt = notebookDao.findDebtById(debtId)
-            ?: return@withLock AppResult.Err(AppError.Validation("مورد موردنظر یافت نشد."))
+            ?: return@mutation AppResult.Err(AppError.Validation("مورد موردنظر یافت نشد."))
         if (amountRial <= 0L) {
-            return@withLock AppResult.Err(AppError.Validation("مبلغ پرداخت باید بزرگ‌تر از صفر باشد."))
+            return@mutation AppResult.Err(AppError.Validation("مبلغ پرداخت باید بزرگ‌تر از صفر باشد."))
         }
         val activePayments = notebookDao.getActivePaymentsForDebt(debtId)
         val alreadyPaid = activePayments.sumOf { it.amountRial }
         val remaining = (debt.totalAmountRial - alreadyPaid).coerceAtLeast(0L)
         if (amountRial > remaining) {
-            return@withLock AppResult.Err(AppError.Validation("مبلغ واردشده از مانده بدهی بیشتر است."))
+            return@mutation AppResult.Err(AppError.Validation("مبلغ واردشده از مانده بدهی بیشتر است."))
         }
 
         val now = System.currentTimeMillis()
@@ -577,14 +619,14 @@ class NotebookRepository(
             }
         }
         // H-04: completing (or partially paying) completes/rebuilds linked reminders.
-        syncLinkedReminders(updatedDebt)
+        syncLinkedRemindersLocked(updatedDebt, afterCommit)
         AppResult.Ok(payment)
-    }
+    } }
 
     /** Undoes a payment and restores both the debt remaining balance and any linked bank transaction. */
-    suspend fun undoPayment(paymentId: String): AppResult<Unit> = paymentMutex.withLock {
-        val payment = notebookDao.findPaymentById(paymentId) ?: return@withLock AppResult.Ok(Unit)
-        if (payment.undone) return@withLock AppResult.Ok(Unit)
+    suspend fun undoPayment(paymentId: String): AppResult<Unit> = paymentMutex.withLock { mutation { afterCommit ->
+        val payment = notebookDao.findPaymentById(paymentId) ?: return@mutation AppResult.Ok(Unit)
+        if (payment.undone) return@mutation AppResult.Ok(Unit)
         val now = System.currentTimeMillis()
         val undonePayment = payment.copy(undone = true)
         notebookDao.upsertPayment(undonePayment)
@@ -603,7 +645,7 @@ class NotebookRepository(
             notebookDao.upsertDebt(updatedDebt)
             onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updatedDebt))
             // H-04: undo reopens reminders that payment had completed.
-            syncLinkedReminders(updatedDebt)
+            syncLinkedRemindersLocked(updatedDebt, afterCommit)
         }
         payment.linkedTransactionId?.let { txId ->
             accountingDao.findTransactionById(txId)?.let { tx ->
@@ -613,10 +655,10 @@ class NotebookRepository(
             }
         }
         AppResult.Ok(Unit)
-    }
+    } }
 
     /** Deleting a linked debt cleanly frees every linked bank transaction so it can be linked again. */
-    suspend fun deleteDebtAndFreeLinks(debt: DebtEntity) = paymentMutex.withLock {
+    suspend fun deleteDebtAndFreeLinks(debt: DebtEntity) = paymentMutex.withLock { mutation { afterCommit ->
         val now = System.currentTimeMillis()
         val payments = notebookDao.getActivePaymentsForDebt(debt.id)
         for (p in payments) {
@@ -645,10 +687,10 @@ class NotebookRepository(
                 updatedAt = now, version = rem.version + 1
             )
             notebookDao.upsertReminder(tombstone)
-            reminderScheduler.cancel(rem.id)
+            afterCommit.add { reminderScheduler.cancel(rem.id) }
             onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(tombstone))
         }
-    }
+    } }
 
     /**
      * M-05: check actions — cleared (وصول), returned (عودت), bounced
@@ -656,11 +698,12 @@ class NotebookRepository(
      * Illegal transitions are rejected and reported, never written.
      * Returns true when the transition was applied.
      */
-    suspend fun updateCheckStatus(debt: DebtEntity, newStatus: String): Boolean {
+    suspend fun updateCheckStatus(debt: DebtEntity, newStatus: String): Boolean =
+        mutation { afterCommit ->
         val current = notebookDao.findDebtById(debt.id) ?: debt
-        if (current.itemKind != "CHECK") return false
+        if (current.itemKind != "CHECK") return@mutation false
         val from = effectiveDebtStatus(current)
-        if (!isLegalCheckTransition(from, newStatus)) return false
+        if (!isLegalCheckTransition(from, newStatus)) return@mutation false
         val updated = current.copy(
             status = newStatus,
             // A cleared check is fully collected; reverting a bounce makes
@@ -675,8 +718,8 @@ class NotebookRepository(
         )
         notebookDao.upsertDebt(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromDebt(updated))
-        syncLinkedReminders(updated)
-        return true
+        syncLinkedRemindersLocked(updated, afterCommit)
+        true
     }
 
     /**
@@ -687,7 +730,14 @@ class NotebookRepository(
      * due date and alarm. Reminders left over from a previous shape of the
      * debt (e.g. installment plan edited into a plain debt) are removed.
      */
-    suspend fun syncLinkedReminders(debt: DebtEntity) {
+    suspend fun syncLinkedReminders(debt: DebtEntity) =
+        mutation { afterCommit -> syncLinkedRemindersLocked(debt, afterCommit) }
+
+    /** Caller must already hold the mutation transaction (see [mutation]). */
+    private suspend fun syncLinkedRemindersLocked(
+        debt: DebtEntity,
+        afterCommit: MutableList<() -> Unit>
+    ) {
         val now = System.currentTimeMillis()
         val existing = notebookDao.getRemindersOnce(debt.accountId).filter {
             it.linkedDebtId == debt.id || it.id == debt.linkedReminderId
@@ -776,19 +826,25 @@ class NotebookRepository(
                 updatedAt = now, version = stale.version + 1
             )
             notebookDao.upsertReminder(tombstone)
-            reminderScheduler.cancel(stale.id)
+            afterCommit.add { reminderScheduler.cancel(stale.id) }
             onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(tombstone))
         }
         for (rem in desired) {
             notebookDao.upsertReminder(rem)
             onRecordChanged?.invoke(SyncRecordSerializer.fromReminder(rem))
-            if (rem.completed) reminderScheduler.cancel(rem.id) else reminderScheduler.schedule(rem)
+            afterCommit.add {
+                if (rem.completed) reminderScheduler.cancel(rem.id)
+                else reminderScheduler.schedule(rem)
+            }
         }
     }
 
-    suspend fun rejectLinkSuggestion(accountId: String, transactionId: String, debtId: String) {
-        notebookDao.insertRejectedLink(RejectedLinkEntity(accountId, transactionId, debtId, System.currentTimeMillis()))
-    }
+    suspend fun rejectLinkSuggestion(accountId: String, transactionId: String, debtId: String) =
+        atomic {
+            notebookDao.insertRejectedLink(
+                RejectedLinkEntity(accountId, transactionId, debtId, System.currentTimeMillis())
+            )
+        }
 
     /** Suggests Accounting <-> Debt links near due date and amount (requires explicit user confirmation!). */
     suspend fun computeLinkSuggestions(

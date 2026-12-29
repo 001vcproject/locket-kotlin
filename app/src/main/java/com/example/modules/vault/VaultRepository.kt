@@ -8,7 +8,9 @@ import android.os.Build
 import android.os.PersistableBundle
 import com.example.core.crypto.CipherPayload
 import com.example.core.crypto.CryptoEngine
+import com.example.core.data.LocketDatabase
 import com.example.core.data.VaultDao
+import com.example.core.data.runAtomicMutation
 import com.example.core.data.VaultItemEntity
 import com.example.core.sync.PlainSyncRecord
 import com.example.core.sync.SyncRecordSerializer
@@ -30,8 +32,18 @@ data class DecryptedVaultItem(
 class VaultRepository(
     private val vaultDao: VaultDao,
     private val appScope: CoroutineScope,
-    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null
+    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
+    /**
+     * Task B: wraps every mutation (data write + sync hook) in one Room
+     * transaction. Production (AppContainer) always passes the open
+     * encrypted database; null is only a DAO-only unit-test seam.
+     */
+    private val database: LocketDatabase? = null,
+    /** Fired once after the outermost mutation transaction commits. */
+    private val onTransactionCommitted: (suspend () -> Unit)? = null
 ) {
+    private suspend fun <T> atomic(block: suspend () -> T): T =
+        runAtomicMutation(database, onTransactionCommitted, block)
     private var clipboardClearJob: Job? = null
 
     fun observeItems(accountId: String): Flow<List<VaultItemEntity>> = vaultDao.observeVaultItems(accountId)
@@ -149,30 +161,32 @@ class VaultRepository(
             updatedAt = now,
             version = (existing?.version ?: 0L) + 1L
         )
-        vaultDao.upsertItem(entity)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(entity))
-        return AppResult.Ok(entity)
+        return atomic {
+            vaultDao.upsertItem(entity)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(entity))
+            AppResult.Ok(entity)
+        }
     }
 
-    suspend fun toggleFavorite(item: VaultItemEntity) {
+    suspend fun toggleFavorite(item: VaultItemEntity) = atomic {
         val updated = item.copy(favorite = !item.favorite, updatedAt = System.currentTimeMillis(), version = item.version + 1)
         vaultDao.upsertItem(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
     }
 
-    suspend fun moveToTrash(item: VaultItemEntity) {
+    suspend fun moveToTrash(item: VaultItemEntity) = atomic {
         val updated = item.copy(trashed = true, trashedAt = System.currentTimeMillis(), updatedAt = System.currentTimeMillis(), version = item.version + 1)
         vaultDao.upsertItem(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
     }
 
-    suspend fun restoreFromTrash(item: VaultItemEntity) {
+    suspend fun restoreFromTrash(item: VaultItemEntity) = atomic {
         val updated = item.copy(trashed = false, trashedAt = null, updatedAt = System.currentTimeMillis(), version = item.version + 1)
         vaultDao.upsertItem(updated)
         onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
     }
 
-    suspend fun deletePermanently(item: VaultItemEntity) {
+    suspend fun deletePermanently(item: VaultItemEntity) = atomic {
         // M-04: keep a local tombstone (secret ciphertext wiped) instead of
         // hard-deleting, so an older remote copy cannot resurrect the item.
         val now = System.currentTimeMillis()

@@ -90,12 +90,32 @@ interface SyncOutboxStore {
     )
 }
 
+/**
+ * Thrown when a sync record cannot be queued because the encrypted
+ * database (or the account DEK) is unavailable. Callers run the data
+ * write and the outbox enqueue in ONE Room transaction, so this
+ * exception rolls the data write back instead of silently leaving a
+ * local change that would never sync (Task B: atomic data+outbox).
+ */
+class SyncOutboxUnavailableException(message: String) : IllegalStateException(message)
+
 /** Room-backed persistent encrypted outbox surviving process restarts inside SQLCipher DB. */
 class RoomSyncOutboxStore(
     private val syncDaoProvider: () -> SyncDao?
 ) : SyncOutboxStore {
+    /**
+     * Writes that must never be dropped silently fail loudly when the
+     * database is closed/locked. Reads, deletes and cursor writes stay
+     * fail-safe no-ops: a missed delete only re-pushes, a missed cursor
+     * write only re-pulls, and status reads while locked report zero.
+     */
+    private fun requireDao(): SyncDao = syncDaoProvider()
+        ?: throw SyncOutboxUnavailableException(
+            "Encrypted database is unavailable; sync record was not queued."
+        )
+
     override suspend fun upsertOutbox(envelope: EncryptedEnvelope, enqueuedAt: Long) {
-        val dao = syncDaoProvider() ?: return
+        val dao = requireDao()
         // Version-guarded: never let a stale envelope overwrite a newer
         // queued one for the same record (see SyncDao).
         dao.upsertOutboxItemIfNewer(
@@ -144,7 +164,9 @@ class RoomSyncOutboxStore(
         syncDaoProvider()?.countOutbox(accountId) ?: 0
 
     override suspend fun upsertQuarantine(accountId: String, record: QuarantinedRecord) {
-        syncDaoProvider()?.upsertQuarantine(
+        // Quarantine is the visible record of a failed sync item; dropping
+        // it silently would hide the failure, so it throws like upsertOutbox.
+        requireDao().upsertQuarantine(
             SyncQuarantineEntity(
                 accountId = accountId,
                 recordType = record.recordType,
@@ -351,10 +373,21 @@ class SyncEngine(
         )
     }
 
+    /**
+     * Encrypts [record] and queues it in the persistent outbox.
+     *
+     * [refreshStatus] must be false when the caller runs inside the Room
+     * transaction that also writes the data row (Task B): publishing a
+     * pending count before commit would report a queue entry that a
+     * rollback then erases, and bulk imports would pay two count queries
+     * per record. The caller refreshes status once after commit instead
+     * (see AppContainer's onTransactionCommitted wiring).
+     */
     suspend fun enqueueEncrypted(
         record: PlainSyncRecord,
         dek: ByteArray,
-        deviceId: String
+        deviceId: String,
+        refreshStatus: Boolean = true
     ): AppResult<EncryptedEnvelope> {
         if (record.recordType !in SyncRecordSerializer.ALL_RECORD_TYPES) {
             // Unknown local type can never be accepted by the server
@@ -378,7 +411,9 @@ class SyncEngine(
                 timestamp = System.currentTimeMillis()
             )
             outboxStore.upsertQuarantine(record.accountId, q)
-            updateStatus(record.accountId, SyncStateKind.LOCAL_MODE, q.reasonFa)
+            if (refreshStatus) {
+                updateStatus(record.accountId, SyncStateKind.LOCAL_MODE, q.reasonFa)
+            }
             return AppResult.Err(AppError.CorruptRecord(record.recordType))
         }
         // AAD v2: bind the ciphertext to this record's metadata
@@ -398,7 +433,9 @@ class SyncEngine(
             originDeviceId = deviceId
         )
         outboxStore.upsertOutbox(env, System.currentTimeMillis())
-        updateStatus(record.accountId, if (isCloudConfigured) SyncStateKind.QUEUED_WAITING else SyncStateKind.LOCAL_MODE)
+        if (refreshStatus) {
+            updateStatus(record.accountId, if (isCloudConfigured) SyncStateKind.QUEUED_WAITING else SyncStateKind.LOCAL_MODE)
+        }
         return AppResult.Ok(env)
     }
 

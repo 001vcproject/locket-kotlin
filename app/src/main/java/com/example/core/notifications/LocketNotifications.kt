@@ -9,12 +9,14 @@ import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import com.example.MainActivity
 import com.example.R
 import com.example.core.data.AppSettingsStore
 import com.example.core.data.LocketDatabase
 import com.example.core.data.ReminderEntity
 import com.example.core.util.JalaliCalendar
+import com.example.core.util.SafeLogger
 import com.example.core.util.JalaliDate
 import com.example.modules.notebook.RecurrenceSpec
 import com.example.modules.notebook.ReminderKind
@@ -58,10 +60,27 @@ object LocketNotifications {
     @Volatile
     var onReminderChanged: (suspend (ReminderEntity) -> Unit)? = null
 
-    /** Upserts a reminder and enqueues its sync record (M-04). */
+    /**
+     * Task B: fired after [persistReminder]'s transaction commits so the
+     * caller can refresh sync status (the enqueue inside the transaction
+     * deliberately does not publish status before commit).
+     */
+    @Volatile
+    var onReminderPersisted: (suspend (ReminderEntity) -> Unit)? = null
+
+    /**
+     * Upserts a reminder and enqueues its sync record (M-04) in ONE Room
+     * transaction (Task B): if the enqueue throws (e.g. the app locked
+     * mid-write and the DEK is gone) the reminder write rolls back with
+     * it instead of leaving an unsynced change. Alarm scheduling by the
+     * caller happens after this returns, i.e. after commit.
+     */
     suspend fun persistReminder(db: LocketDatabase, reminder: ReminderEntity) {
-        db.notebookDao().upsertReminder(reminder)
-        onReminderChanged?.invoke(reminder)
+        db.withTransaction {
+            db.notebookDao().upsertReminder(reminder)
+            onReminderChanged?.invoke(reminder)
+        }
+        onReminderPersisted?.invoke(reminder)
     }
 
     /** M-14: pure quiet-hours decision (wraps midnight; start==end = off). */
@@ -946,7 +965,13 @@ object LocketNotifications {
                 )
             }
             if (effective != r) {
-                LocketNotifications.persistReminder(db, effective)
+                // A lock racing this reconcile rolls the write back
+                // (atomic persist); the alarm index still arms the next
+                // occurrence and the next unlock reconciles again.
+                runCatching { LocketNotifications.persistReminder(db, effective) }
+                    .onFailure {
+                        SafeLogger.w("Reminders", "Reconcile persist rolled back")
+                    }
             }
             scheduleReminderAlarm(context, effective)
             // Alert once for a recently due occurrence that never fired.
@@ -1071,7 +1096,12 @@ class LocketReminderReceiver : BroadcastReceiver() {
                             nextTriggerAt = currentTrigger,
                             updatedAt = now,
                             version = reminder.version + 1
-                        ).also { LocketNotifications.persistReminder(db, it) }
+                        ).also {
+                            runCatching { LocketNotifications.persistReminder(db, it) }
+                                .onFailure {
+                                    SafeLogger.w("Reminders", "Snooze-clear persist rolled back")
+                                }
+                        }
                     } else {
                         reminder
                     }
@@ -1109,7 +1139,10 @@ class LocketReminderReceiver : BroadcastReceiver() {
                     }
                     if (target != null) {
                         effective = ReminderRecurrence.advancedTo(reminder, target, now)
-                        LocketNotifications.persistReminder(db, effective)
+                        runCatching { LocketNotifications.persistReminder(db, effective) }
+                            .onFailure {
+                                SafeLogger.w("Reminders", "Advance persist rolled back")
+                            }
                     }
                 }
                 val snoozeSuppresses = effective.snoozedUntil?.let { it > now } == true
@@ -1168,7 +1201,10 @@ class LocketNotificationActionReceiver : BroadcastReceiver() {
                         updatedAt = now,
                         version = reminder.version + 1
                     )
-                    LocketNotifications.persistReminder(db, updated)
+                    runCatching { LocketNotifications.persistReminder(db, updated) }
+                        .onFailure {
+                            SafeLogger.w("Reminders", "Snooze persist rolled back")
+                        }
                     LocketNotifications.scheduleReminderAlarm(context, updated)
                 }
                 NotificationManagerCompat.from(context).cancel(id.hashCode())

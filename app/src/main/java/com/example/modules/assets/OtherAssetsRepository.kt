@@ -1,6 +1,8 @@
 package com.example.modules.assets
 
 import com.example.core.data.AssetsDao
+import com.example.core.data.LocketDatabase
+import com.example.core.data.runAtomicMutation
 import com.example.core.data.MarketRateEntity
 import com.example.core.data.OtherAssetEntity
 import com.example.core.sync.PlainSyncRecord
@@ -25,8 +27,18 @@ data class PortfolioValuation(
  */
 class OtherAssetsRepository(
     private val assetsDao: AssetsDao,
-    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null
+    private val onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
+    /**
+     * Task B: wraps every mutation (data write + sync hook) in one Room
+     * transaction. Production (AppContainer) always passes the open
+     * encrypted database; null is only a DAO-only unit-test seam.
+     */
+    private val database: LocketDatabase? = null,
+    /** Fired once after the outermost mutation transaction commits. */
+    private val onTransactionCommitted: (suspend () -> Unit)? = null
 ) {
+    private suspend fun <T> atomic(block: suspend () -> T): T =
+        runAtomicMutation(database, onTransactionCommitted, block)
     fun observeAssets(accountId: String): Flow<List<OtherAssetEntity>> =
         assetsDao.observeOtherAssets(accountId)
 
@@ -81,12 +93,14 @@ class OtherAssetsRepository(
                 deleted = false
             )
         }
-        assetsDao.upsertOtherAsset(entity)
-        onRecordChanged?.invoke(SyncRecordSerializer.fromOtherAsset(entity))
-        return AppResult.Ok(entity)
+        return atomic {
+            assetsDao.upsertOtherAsset(entity)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromOtherAsset(entity))
+            AppResult.Ok(entity)
+        }
     }
 
-    suspend fun deleteAsset(asset: OtherAssetEntity) {
+    suspend fun deleteAsset(asset: OtherAssetEntity) = atomic {
         val now = System.currentTimeMillis()
         val tombstone = asset.copy(
             deleted = true,

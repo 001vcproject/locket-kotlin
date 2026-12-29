@@ -1452,6 +1452,17 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
             // A cycle that outlived a lock does not report into the
             // locked/new session.
             if (force && isCurrentGeneration(generation)) emitToast(msg)
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            // Task B: outbox/quarantine writes now throw instead of
+            // silently dropping when the DB closes mid-cycle (lock
+            // race). The queued rows stay queued for the next cycle;
+            // never crash the unlocked session over it.
+            SafeLogger.e("LocketVM", "Sync cycle aborted", t.javaClass.simpleName)
+            if (force && isCurrentGeneration(generation)) {
+                emitToast("همگام‌سازی کامل نشد؛ موارد در صف محلی باقی ماندند.")
+            }
         } finally {
             dek.fill(0)
         }
@@ -1556,6 +1567,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             }
                         )
+                        // Task B: restore enqueued inside its transaction
+                        // with status refresh deferred; publish counts now.
+                        container.syncEngine.refreshStatus(accId)
                         emitToast("بازیابی پشتیبان با موفقیت انجام شد (${PersianFormat.formatInt(summary.total)} رکورد).")
                         onDone(null)
                     } catch (t: Throwable) {

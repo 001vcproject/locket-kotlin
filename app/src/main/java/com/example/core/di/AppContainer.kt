@@ -15,6 +15,7 @@ import com.example.core.modules.ModuleRegistry
 import com.example.core.sync.PlainSyncRecord
 import com.example.core.sync.RoomSyncOutboxStore
 import com.example.core.sync.SyncEngine
+import com.example.core.sync.SyncOutboxUnavailableException
 import com.example.core.sync.SyncRecordApplier
 import com.example.core.sync.SyncRecordSerializer
 import com.example.modules.accounting.AccountingRepository
@@ -111,9 +112,30 @@ class AppContainer(
     /** H-06: backup restore enqueues every applied row through the same sync hook. */
     suspend fun enqueueSyncRecord(record: PlainSyncRecord) = enqueueIfUnlocked(record)
 
+    /**
+     * Task B (atomic data+outbox): every caller of this hook runs inside
+     * the Room transaction that writes the data row (repository
+     * mutations, SMS import flush, backup-restore flush, reminder
+     * persist). A missing DEK therefore THROWS so the transaction rolls
+     * back, instead of silently committing a change that would never
+     * sync. Caller audit: repositories exist only while the DB is open
+     * and the DEK is bound before open in unlock/setup/recovery;
+     * reminder receivers only persist when a DB instance is open; the
+     * only way to reach the throw is a lock racing an in-flight write,
+     * where failing closed (rollback) is the correct outcome.
+     *
+     * Status refresh is deferred to after commit
+     * (onTransactionCommitted / onReminderPersisted), never inside the
+     * transaction.
+     */
     private suspend fun enqueueIfUnlocked(record: PlainSyncRecord) {
-        val dek = activeDekProvider() ?: return
-        syncEngine.enqueueEncrypted(record, dek, activeDeviceIdProvider())
+        val dek = activeDekProvider()
+            ?: throw SyncOutboxUnavailableException(
+                "Account key is unavailable (locked); sync record was not queued."
+            )
+        syncEngine.enqueueEncrypted(
+            record, dek, activeDeviceIdProvider(), refreshStatus = false
+        )
     }
 
     /**
@@ -158,7 +180,7 @@ class AppContainer(
                 add(SyncRecordSerializer.fromVaultItem(it))
             }
         }
-        records.forEach { syncEngine.enqueueEncrypted(it, dek, deviceId) }
+        records.forEach { syncEngine.enqueueEncrypted(it, dek, deviceId, refreshStatus = false) }
     }
 
     /**
@@ -170,7 +192,7 @@ class AppContainer(
         val dek = activeDekProvider() ?: return 0
         val deviceId = activeDeviceIdProvider()
         val assets = db.assetsDao().getOtherAssetsIncludingDeleted(accountId)
-        assets.forEach { syncEngine.enqueueEncrypted(SyncRecordSerializer.fromOtherAsset(it), dek, deviceId) }
+        assets.forEach { syncEngine.enqueueEncrypted(SyncRecordSerializer.fromOtherAsset(it), dek, deviceId, refreshStatus = false) }
         return assets.size
     }
 
@@ -180,13 +202,20 @@ class AppContainer(
         if (_database.value !== db) {
             _database.value = db
             val syncHook: suspend (PlainSyncRecord) -> Unit = { record -> enqueueIfUnlocked(record) }
+            // Task B: the hook enqueues inside the mutation transaction
+            // with refreshStatus=false; the pending/quarantine counts are
+            // refreshed once, after the outermost transaction commits.
+            val onTransactionCommitted: (suspend () -> Unit)? = accountId?.let { accId ->
+                suspend { syncEngine.refreshStatus(accId) }
+            }
             accountingRepository = AccountingRepository(
                 accountingDao = db.accountingDao(),
                 alertsDao = db.alertsDao(),
                 smsSource = DirectAndroidSmsSource(appContext),
                 onRecordChanged = syncHook,
                 // M-03: imports run in one Room transaction.
-                database = db
+                database = db,
+                onTransactionCommitted = onTransactionCommitted
             )
             // M-04: reminder writes from broadcast receivers (fire, snooze,
             // boot reconcile) enqueue sync records through the same hook
@@ -197,6 +226,8 @@ class AppContainer(
                         SyncRecordSerializer.fromReminder(reminder)
                     )
                 }
+            com.example.core.notifications.LocketNotifications.onReminderPersisted =
+                { reminder -> syncEngine.refreshStatus(reminder.accountId) }
             val reminderScheduler = object : com.example.modules.notebook.ReminderScheduler {
                 override fun schedule(reminder: com.example.core.data.ReminderEntity) {
                     com.example.core.notifications.LocketNotifications.scheduleReminderAlarm(appContext, reminder)
@@ -210,16 +241,22 @@ class AppContainer(
                 accountingDao = db.accountingDao(),
                 alertsDao = db.alertsDao(),
                 onRecordChanged = syncHook,
-                reminderScheduler = reminderScheduler
+                reminderScheduler = reminderScheduler,
+                database = db,
+                onTransactionCommitted = onTransactionCommitted
             )
             vaultRepository = VaultRepository(
                 vaultDao = db.vaultDao(),
                 appScope = appScope,
-                onRecordChanged = syncHook
+                onRecordChanged = syncHook,
+                database = db,
+                onTransactionCommitted = onTransactionCommitted
             )
             otherAssetsRepository = OtherAssetsRepository(
                 assetsDao = db.assetsDao(),
-                onRecordChanged = syncHook
+                onRecordChanged = syncHook,
+                database = db,
+                onTransactionCommitted = onTransactionCommitted
             )
             marketRatesRepository = MarketRatesRepository(
                 assetsDao = db.assetsDao()
@@ -232,6 +269,7 @@ class AppContainer(
     /** Closes the encrypted database handle and drops repository references on lock/sign-out. */
     fun closeAndLockDatabase() {
         com.example.core.notifications.LocketNotifications.onReminderChanged = null
+        com.example.core.notifications.LocketNotifications.onReminderPersisted = null
         accountingRepository = null
         notebookRepository = null
         vaultRepository = null
