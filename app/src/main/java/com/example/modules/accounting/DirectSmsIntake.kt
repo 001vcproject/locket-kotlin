@@ -200,12 +200,7 @@ class BankSmsBroadcastReceiver : BroadcastReceiver() {
                 windowSinceMillis = 0L,
                 detectInternalTransfers = settings.detectInternalTransfers,
                 autoSuggest = settings.autoCategorySuggestions,
-                fullHistory = false,
-                onTxRecorded = { tx ->
-                    if (settings.silentTransactionNotifications) {
-                        LocketNotifications.showSilentTransactionNotification(context, tx.id)
-                    }
-                }
+                fullHistory = false
             )
             if (spooledIds.isNotEmpty() && !progress.cancelled) {
                 withContext(NonCancellable) {

@@ -169,7 +169,7 @@ fun HomeScreen(vm: LocketViewModel, onOpenSearch: () -> Unit, onOpenAlerts: () -
                     Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         val animationsEnabled = LocalAnimationsEnabled.current
                         IconButton(
-                            onClick = { vm.settingsStore.update { it.copy(hideAmounts = !it.hideAmounts) } },
+                            onClick = { vm.updateSyncableSettings { it.copy(hideAmounts = !it.hideAmounts) } },
                             modifier = Modifier.testTag("toggle_privacy")
                         ) {
                             androidx.compose.animation.AnimatedContent(

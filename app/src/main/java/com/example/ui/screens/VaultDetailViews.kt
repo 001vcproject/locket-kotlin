@@ -45,7 +45,6 @@ import com.example.modules.vault.TotpConfig
 import com.example.modules.vault.TotpEngine
 import com.example.modules.vault.VaultInboxGroup
 import com.example.modules.vault.VaultItemKind
-import com.example.modules.vault.VaultSiteGroup
 import com.example.ui.LocketViewModel
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LocketBadgePill
@@ -67,14 +66,12 @@ import kotlinx.coroutines.withContext
 internal fun VaultEmailDetailView(
     vm: LocketViewModel,
     inbox: VaultInboxGroup,
-    duplicateIds: Set<String>,
     revealEpoch: Long,
     onBack: () -> Unit,
     onEditEmail: () -> Unit,
     onTrashEmail: () -> Unit,
+    onCopyAll: () -> Unit,
     onAddToken: () -> Unit,
-    onAddSite: () -> Unit,
-    onOpenSite: (String) -> Unit,
     onEditField: (VaultItemEntity) -> Unit,
     onMoveField: (VaultItemEntity) -> Unit,
     onTrashField: (VaultItemEntity) -> Unit
@@ -105,7 +102,7 @@ internal fun VaultEmailDetailView(
     Column(modifier = Modifier.fillMaxSize()) {
         LocketHeaderBar(
             title = if (email.title != inbox.displayEmail && email.title.isNotBlank()) email.title else "جزئیات ایمیل",
-            subtitle = "${PersianFormat.formatInt(inbox.siteCount)} سایت • ${PersianFormat.formatInt(inbox.extraFields.size)} توکن",
+            subtitle = "${PersianFormat.formatInt(inbox.extraFields.size)} توکن و فیلد",
             leadingContent = {
                 IconButton(
                     onClick = onBack,
@@ -242,6 +239,20 @@ internal fun VaultEmailDetailView(
                                 )
                             }
                         }
+
+                        HorizontalDivider(color = glass.glassBorderSubtle)
+                        FilledTonalButton(
+                            onClick = onCopyAll,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("vault_email_copy_all")
+                        ) {
+                            Icon(Icons.Rounded.CopyAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("کپی همه (ایمیل، رمز و توکن‌ها)")
+                        }
                     }
                 }
             }
@@ -305,389 +316,6 @@ internal fun VaultEmailDetailView(
                     )
                 }
             }
-
-            // Linked Sites section
-            item(key = "email_sites_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LocketSectionHeader(
-                        title = "سایت‌های متصل",
-                        count = inbox.sites.size,
-                        accentColor = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalButton(
-                        onClick = onAddSite,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("vault_email_add_site")
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("افزودن سایت")
-                    }
-                }
-            }
-
-            if (inbox.sites.isEmpty()) {
-                item(key = "email_sites_empty") {
-                    GlassCard(padding = 16.dp) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(
-                                Icons.Rounded.Language,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.75f),
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                "هنوز سایتی با این ایمیل ثبت نشده است. با دکمه «افزودن سایت» شروع کنید.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else {
-                items(inbox.sites, key = { it.site.id }) { siteGroup ->
-                    VaultLinkedSiteRow(
-                        siteGroup = siteGroup,
-                        isDuplicate = siteGroup.site.id in duplicateIds,
-                        onClick = { onOpenSite(siteGroup.site.id) },
-                        modifier = Modifier.animateItem()
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun VaultSiteDetailView(
-    vm: LocketViewModel,
-    siteGroup: VaultSiteGroup,
-    parentEmail: VaultItemEntity?,
-    revealEpoch: Long,
-    onBack: () -> Unit,
-    onEditSite: () -> Unit,
-    onMoveSite: () -> Unit,
-    onTrashSite: () -> Unit,
-    onAddExtraField: () -> Unit,
-    onEditField: (VaultItemEntity) -> Unit,
-    onMoveField: (VaultItemEntity) -> Unit,
-    onTrashField: (VaultItemEntity) -> Unit
-) {
-    val site = siteGroup.site
-    val glass = LocalLocketGlass.current
-    val decrypted by produceState<DecryptedVaultItem?>(
-        initialValue = null,
-        site.id,
-        site.updatedAt
-    ) {
-        value = withContext(Dispatchers.Default) { vm.decryptVaultItemSafe(site) }
-    }
-    var passwordRevealed by remember(revealEpoch, site.id) { mutableStateOf(false) }
-    var revealRemaining by remember(revealEpoch, site.id) { mutableIntStateOf(0) }
-
-    LaunchedEffect(passwordRevealed) {
-        if (passwordRevealed) {
-            revealRemaining = 30
-            while (revealRemaining > 0 && passwordRevealed) {
-                delay(1000)
-                revealRemaining--
-            }
-            passwordRevealed = false
-        }
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        LocketHeaderBar(
-            title = site.title,
-            subtitle = parentEmail?.usernameOrLabel?.ifBlank { parentEmail.title } ?: "سایت متصل",
-            leadingContent = {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.testTag("vault_site_back")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = "بازگشت"
-                    )
-                }
-            },
-            trailingContent = {
-                IconButton(onClick = { vm.toggleVaultFav(site) }) {
-                    Icon(
-                        imageVector = if (site.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                        contentDescription = "علاقه‌مندی",
-                        tint = if (site.favorite) glass.amberText else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                IconButton(
-                    onClick = onMoveSite,
-                    modifier = Modifier.testTag("vault_site_move")
-                ) {
-                    Icon(Icons.AutoMirrored.Rounded.DriveFileMove, contentDescription = "انتقال به ایمیل دیگر")
-                }
-                IconButton(
-                    onClick = onEditSite,
-                    modifier = Modifier.testTag("vault_site_edit")
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "ویرایش سایت")
-                }
-                IconButton(
-                    onClick = onTrashSite,
-                    modifier = Modifier.testTag("vault_site_trash")
-                ) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = "انتقال به سطل زباله",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        )
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item(key = "site_credentials_card") {
-                GlassCard(elevated = true, accentTint = MaterialTheme.colorScheme.primary) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (site.websiteOrApp.isNotBlank()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        "وب‌سایت یا اپ",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    LtrText(
-                                        text = site.websiteOrApp,
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(onClick = { vm.copySecret("وب‌سایت", site.websiteOrApp) }) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "کپی وب‌سایت")
-                                }
-                            }
-                            HorizontalDivider(color = glass.glassBorderSubtle)
-                        }
-
-                        if (site.usernameOrLabel.isNotBlank()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        "نام کاربری",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    LtrText(
-                                        text = site.usernameOrLabel,
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { vm.copySecret("نام کاربری", site.usernameOrLabel) },
-                                    modifier = Modifier.testTag("vault_site_copy_username")
-                                ) {
-                                    Icon(Icons.Rounded.ContentCopy, contentDescription = "کپی نام کاربری")
-                                }
-                            }
-                            HorizontalDivider(color = glass.glassBorderSubtle)
-                        }
-
-                        if (decrypted != null) {
-                            SecretRevealRow(
-                                label = "رمز عبور",
-                                secret = decrypted?.secret.orEmpty(),
-                                revealed = passwordRevealed,
-                                remainingSeconds = revealRemaining,
-                                onToggleReveal = { passwordRevealed = !passwordRevealed },
-                                onCopy = { vm.copySecret(site.title, decrypted?.secret.orEmpty()) },
-                                copyTestTag = "vault_site_copy_password"
-                            )
-                        } else {
-                            Text(
-                                "در حال بارگذاری رمز...",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        val notes = decrypted?.notes.orEmpty()
-                        if (notes.isNotBlank()) {
-                            HorizontalDivider(color = glass.glassBorderSubtle)
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    "یادداشت",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(notes, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                    }
-                }
-            }
-
-            item(key = "site_fields_header") {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    LocketSectionHeader(
-                        title = "توکن‌ها و کدهای یک‌بارمصرف",
-                        count = siteGroup.extraFields.size,
-                        accentColor = glass.violetText,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = onAddExtraField,
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("vault_site_add_field")
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("افزودن فیلد")
-                    }
-                }
-            }
-
-            if (siteGroup.extraFields.isEmpty()) {
-                item(key = "site_fields_empty") {
-                    GlassCard(padding = 14.dp) {
-                        Text(
-                            "کد TOTP یا کلید API مخصوص این سایت را اینجا ذخیره کنید.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            } else {
-                items(siteGroup.extraFields, key = { it.id }) { field ->
-                    VaultSecretFieldRow(
-                        vm = vm,
-                        item = field,
-                        revealEpoch = revealEpoch,
-                        onEdit = { onEditField(field) },
-                        onMove = { onMoveField(field) },
-                        onTrash = { onTrashField(field) },
-                        modifier = Modifier.animateItem()
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun VaultLinkedSiteRow(
-    siteGroup: VaultSiteGroup,
-    isDuplicate: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val site = siteGroup.site
-    val glass = LocalLocketGlass.current
-    GlassCard(
-        elevated = site.favorite,
-        accentTint = if (site.favorite) MaterialTheme.colorScheme.primary else null,
-        onClick = onClick,
-        padding = 14.dp,
-        modifier = modifier.testTag("vault_site_row_${site.id}")
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            LocketIconTile(
-                icon = Icons.Rounded.Language,
-                tint = MaterialTheme.colorScheme.primary,
-                size = 42.dp,
-                iconSize = 20.dp,
-                cornerRadius = 13.dp
-            )
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        site.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isDuplicate) {
-                        LocketBadgePill("تکراری", MaterialTheme.colorScheme.error)
-                    }
-                    if (site.favorite) {
-                        Icon(
-                            Icons.Rounded.Star,
-                            contentDescription = "علاقه‌مندی",
-                            tint = glass.amberText,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    }
-                }
-                if (site.usernameOrLabel.isNotBlank()) {
-                    LtrText(
-                        site.usernameOrLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (site.websiteOrApp.isNotBlank()) {
-                        LtrText(
-                            site.websiteOrApp,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                    }
-                    if (siteGroup.extraFields.isNotEmpty()) {
-                        LocketBadgePill(
-                            "${PersianFormat.formatInt(siteGroup.extraFields.size)} فیلد",
-                            glass.violetText
-                        )
-                    }
-                }
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                contentDescription = "باز کردن سایت",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

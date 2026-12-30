@@ -32,12 +32,7 @@ class AccountingActions(private val host: VmActionHost) {
             val result = repo.ingestRawTextBlock(
                 accountId = accId,
                 defaultSender = sender,
-                rawBlock = rawText,
-                onTxRecorded = { tx ->
-                    if (host.settings.value.silentTransactionNotifications) {
-                        LocketNotifications.showSilentTransactionNotification(host.application(), tx.id)
-                    }
-                }
+                rawBlock = rawText
             )
             onDone(result)
         }
@@ -61,12 +56,7 @@ class AccountingActions(private val host: VmActionHost) {
                 messages = messages,
                 windowSinceMillis = since,
                 detectInternalTransfers = host.settings.value.detectInternalTransfers,
-                autoSuggest = host.settings.value.autoCategorySuggestions,
-                onTxRecorded = { tx ->
-                    if (host.settings.value.silentTransactionNotifications) {
-                        LocketNotifications.showSilentTransactionNotification(host.application(), tx.id)
-                    }
-                }
+                autoSuggest = host.settings.value.autoCategorySuggestions
             )
             onDone(result)
         }

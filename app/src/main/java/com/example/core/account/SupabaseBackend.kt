@@ -1462,15 +1462,21 @@ class SupabaseBackend(
                     for (i in 0 until arr.length()) {
                         val o = arr.getJSONObject(i)
                         val id = o.getString("id")
+                        val lastSeen = parseEpochMillis(o, "last_seen_at") ?: 0L
+                        val firstSeen = parseEpochMillis(o, "created_at")
+                            ?: parseEpochMillis(o, "first_seen_at")
+                            ?: lastSeen
+                        val revokedAt = if (o.isNull("revoked_at")) null
+                            else parseEpochMillis(o, "revoked_at")
                         out.add(
                             DeviceSession(
                                 id = id,
                                 accountId = accountId,
                                 deviceName = o.optString("device_name"),
                                 platform = o.optString("platform", "android"),
-                                lastSeenAt = o.optLong("last_seen_at", 0L),
-                                revokedAt = if (o.isNull("revoked_at")) null
-                                    else o.optLong("revoked_at"),
+                                lastSeenAt = lastSeen,
+                                firstSeenAt = firstSeen,
+                                revokedAt = revokedAt,
                                 isCurrent = id == currentDeviceId
                             )
                         )
@@ -1480,6 +1486,36 @@ class SupabaseBackend(
                 is HttpOutcome.Err -> AppResult.Err(res.error)
             }
         }
+    }
+
+    private fun parseEpochMillis(o: JSONObject, key: String): Long? {
+        if (!o.has(key) || o.isNull(key)) return null
+        val raw = o.opt(key) ?: return null
+        return when (raw) {
+            is Number -> raw.toLong()
+            is String -> raw.toLongOrNull() ?: parseIso8601Millis(raw)
+            else -> null
+        }
+    }
+
+    private fun parseIso8601Millis(value: String): Long? {
+        val cleaned = value.trim()
+        if (cleaned.isEmpty()) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                val fmt = java.text.SimpleDateFormat(pattern, java.util.Locale.US)
+                fmt.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                fmt.parse(cleaned)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
     }
 
     override suspend fun renameDevice(

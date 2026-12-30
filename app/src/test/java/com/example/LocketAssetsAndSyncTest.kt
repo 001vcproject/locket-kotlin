@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -518,7 +519,10 @@ class LocketAssetsAndSyncTest {
         composeRule.onNodeWithText("نرخ روز").assertIsDisplayed()
         composeRule.onNodeWithText("آفلاین").assertIsDisplayed()
         // Public market rate stays legible
-        composeRule.onNodeWithText(Money.formatTomanFromRial(65_000_000L, hideAmounts = false)).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(
+            Money.formatTomanFromRial(65_000_000L, hideAmounts = false),
+            substring = true
+        ).assertIsDisplayed()
         // Personal portfolio total MUST be masked under hideAmounts
         composeRule.onNodeWithText(personalFormatted, substring = true).assertDoesNotExist()
 

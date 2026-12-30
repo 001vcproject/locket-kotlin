@@ -16,7 +16,8 @@ import org.json.JSONObject
  */
 class SyncRecordApplier(
     private val db: LocketDatabase,
-    private val reminderScheduler: ReminderScheduler? = null
+    private val reminderScheduler: ReminderScheduler? = null,
+    private val settingsStore: AppSettingsStore? = null
 ) {
 
     /** Outcome of atomically applying a pulled page and committing the sync cursor (C-03). */
@@ -601,6 +602,29 @@ class SyncRecordApplier(
                 )
                 true
             }
+            SyncRecordSerializer.TYPE_SETTINGS -> {
+                val store = settingsStore ?: return true
+                val cur = store.settings.value
+                if (!shouldAccept(cur.settingsSyncVersion, false, cur.settingsSyncUpdatedAt, record)) {
+                    return false
+                }
+                if (record.deleted) return false
+                store.update { s ->
+                    s.copy(
+                        hideAmounts = o.optBoolean("hideAmounts", s.hideAmounts),
+                        autoCategorySuggestions = o.optBoolean("autoCategorySuggestions", s.autoCategorySuggestions),
+                        detectInternalTransfers = o.optBoolean("detectInternalTransfers", s.detectInternalTransfers),
+                        silentTransactionNotifications = o.optBoolean("silentTransactionNotifications", s.silentTransactionNotifications),
+                        quietHoursEnabled = o.optBoolean("quietHoursEnabled", s.quietHoursEnabled),
+                        quietHoursStartHour = o.optInt("quietHoursStartHour", s.quietHoursStartHour).coerceIn(0, 23),
+                        quietHoursEndHour = o.optInt("quietHoursEndHour", s.quietHoursEndHour).coerceIn(0, 23),
+                        themeMode = AppThemeMode.fromId(o.optString("themeMode", s.themeMode.id)) ?: s.themeMode,
+                        settingsSyncVersion = maxOf(s.settingsSyncVersion, record.version),
+                        settingsSyncUpdatedAt = maxOf(s.settingsSyncUpdatedAt, record.updatedAt)
+                    )
+                }
+                true
+            }
             // Unknown type must NOT return false-as-applied: the page
             // applier counts a non-throwing record as succeeded and would
             // advance the cursor past it, silently dropping data written
@@ -707,6 +731,17 @@ class SyncRecordApplier(
                         db.accountingDao().upsertCategory(bumped)
                         SyncRecordSerializer.fromCategory(bumped)
                     }
+                SyncRecordSerializer.TYPE_SETTINGS ->
+                    settingsStore?.let { store ->
+                        var updated: LocketSettings? = null
+                        store.update { cur ->
+                            cur.copy(
+                                settingsSyncVersion = nextVersion,
+                                settingsSyncUpdatedAt = maxOf(cur.settingsSyncUpdatedAt, nowMillis)
+                            ).also { updated = it }
+                        }
+                        updated?.let { SyncRecordSerializer.fromSettings(accountId, it) }
+                    }
                 else -> null
             }
             if (rec != null && rec.accountId == accountId) out.add(rec)
@@ -739,6 +774,7 @@ class SyncRecordApplier(
             SyncRecordSerializer.TYPE_REMINDER -> 7
             SyncRecordSerializer.TYPE_NOTE -> 8
             SyncRecordSerializer.TYPE_VAULT_ITEM -> 9
+            SyncRecordSerializer.TYPE_SETTINGS -> 10
             else -> 99
         }
 

@@ -14,6 +14,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,8 +23,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,9 +36,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.HorizontalDivider
@@ -42,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -64,14 +69,15 @@ import com.example.core.util.JalaliCalendar
 import com.example.core.util.Money
 import com.example.core.util.PersianFormat
 import com.example.modules.assets.AssetCatalog
+import com.example.modules.assets.MarketRatesRepository
 import com.example.modules.assets.MarketRatesStatus
 import com.example.modules.assets.PortfolioValuation
 import com.example.modules.assets.TrackedAssetSpec
 import com.example.ui.components.GlassCard
 import com.example.ui.components.LocketBadgePill
-import com.example.ui.components.accessibleTint
 import com.example.ui.components.LtrText
 import com.example.ui.components.PrivacyAmountText
+import com.example.ui.components.accessibleTint
 import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
@@ -79,9 +85,11 @@ import com.example.ui.theme.VazirmatnFamily
 import kotlin.math.abs
 
 /**
- * Chic, modern «نرخ روز» card for Home displaying live TGJU gold, coin and
- * currency rates in integer Toman with honest update/stale/offline status.
- * Public market rates stay legible; personal holding totals respect [hideAmounts].
+ * Editorial «نرخ روز» card for Home:
+ * - Two featured hero cards for 18k gold and US dollar
+ * - A calm hairline-grouped 2×2 matrix for coin & currency rates
+ * - Honest update/stale/offline status with zero provider/source labels
+ * - Public rates stay legible; personal holding total honours [hideAmounts].
  */
 @Composable
 internal fun DailyRatesCard(
@@ -104,8 +112,8 @@ internal fun DailyRatesCard(
     val hasRates = rates.isNotEmpty()
     val updatedText = remember(lastFetched, status.isOfflineOrError, isStale) {
         when {
-            lastFetched == null -> "هنوز نرخی دریافت نشده است"
-            status.isOfflineOrError -> "آخرین نرخ ذخیره‌شده: ${JalaliCalendar.relativeDayLabel(lastFetched)} • ${JalaliCalendar.formatTime(lastFetched)}"
+            lastFetched == null -> "در انتظار دریافت نرخ"
+            status.isOfflineOrError -> "آخرین نرخ: ${JalaliCalendar.relativeDayLabel(lastFetched)} • ${JalaliCalendar.formatTime(lastFetched)}"
             isStale -> "نرخ قدیمی: ${JalaliCalendar.relativeDayLabel(lastFetched)} • ${JalaliCalendar.formatTime(lastFetched)}"
             else -> "به‌روزرسانی ${JalaliCalendar.relativeDayLabel(lastFetched)} • ${JalaliCalendar.formatTime(lastFetched)}"
         }
@@ -117,12 +125,15 @@ internal fun DailyRatesCard(
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 900, easing = LinearEasing),
+                animation = tween(durationMillis = 850, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "rates_spin_angle"
         )
     } else null
+
+    val featuredSpecs = remember { AssetCatalog.HOME_RATES.take(2) }
+    val matrixRows = remember { AssetCatalog.HOME_RATES.drop(2).chunked(2) }
 
     GlassCard(
         elevated = true,
@@ -132,7 +143,7 @@ internal fun DailyRatesCard(
             .fillMaxWidth()
             .testTag("home_daily_rates_card")
     ) {
-        // Header row: emblem + title + honest status + refresh trigger
+        // Header row: minimal emblem, title + honest freshness line, refresh trigger
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -140,22 +151,22 @@ internal fun DailyRatesCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(13.dp))
-                    .background(glass.amberText.copy(alpha = if (glass.isDark) 0.18f else 0.12f)),
+                    .size(38.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(glass.amberText.copy(alpha = if (glass.isDark) 0.16f else 0.11f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = Icons.Rounded.AutoGraph,
                     contentDescription = null,
                     tint = glass.amberText,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Text(
                         text = "نرخ روز",
@@ -172,18 +183,23 @@ internal fun DailyRatesCard(
                     AnimatedContent(
                         targetState = badgeState,
                         transitionSpec = {
-                            (fadeIn(LocketMotion.smoothTween(180, animationsEnabled)) +
-                                scaleIn(initialScale = 0.92f, animationSpec = LocketMotion.snappySpring(animationsEnabled))) togetherWith
-                                (fadeOut(LocketMotion.exitTween(110, animationsEnabled)) +
-                                    scaleOut(targetScale = 0.92f, animationSpec = LocketMotion.exitTween(110, animationsEnabled)))
+                            (fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) +
+                                scaleIn(initialScale = 0.9f, animationSpec = LocketMotion.snappySpring(animationsEnabled))) togetherWith
+                                (fadeOut(LocketMotion.exitTween(100, animationsEnabled)) +
+                                    scaleOut(targetScale = 0.9f, animationSpec = LocketMotion.exitTween(100, animationsEnabled)))
                         },
                         label = "rates_status_badge"
                     ) { state ->
                         when (state) {
                             "offline" -> LocketBadgePill("آفلاین", glass.warningColor)
                             "stale" -> LocketBadgePill("قدیمی", glass.warningColor)
-                            "live" -> Unit
-                            else -> LocketBadgePill("در انتظار", MaterialTheme.colorScheme.onSurfaceVariant)
+                            "live" -> Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(glass.depositColor)
+                            )
+                            else -> Unit
                         }
                     }
                 }
@@ -227,34 +243,74 @@ internal fun DailyRatesCard(
             enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) + fadeIn(LocketMotion.smoothTween(180, animationsEnabled)),
             exit = shrinkVertically(LocketMotion.exitTween(140, animationsEnabled)) + fadeOut(LocketMotion.exitTween(110, animationsEnabled))
         ) {
-            Column {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = status.errorFa.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = glass.warningColor
+            Text(
+                text = status.errorFa.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = glass.warningColor,
+                modifier = Modifier.padding(top = 8.dp)
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 2-up featured hero rate cards (Gold 18k & USD)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            featuredSpecs.forEach { spec ->
+                FeaturedRateCard(
+                    spec = spec,
+                    rate = rates[spec.key],
+                    animationsEnabled = animationsEnabled,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-
-        // 2-column premium metallic rate tiles
-        val rows = remember { AssetCatalog.HOME_RATES.chunked(2) }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            rows.forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    pair.forEach { spec ->
-                        DailyRateTile(
-                            spec = spec,
-                            rate = rates[spec.key],
-                            modifier = Modifier.weight(1f)
-                        )
+        // Unified hairline-grouped matrix for remaining rates (no noisy nested boxes)
+        if (matrixRows.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            val matrixShape = RoundedCornerShape(16.dp)
+            val matrixBg = if (glass.isDark) {
+                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(matrixShape)
+                    .background(matrixBg)
+                    .border(0.75.dp, glass.glassBorderSubtle, matrixShape)
+            ) {
+                matrixRows.forEachIndexed { rowIdx, pair ->
+                    if (rowIdx > 0) {
+                        HorizontalDivider(color = glass.glassBorderSubtle, thickness = 0.75.dp)
                     }
-                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        pair.forEachIndexed { colIdx, spec ->
+                            if (colIdx > 0) {
+                                VerticalDivider(
+                                    color = glass.glassBorderSubtle,
+                                    thickness = 0.75.dp,
+                                    modifier = Modifier.fillMaxHeight().padding(vertical = 8.dp)
+                                )
+                            }
+                            CompactMatrixRateCell(
+                                spec = spec,
+                                rate = rates[spec.key],
+                                animationsEnabled = animationsEnabled,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
@@ -263,7 +319,7 @@ internal fun DailyRatesCard(
         HorizontalDivider(color = glass.glassBorderSubtle)
         Spacer(Modifier.height(4.dp))
 
-        // Footer jump link into «سایر دارایی‌ها» with optional masked portfolio total
+        // Footer entry point to «سایر دارایی‌های من»
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -275,7 +331,7 @@ internal fun DailyRatesCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Text(
                     text = "سایر دارایی‌های من",
                     style = MaterialTheme.typography.labelLarge,
@@ -306,7 +362,7 @@ internal fun DailyRatesCard(
                 }
             }
             Icon(
-                imageVector = Icons.Rounded.KeyboardArrowLeft, // non-mirrored: RTL forward chevron points left
+                imageVector = Icons.Rounded.KeyboardArrowLeft, // RTL forward chevron
                 contentDescription = "مشاهده سایر دارایی‌ها",
                 tint = MaterialTheme.colorScheme.primary
             )
@@ -315,35 +371,31 @@ internal fun DailyRatesCard(
 }
 
 @Composable
-private fun DailyRateTile(
+private fun FeaturedRateCard(
     spec: TrackedAssetSpec,
     rate: MarketRateEntity?,
+    animationsEnabled: Boolean,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLocketGlass.current
-    val shape = RoundedCornerShape(16.dp)
-    val bgTint = if (glass.isDark) {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val accent = accessibleTint(spec.accentColor, glass.isDark)
+    val shape = RoundedCornerShape(18.dp)
+    val bgBrush = remember(accent, glass.isDark) {
+        Brush.verticalGradient(
+            listOf(
+                accent.copy(alpha = if (glass.isDark) 0.16f else 0.10f),
+                accent.copy(alpha = if (glass.isDark) 0.05f else 0.03f)
+            )
+        )
     }
-    val itemStale = rate != null && com.example.modules.assets.MarketRatesRepository.isItemStale(rate)
-    val deltaColor = when (rate?.changeDirection) {
-        "UP" -> glass.depositColor
-        "DOWN" -> glass.withdrawColor
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
+    val itemStale = rate != null && MarketRatesRepository.isItemStale(rate)
 
     Column(
         modifier = modifier
             .clip(shape)
-            .background(bgTint)
-            .border(
-                width = 0.75.dp,
-                color = glass.glassBorderSubtle,
-                shape = shape
-            )
-            .padding(horizontal = 11.dp, vertical = 10.dp)
+            .background(bgBrush)
+            .border(0.85.dp, accent.copy(alpha = if (glass.isDark) 0.28f else 0.20f), shape)
+            .padding(horizontal = 12.dp, vertical = 12.dp)
             .semantics(mergeDescendants = true) {
                 contentDescription = if (rate != null) {
                     "${spec.titleFa}: ${Money.formatTomanFromRial(rate.priceRial, hideAmounts = false)}"
@@ -351,7 +403,7 @@ private fun DailyRateTile(
                     "${spec.titleFa}: نرخ در دسترس نیست"
                 }
             },
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -365,14 +417,14 @@ private fun DailyRateTile(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(24.dp)
+                        .size(26.dp)
                         .clip(CircleShape)
-                        .background(spec.accentColor.copy(alpha = 0.20f)),
+                        .background(accent.copy(alpha = 0.20f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = spec.symbolBadge,
-                        color = accessibleTint(spec.accentColor, glass.isDark),
+                        color = accent,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -380,57 +432,154 @@ private fun DailyRateTile(
                 }
                 Text(
                     text = spec.shortTitleFa,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            val pct = rate?.changePercent
-            if (pct != null && abs(pct) >= 0.01) {
-                val arrow = if (rate.changeDirection == "UP") "▲" else if (rate.changeDirection == "DOWN") "▼" else ""
-                val pctStr = PersianFormat.toPersianDigits(String.format(java.util.Locale.US, "%.1f", abs(pct))).replace('.', '٫')
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(deltaColor.copy(alpha = 0.14f))
-                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                ) {
+            RateDeltaPill(rate = rate)
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            if (rate != null) {
+                val tomanFormatted = remember(rate.priceRial) {
+                    val toman = rate.priceRial / 10L
+                    PersianFormat.formatInteger(toman)
+                }
+                AnimatedContent(
+                    targetState = tomanFormatted,
+                    transitionSpec = {
+                        if (animationsEnabled) {
+                            (slideInVertically(LocketMotion.smoothTween(220, true)) { it / 3 } +
+                                fadeIn(LocketMotion.smoothTween(180, true))) togetherWith
+                                (slideOutVertically(LocketMotion.exitTween(140, true)) { -it / 3 } +
+                                    fadeOut(LocketMotion.exitTween(120, true)))
+                        } else {
+                            fadeIn(LocketMotion.smoothTween(0, false)) togetherWith fadeOut(LocketMotion.exitTween(0, false))
+                        }
+                    },
+                    label = "hero_rate_value_${spec.key}"
+                ) { value ->
                     LtrText(
-                        text = "$arrow $pctStr٪",
-                        style = MaterialTheme.typography.labelSmall.copy(
+                        text = value,
+                        style = MaterialTheme.typography.titleMedium.copy(
                             fontFamily = VazirmatnFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = (-0.3).sp
                         ),
-                        color = deltaColor
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
-            }
-        }
-        if (rate != null) {
-            PrivacyAmountText(
-                rial = rate.priceRial,
-                hideAmounts = false,
-                animateChanges = false,
-                color = MaterialTheme.colorScheme.onSurface,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold
-                )
-            )
-            val sourceLabel = rate.sourceTimeText.takeIf { it.isNotBlank() }?.let { PersianFormat.toPersianDigits(it) }
-            if (sourceLabel != null || itemStale) {
                 Text(
-                    text = buildString {
-                        if (itemStale) append("قدیمی")
-                        if (itemStale && sourceLabel != null) append(" • ")
-                        if (sourceLabel != null) append("منبع: ").append(sourceLabel)
-                    },
+                    text = if (itemStale) "تومان • قدیمی" else "تومان",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                     color = if (itemStale) glass.warningColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            } else {
+                Text(
+                    text = "—",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "تومان",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactMatrixRateCell(
+    spec: TrackedAssetSpec,
+    rate: MarketRateEntity?,
+    animationsEnabled: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val glass = LocalLocketGlass.current
+    val accent = accessibleTint(spec.accentColor, glass.isDark)
+    val itemStale = rate != null && MarketRatesRepository.isItemStale(rate)
+
+    Column(
+        modifier = modifier
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = if (rate != null) {
+                    "${spec.titleFa}: ${Money.formatTomanFromRial(rate.priceRial, hideAmounts = false)}"
+                } else {
+                    "${spec.titleFa}: نرخ در دسترس نیست"
+                }
+            },
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(accent)
+                )
+                Text(
+                    text = spec.shortTitleFa,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            RateDeltaPill(rate = rate)
+        }
+        if (rate != null) {
+            val formatted = remember(rate.priceRial) {
+                PersianFormat.formatInteger(rate.priceRial / 10L)
+            }
+            AnimatedContent(
+                targetState = formatted,
+                transitionSpec = {
+                    fadeIn(LocketMotion.smoothTween(160, animationsEnabled)) togetherWith
+                        fadeOut(LocketMotion.exitTween(100, animationsEnabled))
+                },
+                label = "matrix_rate_value_${spec.key}"
+            ) { value ->
+                Row(
+                    verticalAlignment = Alignment.Bottom,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    LtrText(
+                        text = value,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontFamily = VazirmatnFamily,
+                            fontFeatureSettings = "tnum",
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = if (itemStale) glass.warningColor else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "تومان",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
         } else {
             Text(
@@ -441,3 +590,41 @@ private fun DailyRateTile(
         }
     }
 }
+
+@Composable
+private fun RateDeltaPill(rate: MarketRateEntity?) {
+    val pct = rate?.changePercent ?: return
+    if (abs(pct) < 0.01) return
+    val glass = LocalLocketGlass.current
+    val deltaColor = when (rate.changeDirection) {
+        "UP" -> glass.depositColor
+        "DOWN" -> glass.withdrawColor
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val arrow = when (rate.changeDirection) {
+        "UP" -> "▲"
+        "DOWN" -> "▼"
+        else -> ""
+    }
+    val pctStr = PersianFormat.toPersianDigits(
+        String.format(java.util.Locale.US, "%.1f", abs(pct))
+    ).replace('.', '٫')
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(deltaColor.copy(alpha = if (glass.isDark) 0.16f else 0.12f))
+            .padding(horizontal = 5.dp, vertical = 1.dp)
+    ) {
+        LtrText(
+            text = "$arrow $pctStr٪",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontFamily = VazirmatnFamily,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold
+            ),
+            color = deltaColor,
+            maxLines = 1
+        )
+    }
+}
+

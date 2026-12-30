@@ -270,7 +270,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                         options = modes.map { it.labelFa },
                         selectedIndex = modes.indexOf(activeMode).coerceAtLeast(0),
                         onSelect = { idx ->
-                            vm.settingsStore.update { s -> s.copy(themeMode = modes[idx]) }
+                            vm.updateSyncableSettings { s -> s.copy(themeMode = modes[idx]) }
                         }
                     )
                 }
@@ -484,23 +484,19 @@ fun SettingsScreen(vm: LocketViewModel) {
         item {
             GroupedListCard {
                 SettingSwitchRow("مخفی کردن مبالغ و شماره‌ها", settings.hideAmounts, horizontalPadding = 16.dp) {
-                    vm.settingsStore.update { s -> s.copy(hideAmounts = it) }
+                    vm.updateSyncableSettings { s -> s.copy(hideAmounts = it) }
                 }
                 LocketListDivider(insetStart = 16.dp)
                 SettingSwitchRow("پیشنهاد هوشمند دسته‌بندی", settings.autoCategorySuggestions, horizontalPadding = 16.dp) {
-                    vm.settingsStore.update { s -> s.copy(autoCategorySuggestions = it) }
+                    vm.updateSyncableSettings { s -> s.copy(autoCategorySuggestions = it) }
                 }
                 LocketListDivider(insetStart = 16.dp)
                 SettingSwitchRow("تشخیص انتقال داخلی", settings.detectInternalTransfers, horizontalPadding = 16.dp) {
-                    vm.settingsStore.update { s -> s.copy(detectInternalTransfers = it) }
-                }
-                LocketListDivider(insetStart = 16.dp)
-                SettingSwitchRow("اعلان بی‌صدای تراکنش", settings.silentTransactionNotifications, horizontalPadding = 16.dp) {
-                    vm.settingsStore.update { s -> s.copy(silentTransactionNotifications = it) }
+                    vm.updateSyncableSettings { s -> s.copy(detectInternalTransfers = it) }
                 }
                 LocketListDivider(insetStart = 16.dp)
                 SettingSwitchRow("ساعت سکوت یادآورها (دارو معاف است)", settings.quietHoursEnabled, horizontalPadding = 16.dp) {
-                    vm.settingsStore.update { s -> s.copy(quietHoursEnabled = it) }
+                    vm.updateSyncableSettings { s -> s.copy(quietHoursEnabled = it) }
                 }
                 LocketListDivider(insetStart = 16.dp)
                 SettingSwitchRow(
@@ -746,26 +742,156 @@ fun SettingsScreen(vm: LocketViewModel) {
 
     if (showDevicesDialog) {
         var confirmRevoke by remember { mutableStateOf<com.example.core.account.DeviceSession?>(null) }
+        var confirmSignOutOthers by remember { mutableStateOf(false) }
+        var renameTarget by remember { mutableStateOf<com.example.core.account.DeviceSession?>(null) }
+        LaunchedEffect(showDevicesDialog) { vm.refreshDevices() }
+        val activeCount = devices.count { it.revokedAt == null }
+        val revokedCount = devices.count { it.revokedAt != null }
         AlertDialog(
             onDismissRequest = { showDevicesDialog = false },
             shape = LocketDialogShape,
-            title = { Text("دستگاه‌ها و نشست‌ها", fontWeight = FontWeight.Bold) },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("دستگاه‌ها و نشست‌ها", fontWeight = FontWeight.Bold)
+                        Text(
+                            "${PersianFormat.formatInt(activeCount)} فعال • ${PersianFormat.formatInt(revokedCount)} لغوشده",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = { vm.refreshDevices() },
+                        modifier = Modifier.testTag("refresh_devices_button")
+                    ) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "به‌روزرسانی نشست‌ها")
+                    }
+                }
+            },
             text = {
                 Column(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    devices.forEach { d ->
-                        GlassCard(padding = 10.dp) {
-                            Text(d.deviceName + if (d.isCurrent) " (همین گوشی)" else "", fontWeight = FontWeight.Bold)
-                            Text("آخرین فعالیت: ${JalaliCalendar.relativeDayLabel(d.lastSeenAt)} • ${if (d.revokedAt != null) "لغوشده" else "فعال"}", style = MaterialTheme.typography.labelSmall)
-                            if (!d.isCurrent && d.revokedAt == null) {
-                                TextButton(onClick = { confirmRevoke = d }, modifier = Modifier.heightIn(min = 48.dp)) { Text("لغو دسترسی", color = MaterialTheme.colorScheme.error) }
+                    if (devices.isEmpty()) {
+                        Text(
+                            "هیچ نشستی ثبت نشده است.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    devices.sortedWith(
+                        compareByDescending<com.example.core.account.DeviceSession> { it.isCurrent }
+                            .thenBy { it.revokedAt != null }
+                            .thenByDescending { it.lastSeenAt }
+                    ).forEach { d ->
+                        val isRevoked = d.revokedAt != null
+                        val platformIcon = when (d.platform.lowercase()) {
+                            "android" -> Icons.Rounded.PhoneAndroid
+                            "windows" -> Icons.Rounded.LaptopWindows
+                            else -> Icons.Rounded.Devices
+                        }
+                        val platformLabel = when (d.platform.lowercase()) {
+                            "android" -> "اندروید"
+                            "windows" -> "ویندوز"
+                            else -> "سایر"
+                        }
+                        val firstSeenText = if (d.firstSeenAt > 0L) {
+                            "${JalaliCalendar.fromEpochMillis(d.firstSeenAt).formatLong()} • ${JalaliCalendar.formatTime(d.firstSeenAt)}"
+                        } else "—"
+                        val lastSeenText = if (d.lastSeenAt > 0L) {
+                            "${JalaliCalendar.relativeDayLabel(d.lastSeenAt)} • ${JalaliCalendar.formatTime(d.lastSeenAt)}"
+                        } else "—"
+                        GlassCard(padding = 12.dp) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                LocketIconTile(
+                                    icon = platformIcon,
+                                    tint = if (isRevoked) MaterialTheme.colorScheme.outline
+                                    else if (d.isCurrent) LocalLocketGlass.current.depositColor
+                                    else MaterialTheme.colorScheme.primary,
+                                    size = 38.dp,
+                                    iconSize = 19.dp,
+                                    cornerRadius = 12.dp
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        d.deviceName,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            platformLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (d.isCurrent) {
+                                            LocketBadgePill(
+                                                text = "همین گوشی",
+                                                tint = LocalLocketGlass.current.depositColor
+                                            )
+                                        }
+                                        LocketBadgePill(
+                                            text = if (isRevoked) "لغوشده" else "فعال",
+                                            tint = if (isRevoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            LocketListDivider(insetStart = 0.dp)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                "اولین ورود: $firstSeenText",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                "آخرین فعالیت: $lastSeenText",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (!isRevoked) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+                                ) {
+                                    TextButton(
+                                        onClick = { renameTarget = d },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("تغییر نام")
+                                    }
+                                    TextButton(
+                                        onClick = { confirmRevoke = d },
+                                        modifier = Modifier.heightIn(min = 48.dp).testTag("revoke_device_${d.id}")
+                                    ) {
+                                        Text(
+                                            if (d.isCurrent) "لغو همین نشست" else "لغو دسترسی",
+                                            color = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
-                    OutlinedButton(onClick = { vm.signOutEverywhere() }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text("خروج از سایر دستگاه‌ها")
+                    if (devices.any { !it.isCurrent && it.revokedAt == null }) {
+                        OutlinedButton(
+                            onClick = { confirmSignOutOthers = true },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("revoke_other_devices_button")
+                        ) {
+                            Text("خروج از سایر دستگاه‌ها", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             },
@@ -775,13 +901,26 @@ fun SettingsScreen(vm: LocketViewModel) {
             AlertDialog(
                 onDismissRequest = { confirmRevoke = null },
                 shape = LocketDialogShape,
-                title = { Text("لغو دسترسی دستگاه؟", fontWeight = FontWeight.Bold) },
-                text = { Text("آیا مطمئن هستید که می‌خواهید دسترسی «${target.deviceName}» را لغو کنید؟ این دستگاه دیگر نمی‌تواند همگام‌سازی کند.") },
+                title = {
+                    Text(
+                        if (target.isCurrent) "لغو دسترسی همین گوشی؟" else "لغو دسترسی دستگاه؟",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Text(
+                        if (target.isCurrent)
+                            "با لغو این نشست، برنامه بلافاصله قفل می‌شود و این گوشی دیگر نمی‌تواند با سرور همگام‌سازی کند."
+                        else
+                            "آیا مطمئن هستید که می‌خواهید دسترسی «${target.deviceName}» را لغو کنید؟ این دستگاه بلافاصله دسترسی همگام‌سازی را از دست می‌دهد."
+                    )
+                },
                 confirmButton = {
                     Button(
                         onClick = {
                             vm.revokeDevice(target.id)
                             confirmRevoke = null
+                            if (target.isCurrent) showDevicesDialog = false
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier.heightIn(min = 48.dp)
@@ -789,6 +928,61 @@ fun SettingsScreen(vm: LocketViewModel) {
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmRevoke = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
+                }
+            )
+        }
+        if (confirmSignOutOthers) {
+            AlertDialog(
+                onDismissRequest = { confirmSignOutOthers = false },
+                shape = LocketDialogShape,
+                title = { Text("خروج از سایر دستگاه‌ها؟", fontWeight = FontWeight.Bold) },
+                text = { Text("دسترسی همه دستگاه‌های فعال به‌جز همین گوشی بلافاصله لغو می‌شود.") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.signOutEverywhere()
+                            confirmSignOutOthers = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("لغو سایر دستگاه‌ها") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmSignOutOthers = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
+                }
+            )
+        }
+        renameTarget?.let { target ->
+            var newName by remember(target.id) { mutableStateOf(target.deviceName) }
+            AlertDialog(
+                onDismissRequest = { renameTarget = null },
+                shape = LocketDialogShape,
+                title = { Text("تغییر نام دستگاه", fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(
+                        value = newName,
+                        onValueChange = { newName = it },
+                        label = { Text("نام دستگاه") },
+                        singleLine = true,
+                        shape = com.example.ui.components.LocketFieldShape,
+                        colors = com.example.ui.components.locketTextFieldColors(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val trimmed = newName.trim()
+                            if (trimmed.isNotEmpty()) {
+                                vm.renameDevice(target.id, trimmed)
+                                renameTarget = null
+                            }
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("ذخیره") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renameTarget = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
                 }
             )
         }

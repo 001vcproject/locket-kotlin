@@ -113,7 +113,7 @@ private fun Modifier.sharedBankCard(accountId: String, zIndex: Float): Modifier 
             rememberSharedContentState(key = "bank_card_$accountId"),
             animatedVisibilityScope = visibility,
             zIndexInOverlay = zIndex,
-            boundsTransform = { _, _ -> spring(dampingRatio = 0.86f, stiffness = 320f) }
+            boundsTransform = { _, _ -> LocketMotion.deckSpring(true) }
         )
     }
 }
@@ -238,14 +238,19 @@ internal fun BankCard(
 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val lift by animateDpAsState(
-        targetValue = if (pressed) (-6).dp else 0.dp,
+    val pressLiftPx by animateFloatAsState(
+        targetValue = if (pressed) -14f else 0f,
         animationSpec = LocketMotion.pressSpring(animations),
-        label = "card_lift"
+        label = "card_lift_px"
+    )
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.985f else 1f,
+        animationSpec = LocketMotion.pressSpring(animations),
+        label = "card_scale"
     )
     val rotation by animateFloatAsState(
         targetValue = if (flipped) 180f else 0f,
-        animationSpec = if (animations) spring(dampingRatio = 0.82f, stiffness = 260f) else snap(),
+        animationSpec = if (animations) spring(dampingRatio = 0.84f, stiffness = 280f) else snap(),
         label = "card_flip"
     )
     // The faces swap while the card is edge-on.
@@ -254,10 +259,12 @@ internal fun BankCard(
 
     Box(
         modifier = modifier
-            .offset(y = lift)
             .sharedBankCard(account.id, zIndex)
             .fillMaxWidth()
             .graphicsLayer {
+                translationY = pressLiftPx * (density / 2.75f).coerceIn(0.6f, 1.5f)
+                scaleX = pressScale
+                scaleY = pressScale
                 rotationY = rotation
                 cameraDistance = 14f * density
             }

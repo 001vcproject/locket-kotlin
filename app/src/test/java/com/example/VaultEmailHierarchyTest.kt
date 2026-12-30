@@ -134,15 +134,15 @@ class VaultEmailHierarchyTest {
             assertEquals(1, hierarchy.inboxes.size)
             val inbox = hierarchy.inboxes.single()
             assertEquals(VaultHierarchyBuilder.deterministicEmailId(accountId, "alice@gmail.com"), inbox.email.id)
-            // Provider login password copied to the new EMAIL inbox without losing original LOGIN
+            // Provider login password copied to the new EMAIL inbox without losing any secret
             assertEquals("fake-mail-pass", repo.decryptItem(inbox.email, dek).getOrNull()?.secret)
             assertEquals("mail-note", repo.decryptItem(inbox.email, dek).getOrNull()?.notes)
-            // Both original LOGINs stay intact under the inbox
-            assertEquals(setOf(gmailLogin.id, ghLogin.id), inbox.sites.map { it.site.id }.toSet())
-            // Mail token attached directly under email; GitHub token attached under unique github.com site
-            assertEquals(listOf(mailToken.id), inbox.extraFields.map { it.id })
-            val ghGroup = inbox.sites.first { it.site.id == ghLogin.id }
-            assertEquals(listOf(ghToken.id), ghGroup.extraFields.map { it.id })
+            // Legacy LOGINs are losslessly flattened to TOKEN directly under the email alongside mailToken & ghToken
+            val fieldIds = inbox.extraFields.map { it.id }.toSet()
+            assertEquals(setOf(gmailLogin.id, ghLogin.id, mailToken.id, ghToken.id), fieldIds)
+            assertTrue(inbox.extraFields.all { it.itemKind == VaultItemKind.TOKEN })
+            assertEquals("fake-gh-pass", repo.decryptItem(inbox.extraFields.first { it.id == ghLogin.id }, dek).getOrNull()?.secret)
+            assertEquals("fake-gh-tok", repo.decryptItem(inbox.extraFields.first { it.id == ghToken.id }, dek).getOrNull()?.secret)
             // Unmapped item stays reachable in Unassigned (never deleted/hidden)
             assertEquals(listOf(looseToken.id), hierarchy.unassignedItems.map { it.id })
 
@@ -196,7 +196,17 @@ class VaultEmailHierarchyTest {
             )
             val email = (repoA.saveEmail(accountId, dek, "ops@example.com", "Ops", "fake-e-pw", "") as AppResult.Ok).value
             val site1 = (repoA.saveItem(accountId, dek, VaultItemKind.LOGIN, "Cloud", "ops", "cloud.test", "fake-s1", "", parentId = email.id) as AppResult.Ok).value
-            val site1Field = (repoA.saveItem(accountId, dek, VaultItemKind.TOKEN, "API Key", "k1", "", "fake-k1", "", parentId = site1.id) as AppResult.Ok).value
+            val encSite1Field = CryptoEngine.encryptString("fake-k1", dek)
+            val site1Field = VaultItemEntity(
+                id = "legacy-site1-field", accountId = accountId, parentId = site1.id,
+                itemKind = VaultItemKind.TOKEN, title = "API Key",
+                usernameOrLabel = "k1", websiteOrApp = "",
+                secretEncrypted = encSite1Field.ciphertextBase64, secretIv = encSite1Field.ivBase64,
+                totpMetaEncrypted = "", totpMetaIv = "", notesEncrypted = "", notesIv = "",
+                createdAt = site1.createdAt, updatedAt = site1.updatedAt, version = 1L
+            )
+            dbA.vaultDao().upsertItem(site1Field)
+            outboxA.add(SyncRecordSerializer.fromVaultItem(site1Field))
             val emailToken = (repoA.saveItem(accountId, dek, VaultItemKind.TOKEN, "GH Token", "gh", "", "fake-gh", "", parentId = email.id) as AppResult.Ok).value
             val preTrashedSite = (repoA.saveItem(accountId, dek, VaultItemKind.LOGIN, "Old", "ops", "old.test", "fake-old", "", parentId = email.id) as AppResult.Ok).value
 
@@ -209,10 +219,10 @@ class VaultEmailHierarchyTest {
             SyncRecordApplier(dbB).applyPulledRecords(outboxA)
             outboxA.clear()
 
-            // Trash email -> cascades to site1, site1Field, emailToken (same batch trashedAt)
+            // Trash email -> cascades to all 3 descendants (same batch trashedAt)
             val counts = repoA.moveToTrashCascade(dbA.vaultDao().findById(email.id)!!)
-            assertEquals(1, counts.siteCount)
-            assertEquals(2, counts.fieldCount)
+            assertEquals(3, counts.fieldCount)
+            assertEquals(3, counts.totalDescendants)
             assertTrue(dbA.vaultDao().findById(site1.id)!!.trashed)
             assertTrue(dbA.vaultDao().findById(site1Field.id)!!.trashed)
             assertTrue(dbA.vaultDao().findById(emailToken.id)!!.trashed)
@@ -282,10 +292,21 @@ class VaultEmailHierarchyTest {
             val email = (repo.saveEmail(accountId, dek, "dev@example.com", "Dev", "fake-dev-pw", "note") as AppResult.Ok).value
             val token = (repo.saveItem(accountId, dek, VaultItemKind.TOKEN, "Supabase", "sb", "supabase.co", "fake-sb", "", parentId = email.id) as AppResult.Ok).value
             val site = (repo.saveItem(accountId, dek, VaultItemKind.LOGIN, "GitHub", "dev", "github.com", "fake-gh", "", parentId = email.id) as AppResult.Ok).value
-            val totp = (repo.saveItem(
-                accountId, dek, VaultItemKind.TOTP, "GitHub 2FA", "dev", "github.com",
-                "JBSWY3DPEHPK3PXP", "", TotpAlgorithm.SHA1, 6, 30, parentId = site.id
-            ) as AppResult.Ok).value
+            val encTotp = CryptoEngine.encryptString("JBSWY3DPEHPK3PXP", dek)
+            val encTotpMeta = CryptoEngine.encryptString(
+                """{"algorithm":"SHA1","digits":6,"period":30,"issuer":"GitHub"}""",
+                dek
+            )
+            val totp = VaultItemEntity(
+                id = "legacy-gh-totp", accountId = accountId, parentId = site.id,
+                itemKind = VaultItemKind.TOTP, title = "GitHub 2FA",
+                usernameOrLabel = "dev", websiteOrApp = "github.com",
+                secretEncrypted = encTotp.ciphertextBase64, secretIv = encTotp.ivBase64,
+                totpMetaEncrypted = encTotpMeta.ciphertextBase64, totpMetaIv = encTotpMeta.ivBase64,
+                notesEncrypted = "", notesIv = "",
+                createdAt = site.createdAt, updatedAt = site.updatedAt, version = 1L
+            )
+            dbSource.vaultDao().upsertItem(totp)
 
             val payload = EncryptedBackupManager.buildFullDatabasePayload(dbSource, accountId, dek)
             val blob = EncryptedBackupManager.exportEncrypted(
@@ -297,9 +318,7 @@ class VaultEmailHierarchyTest {
             val h = VaultHierarchyBuilder.build(dbDest.vaultDao().getVaultItemsOnce(accountId))
             assertEquals(1, h.inboxes.size)
             assertEquals(email.id, h.inboxes.single().email.id)
-            assertEquals(listOf(token.id), h.inboxes.single().extraFields.map { it.id })
-            assertEquals(listOf(site.id), h.inboxes.single().sites.map { it.site.id })
-            assertEquals(listOf(totp.id), h.inboxes.single().sites.single().extraFields.map { it.id })
+            assertEquals(setOf(token.id, site.id, totp.id), h.inboxes.single().extraFields.map { it.id }.toSet())
 
             // Simulate legacy v2 backup payload JSON lacking parentId on vault items
             val legacyJson = JSONObject().put(
@@ -337,12 +356,22 @@ class VaultEmailHierarchyTest {
             val repo = VaultRepository(db.vaultDao(), scope, database = db)
             val email = (repo.saveEmail(accountId, dek, "me@domain.test", "Personal", "SUPER_SECRET_INBOX", "secret-note-xyz") as AppResult.Ok).value
             val site = (repo.saveItem(accountId, dek, VaultItemKind.LOGIN, "GitLab", "me", "gitlab.test", "ULTRA_SECRET_SITE", "", parentId = email.id) as AppResult.Ok).value
-            repo.saveItem(accountId, dek, VaultItemKind.TOKEN, "CI Token", "runner", "", "TOKEN_SECRET_VALUE", "", parentId = site.id)
+            val encCiTok = CryptoEngine.encryptString("TOKEN_SECRET_VALUE", dek)
+            val ciTok = VaultItemEntity(
+                id = "legacy-ci-tok", accountId = accountId, parentId = site.id,
+                itemKind = VaultItemKind.TOKEN, title = "CI Token",
+                usernameOrLabel = "runner", websiteOrApp = "",
+                secretEncrypted = encCiTok.ciphertextBase64, secretIv = encCiTok.ivBase64,
+                totpMetaEncrypted = "", totpMetaIv = "", notesEncrypted = "", notesIv = "",
+                createdAt = site.createdAt, updatedAt = site.updatedAt, version = 1L
+            )
+            db.vaultDao().upsertItem(ciTok)
 
             val h = VaultHierarchyBuilder.build(db.vaultDao().getVaultItemsOnce(accountId))
             assertEquals(1, VaultHierarchyBuilder.search(h, "domain.test").inboxes.size)
-            assertEquals(1, VaultHierarchyBuilder.search(h, "gitlab").inboxes.single().sites.size)
-            assertEquals(1, VaultHierarchyBuilder.search(h, "CI Token").inboxes.single().sites.single().extraFields.size)
+            assertEquals(2, VaultHierarchyBuilder.search(h, "domain.test").inboxes.single().extraFields.size)
+            assertTrue(VaultHierarchyBuilder.search(h, "gitlab").inboxes.single().extraFields.any { it.title == "GitLab" })
+            assertTrue(VaultHierarchyBuilder.search(h, "CI Token").inboxes.single().extraFields.any { it.title == "CI Token" })
             // Must NEVER match secret values or notes
             assertTrue(VaultHierarchyBuilder.search(h, "SUPER_SECRET_INBOX").inboxes.isEmpty())
             assertTrue(VaultHierarchyBuilder.search(h, "ULTRA_SECRET_SITE").inboxes.isEmpty())

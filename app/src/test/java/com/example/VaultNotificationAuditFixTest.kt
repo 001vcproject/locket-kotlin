@@ -67,7 +67,7 @@ class VaultNotificationAuditFixTest {
             assertEquals(0, repo.migrateLegacyItemsIfNeeded(accountId, dek))
             val hierarchy = VaultHierarchyBuilder.build(db.vaultDao().getVaultItemsOnce(accountId))
             assertEquals(listOf(login.id), hierarchy.unassignedItems.map { it.id })
-            assertTrue(hierarchy.inboxes.single().sites.isEmpty())
+            assertTrue(hierarchy.inboxes.single().extraFields.isEmpty())
         } finally {
             db.close()
         }
@@ -112,10 +112,16 @@ class VaultNotificationAuditFixTest {
             ) as AppResult.Ok).value
             val token = (repo.saveItem(
                 accountId, dek, VaultItemKind.TOKEN, "Key", "k",
-                "", "fake-k", "", parentId = site.id
+                "", "fake-k", "", parentId = email.id
             ) as AppResult.Ok).value
 
-            // Token under token, site under site: both invalid.
+            // In the simplified model, only EMAIL can be a parent — TOKEN/LOGIN cannot.
+            assertTrue(
+                repo.saveItem(
+                    accountId, dek, VaultItemKind.TOKEN, "UnderLogin", "u",
+                    "", "fake-u", "", parentId = site.id
+                ) is AppResult.Err
+            )
             assertTrue(
                 repo.saveItem(
                     accountId, dek, VaultItemKind.TOKEN, "Bad", "b",
@@ -134,7 +140,7 @@ class VaultNotificationAuditFixTest {
             ) as AppResult.Ok).value
             assertTrue(
                 repo.saveItem(
-                    accountId, dek, VaultItemKind.LOGIN, "Cross", "c",
+                    accountId, dek, VaultItemKind.TOKEN, "Cross", "c",
                     "cross.test", "fake-c", "", parentId = otherEmail.id
                 ) is AppResult.Err
             )
@@ -155,20 +161,33 @@ class VaultNotificationAuditFixTest {
             val email = (repo.saveEmail(
                 accountId, dek, "kind@example.com", "", "fake-e", ""
             ) as AppResult.Ok).value
-            val site = (repo.saveItem(
-                accountId, dek, VaultItemKind.LOGIN, "Cloud", "ops",
-                "cloud.test", "fake-s", "", parentId = email.id
-            ) as AppResult.Ok).value
-            repo.saveItem(
-                accountId, dek, VaultItemKind.TOKEN, "Key", "k",
-                "", "fake-k", "", parentId = site.id
+            val legacyParent = VaultItemEntity(
+                id = "legacy-parent-with-child", accountId = accountId, parentId = email.id,
+                itemKind = VaultItemKind.LOGIN, title = "Cloud", usernameOrLabel = "ops",
+                websiteOrApp = "cloud.test",
+                secretEncrypted = CryptoEngine.encryptString("fake-s", dek).ciphertextBase64,
+                secretIv = CryptoEngine.encryptString("fake-s", dek).ivBase64,
+                totpMetaEncrypted = "", totpMetaIv = "", notesEncrypted = "", notesIv = "",
+                createdAt = 1L, updatedAt = 1L, version = 1L
+            )
+            db.vaultDao().upsertItem(legacyParent)
+            val childEnc = CryptoEngine.encryptString("fake-k", dek)
+            db.vaultDao().upsertItem(
+                VaultItemEntity(
+                    id = "legacy-child", accountId = accountId, parentId = legacyParent.id,
+                    itemKind = VaultItemKind.TOKEN, title = "Key", usernameOrLabel = "k",
+                    websiteOrApp = "",
+                    secretEncrypted = childEnc.ciphertextBase64, secretIv = childEnc.ivBase64,
+                    totpMetaEncrypted = "", totpMetaIv = "", notesEncrypted = "", notesIv = "",
+                    createdAt = 1L, updatedAt = 1L, version = 1L
+                )
             )
             val changed = repo.saveItem(
                 accountId, dek, VaultItemKind.TOKEN, "Cloud", "ops",
-                "cloud.test", "fake-s", "", existing = site, parentId = email.id
+                "cloud.test", "fake-s", "", existing = legacyParent, parentId = email.id
             )
             assertTrue(changed is AppResult.Err)
-            assertEquals(VaultItemKind.LOGIN, db.vaultDao().findById(site.id)!!.itemKind)
+            assertEquals(VaultItemKind.LOGIN, db.vaultDao().findById(legacyParent.id)!!.itemKind)
         } finally {
             db.close()
         }
@@ -227,10 +246,17 @@ class VaultNotificationAuditFixTest {
                 accountId, dek, VaultItemKind.LOGIN, "Cloud", "ops",
                 "cloud.test", "fake-s", "", parentId = email.id
             ) as AppResult.Ok).value
-            val token = (repo.saveItem(
-                accountId, dek, VaultItemKind.TOKEN, "Key", "k",
-                "", "fake-k", "", parentId = site.id
-            ) as AppResult.Ok).value
+            // Insert legacy nested token directly as sync/old backup would deliver it.
+            val tokEnc = CryptoEngine.encryptString("fake-k", dek)
+            val token = VaultItemEntity(
+                id = "nested-tok", accountId = accountId, parentId = site.id,
+                itemKind = VaultItemKind.TOKEN, title = "Key", usernameOrLabel = "k",
+                websiteOrApp = "",
+                secretEncrypted = tokEnc.ciphertextBase64, secretIv = tokEnc.ivBase64,
+                totpMetaEncrypted = "", totpMetaIv = "", notesEncrypted = "", notesIv = "",
+                createdAt = 1L, updatedAt = 1L, version = 1L
+            )
+            db.vaultDao().upsertItem(token)
             // Corrupt/future-client depth: a field under the token, inserted
             // directly the way sync apply would write it.
             val enc = CryptoEngine.encryptString("fake-deep", dek)

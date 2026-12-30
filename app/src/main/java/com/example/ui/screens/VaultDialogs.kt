@@ -75,17 +75,18 @@ import kotlinx.coroutines.withContext
 internal fun AddVaultItemDialog(
     existing: VaultItemEntity? = null,
     initialDecrypted: com.example.modules.vault.DecryptedVaultItem? = null,
-    defaultKind: String = "LOGIN",
+    defaultKind: String = "TOKEN",
     fixedParentId: String? = null,
     availableParents: List<VaultItemEntity> = emptyList(),
-    allowedKinds: List<Pair<String, String>> = listOf("LOGIN" to "ورود", "TOTP" to "TOTP", "TOKEN" to "توکن"),
+    allowedKinds: List<Pair<String, String>> = listOf("TOKEN" to "توکن / فیلد امن", "TOTP" to "کد یک‌بارمصرف (TOTP)"),
     onDismiss: () -> Unit,
     onSave: (String, String, String, String, String, String, TotpAlgorithm, Int, Int, String?, (String) -> Unit) -> Unit
 ) {
     // H-07/M-06: secrets live in remember, never rememberSaveable (saved
     // state). Non-secret draft fields are saveable so rotation keeps them.
     var kind by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
-        mutableStateOf(existing?.itemKind?.takeIf { it != "EMAIL" } ?: defaultKind)
+        val raw = existing?.itemKind?.takeIf { it != "EMAIL" && it != "LOGIN" }
+        mutableStateOf(raw ?: defaultKind)
     }
     var selectedParentId by androidx.compose.runtime.saveable.rememberSaveable(existing?.id) {
         mutableStateOf(existing?.parentId ?: fixedParentId.orEmpty())
@@ -126,8 +127,7 @@ internal fun AddVaultItemDialog(
     }
 
     val dialogTitle = when {
-        existing != null -> "ویرایش مورد گاوصندوق"
-        kind == "LOGIN" -> "افزودن سایت"
+        existing != null -> "ویرایش توکن / فیلد امن"
         kind == "TOTP" -> "افزودن کد یک‌بارمصرف"
         else -> "افزودن توکن / فیلد امن"
     }
@@ -175,13 +175,13 @@ internal fun AddVaultItemDialog(
                 LocketTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = "عنوان سرویس",
+                    label = if (kind == "TOTP") "نام سرویس" else "نام توکن / فیلد",
                     singleLine = true
                 )
                 LocketCodeField(
                     value = user,
                     onValueChange = { user = it },
-                    label = if (kind == "TOKEN") "برچسب توکن" else "نام کاربری",
+                    label = if (kind == "TOKEN") "برچسب یا توضیح کوتاه (اختیاری)" else "نام کاربری",
                     keyboardType = KeyboardType.Email
                 )
                 AnimatedVisibility(
@@ -572,7 +572,7 @@ internal fun AddEditEmailDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    "هر ایمیل به‌عنوان یک صندوق اصلی نمایش داده می‌شود و رمز، توکن‌ها و سایت‌های متصل زیر آن قرار می‌گیرند.",
+                    "هر ایمیل رمز خودش و همه توکن‌ها و فیلدهای امن مرتبط را در یکجا و به‌صورت رمزنگاری‌شده نگه می‌دارد.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -652,11 +652,9 @@ internal fun AddEditEmailDialog(
 internal fun ReassignParentDialog(
     item: VaultItemEntity,
     emails: List<VaultItemEntity>,
-    sites: List<VaultItemEntity>,
     onSelectParent: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val canAttachToSites = item.itemKind == "TOKEN" || item.itemKind == "TOTP"
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = LocketDialogShape,
@@ -667,7 +665,7 @@ internal fun ReassignParentDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    "مقصد جدید را برای این مورد انتخاب کنید:",
+                    "ایمیل مقصد را برای این مورد انتخاب کنید:",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -688,36 +686,6 @@ internal fun ReassignParentDialog(
                                 Icon(Icons.Rounded.AlternateEmail, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                                 LtrText(
                                     email.usernameOrLabel.ifBlank { email.title },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (selected) {
-                                    Icon(Icons.Rounded.Check, "انتخاب‌شده", tint = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                        }
-                    }
-                }
-                if (canAttachToSites && sites.isNotEmpty()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text("سایت‌های متصل", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                    sites.forEach { site ->
-                        val selected = item.parentId == site.id
-                        GlassCard(
-                            onClick = { onSelectParent(site.id) },
-                            accentTint = if (selected) MaterialTheme.colorScheme.primary else null,
-                            padding = 12.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(Icons.Rounded.Language, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                                Text(
-                                    site.title,
                                     style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,

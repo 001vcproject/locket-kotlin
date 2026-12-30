@@ -417,17 +417,14 @@ object LocketNotifications {
             .build()
     }
 
-    /** Silent neutral transaction notification grouped under persistent summary — NEVER leaks bank, direction, or amount. */
+    /**
+     * New-transaction phone notifications are intentionally disabled: transactions
+     * appear strictly inside the app while only the silent «لاکت فعال است»
+     * persistent notification and reminder alerts use the notification shade.
+     */
+    @Suppress("UNUSED_PARAMETER")
     fun showSilentTransactionNotification(context: Context, txId: String) {
-        ensureChannels(context)
-        if (!canPost(context)) return
-
-        val notif = buildSilentTransactionNotification(context, txId)
-        try {
-            NotificationManagerCompat.from(context).notify(txId.hashCode(), notif)
-        } catch (_: SecurityException) {
-            // Permission may be revoked concurrently by user settings
-        }
+        // Intentionally no-op by owner preference.
     }
 
     /**

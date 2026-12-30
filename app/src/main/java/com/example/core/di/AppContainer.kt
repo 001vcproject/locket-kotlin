@@ -10,6 +10,7 @@ import com.example.core.crypto.AndroidKeystoreProvider
 import com.example.core.crypto.PinLockManager
 import com.example.core.data.AppSettingsStore
 import com.example.core.data.LocketDatabase
+import com.example.core.data.LocketSettings
 import com.example.core.modules.LocketModuleDescriptor
 import com.example.core.modules.ModuleRegistry
 import com.example.core.sync.PlainSyncRecord
@@ -185,8 +186,23 @@ class AppContainer(
             db.vaultDao().getVaultItemsIncludingDeleted(accountId).forEach {
                 add(SyncRecordSerializer.fromVaultItem(it))
             }
+            if (settingsStore.settings.value.settingsSyncUpdatedAt > 0L) {
+                add(SyncRecordSerializer.fromSettings(accountId, settingsStore.settings.value))
+            }
         }
         records.forEach { syncEngine.enqueueEncrypted(it, dek, deviceId, refreshStatus = false) }
+    }
+
+    /** Encrypts and queues the current syncable user preferences in the outbox. */
+    suspend fun enqueueSettingsForSync(accountId: String, settings: LocketSettings = settingsStore.settings.value) {
+        val dek = activeDekProvider() ?: return
+        val deviceId = activeDeviceIdProvider()
+        syncEngine.enqueueEncrypted(
+            SyncRecordSerializer.fromSettings(accountId, settings),
+            dek,
+            deviceId,
+            refreshStatus = true
+        )
     }
 
     /**
@@ -299,7 +315,7 @@ class AppContainer(
                     com.example.core.notifications.NotificationRateCache.getLastAttemptAt(appContext)
                 }
             )
-            syncRecordApplier = SyncRecordApplier(db, reminderScheduler)
+            syncRecordApplier = SyncRecordApplier(db, reminderScheduler, settingsStore)
         }
         return db
     }
@@ -375,6 +391,8 @@ class AppContainer(
                 override val route = "settings"
                 override val icon = Icons.Rounded.Settings
                 override val order = 4
+                override val syncRecordTypes = listOf(SyncRecordSerializer.TYPE_SETTINGS)
+                override val settingsSummaryFa = "ظاهر، حریم خصوصی، ساعت سکوت و ترجیحات همگام‌سازی‌شده"
             }
         )
     )

@@ -51,6 +51,7 @@ data class DeviceSession(
     val deviceName: String,
     val platform: String = "android",
     val lastSeenAt: Long,
+    val firstSeenAt: Long = lastSeenAt,
     val revokedAt: Long? = null,
     val isCurrent: Boolean = false
 )

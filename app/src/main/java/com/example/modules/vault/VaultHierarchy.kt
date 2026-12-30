@@ -6,37 +6,28 @@ import com.example.core.util.PersianFormat
 
 object VaultItemKind {
     const val EMAIL = "EMAIL"
-    const val LOGIN = "LOGIN"
+    const val LOGIN = "LOGIN" // Legacy kind; auto-migrated to TOKEN on unlock/restore.
     const val TOTP = "TOTP"
     const val TOKEN = "TOKEN"
 
     fun labelFa(kind: String): String = when (kind) {
         EMAIL -> "ایمیل"
-        LOGIN -> "سایت / ورود"
+        LOGIN -> "فیلد / ورود قدیمی"
         TOTP -> "کد یک‌بارمصرف"
         TOKEN -> "توکن / فیلد امن"
         else -> "مورد امن"
     }
 }
 
-data class VaultSiteGroup(
-    val site: VaultItemEntity,
-    val extraFields: List<VaultItemEntity>
-)
-
 data class VaultInboxGroup(
     val email: VaultItemEntity,
-    val extraFields: List<VaultItemEntity>,
-    val sites: List<VaultSiteGroup>
+    val extraFields: List<VaultItemEntity>
 ) {
     val displayEmail: String
         get() = email.usernameOrLabel.ifBlank { email.title }
 
-    val siteCount: Int
-        get() = sites.size
-
     val totalFieldCount: Int
-        get() = extraFields.size + sites.sumOf { it.extraFields.size }
+        get() = extraFields.size
 }
 
 data class VaultHierarchy(
@@ -45,21 +36,42 @@ data class VaultHierarchy(
     val trashedItems: List<VaultItemEntity>
 ) {
     val totalActiveCount: Int
-        get() = inboxes.sumOf { 1 + it.extraFields.size + it.sites.sumOf { s -> 1 + s.extraFields.size } } +
-            unassignedItems.size
+        get() = inboxes.sumOf { 1 + it.extraFields.size } + unassignedItems.size
 
     val totalEmailCount: Int
         get() = inboxes.size
 
-    val totalSiteCount: Int
-        get() = inboxes.sumOf { it.sites.size }
+    val totalFieldCount: Int
+        get() = inboxes.sumOf { it.extraFields.size }
 }
 
 data class VaultCascadeCounts(
-    val siteCount: Int,
     val fieldCount: Int
 ) {
-    val totalDescendants: Int get() = siteCount + fieldCount
+    val totalDescendants: Int get() = fieldCount
+}
+
+object VaultCopyFormatter {
+    /**
+     * Formats an email entry, its password, and every non-empty token/secret
+     * field into a clean, readable plain-text bundle for one-tap Copy All.
+     */
+    fun formatEmailBundle(
+        email: String,
+        password: String,
+        fields: List<Pair<String, String>>
+    ): String = buildString {
+        append("Email: ").append(email.trim())
+        if (password.isNotEmpty()) {
+            append('\n').append("Password: ").append(password)
+        }
+        fields.forEach { (label, value) ->
+            if (value.isNotEmpty()) {
+                val safeLabel = label.trim().ifBlank { "Token" }
+                append('\n').append(safeLabel).append(": ").append(value)
+            }
+        }
+    }
 }
 
 object VaultHierarchyBuilder {
@@ -67,7 +79,7 @@ object VaultHierarchyBuilder {
     /**
      * Explicit "user detached this item" marker. Legacy pre-hierarchy rows
      * carry `parentId = ""` and are auto-grouped by the one-time legacy
-     * migration on every unlock; an item the user deliberately moved to
+     * migration on unlock/restore; an item the user deliberately moved to
      * «موارد بدون ایمیل» must NOT be re-attached by that migration, so the
      * detach action stores this sentinel instead of "". It syncs and backs
      * up like any other parentId and resolves to no parent in the builder.
@@ -129,7 +141,7 @@ object VaultHierarchyBuilder {
 
     /**
      * Deterministic ID for migrated EMAIL inbox rows so two devices migrating
-     * the same legacy LOGIN records converge to the same record ID.
+     * the same legacy records converge to the same record ID.
      */
     fun deterministicEmailId(accountId: String, normalizedEmail: String): String {
         val digest = CryptoEngine.sha256Hex("locket-vault-email|$accountId|${normalizeEmail(normalizedEmail)}")
@@ -158,42 +170,28 @@ object VaultHierarchyBuilder {
 
         val inboxes = emails.map { email ->
             placedIds.add(email.id)
-            val directChildren = childrenByParent[email.id].orEmpty()
-            val directSites = directChildren
-                .filter { it.itemKind == VaultItemKind.LOGIN }
-                .sortedWith(
-                    compareByDescending<VaultItemEntity> { it.favorite }
-                        .thenBy { PersianFormat.searchKey(it.title) }
-                )
-            val directExtraFields = directChildren
-                .filter { it.itemKind != VaultItemKind.LOGIN }
-                .sortedWith(
-                    compareByDescending<VaultItemEntity> { it.favorite }
-                        .thenBy { it.itemKind }
-                        .thenBy { PersianFormat.searchKey(it.title) }
-                )
-
-            directExtraFields.forEach { placedIds.add(it.id) }
-
-            val siteGroups = directSites.map { site ->
-                placedIds.add(site.id)
-                val siteChildren = childrenByParent[site.id]
-                    .orEmpty()
-                    .filter { it.itemKind != VaultItemKind.EMAIL }
-                    .sortedWith(
-                        compareByDescending<VaultItemEntity> { it.favorite }
-                            .thenBy { it.itemKind }
-                            .thenBy { PersianFormat.searchKey(it.title) }
-                    )
-                siteChildren.forEach { placedIds.add(it.id) }
-                VaultSiteGroup(site = site, extraFields = siteChildren)
+            // Collect direct children plus any still-unmigrated nested grandchildren
+            // (e.g. arriving from an older sync client or backup) so nothing is ever hidden.
+            val allFields = mutableListOf<VaultItemEntity>()
+            val queue = ArrayDeque<String>()
+            queue.add(email.id)
+            val visited = mutableSetOf(email.id)
+            while (queue.isNotEmpty()) {
+                val parentId = queue.removeFirst()
+                for (child in childrenByParent[parentId].orEmpty()) {
+                    if (visited.add(child.id)) {
+                        allFields.add(child)
+                        placedIds.add(child.id)
+                        queue.add(child.id)
+                    }
+                }
             }
-
-            VaultInboxGroup(
-                email = email,
-                extraFields = directExtraFields,
-                sites = siteGroups
+            val sortedFields = allFields.sortedWith(
+                compareByDescending<VaultItemEntity> { it.favorite }
+                    .thenBy { it.itemKind }
+                    .thenBy { PersianFormat.searchKey(it.title) }
             )
+            VaultInboxGroup(email = email, extraFields = sortedFields)
         }
 
         // Any active item not placed under a live EMAIL inbox (legacy parentId="" OR
@@ -230,21 +228,9 @@ object VaultHierarchyBuilder {
             if (matchesSafeQuery(inbox.email, q)) {
                 inbox
             } else {
-                val matchedDirectFields = inbox.extraFields.filter { matchesSafeQuery(it, q) }
-                val matchedSites = inbox.sites.mapNotNull { siteGroup ->
-                    if (matchesSafeQuery(siteGroup.site, q)) {
-                        siteGroup
-                    } else {
-                        val matchedSiteFields = siteGroup.extraFields.filter { matchesSafeQuery(it, q) }
-                        if (matchedSiteFields.isNotEmpty()) {
-                            siteGroup.copy(extraFields = matchedSiteFields)
-                        } else {
-                            null
-                        }
-                    }
-                }
-                if (matchedDirectFields.isNotEmpty() || matchedSites.isNotEmpty()) {
-                    inbox.copy(extraFields = matchedDirectFields, sites = matchedSites)
+                val matchedFields = inbox.extraFields.filter { matchesSafeQuery(it, q) }
+                if (matchedFields.isNotEmpty()) {
+                    inbox.copy(extraFields = matchedFields)
                 } else {
                     null
                 }
@@ -263,10 +249,8 @@ object VaultHierarchyBuilder {
 
     /**
      * All non-deleted descendants of [rootId] at ANY depth (breadth-first,
-     * cycle-safe). The valid hierarchy is email > site > field, but a
-     * deeper chain can arrive via sync/backup from a corrupt or future
-     * client; cascade trash/delete must still reach every descendant
-     * instead of leaving the deeper rows behind as orphans.
+     * cycle-safe) so cascade trash/delete always reaches every descendant
+     * even if a deeper chain arrives via sync or an older backup.
      */
     fun descendantsOf(items: List<VaultItemEntity>, rootId: String): List<VaultItemEntity> {
         val live = items.filter { !it.deleted && it.id != rootId }
@@ -290,11 +274,7 @@ object VaultHierarchyBuilder {
     }
 
     fun countDescendants(items: List<VaultItemEntity>, root: VaultItemEntity): VaultCascadeCounts {
-        val allDesc = descendantsOf(items, root.id)
-        return VaultCascadeCounts(
-            siteCount = allDesc.count { it.itemKind == VaultItemKind.LOGIN },
-            fieldCount = allDesc.count { it.itemKind != VaultItemKind.LOGIN }
-        )
+        return VaultCascadeCounts(fieldCount = descendantsOf(items, root.id).size)
     }
 
     /**
@@ -304,27 +284,11 @@ object VaultHierarchyBuilder {
         val byId = items.filter { !it.deleted && !it.trashed }.associateBy { it.id }
         var current = byId[itemId] ?: return null
         var hops = 0
-        while (hops < 4) {
+        while (hops < 8) {
             if (current.itemKind == VaultItemKind.EMAIL) return current.id
             val next = byId[current.parentId] ?: return null
             current = next
             hops++
-        }
-        return null
-    }
-
-    /**
-     * Resolves an item ID to the owning linked LOGIN site ID (when item is a site or child field of a site).
-     */
-    fun findOwningSiteId(items: List<VaultItemEntity>, itemId: String): String? {
-        val byId = items.filter { !it.deleted && !it.trashed }.associateBy { it.id }
-        val current = byId[itemId] ?: return null
-        if (current.itemKind == VaultItemKind.LOGIN && byId[current.parentId]?.itemKind == VaultItemKind.EMAIL) {
-            return current.id
-        }
-        val parent = byId[current.parentId] ?: return null
-        if (parent.itemKind == VaultItemKind.LOGIN && byId[parent.parentId]?.itemKind == VaultItemKind.EMAIL) {
-            return parent.id
         }
         return null
     }

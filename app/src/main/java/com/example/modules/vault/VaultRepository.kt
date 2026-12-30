@@ -317,13 +317,13 @@ class VaultRepository(
             return AppError.Validation("ایمیل یا سایت والد در دسترس نیست.")
         }
         val kindAllowed = when (itemKind) {
-            VaultItemKind.LOGIN -> parent.itemKind == VaultItemKind.EMAIL
-            VaultItemKind.TOKEN, VaultItemKind.TOTP ->
-                parent.itemKind == VaultItemKind.EMAIL || parent.itemKind == VaultItemKind.LOGIN
+            VaultItemKind.LOGIN,
+            VaultItemKind.TOKEN,
+            VaultItemKind.TOTP -> parent.itemKind == VaultItemKind.EMAIL
             else -> false
         }
         if (!kindAllowed) {
-            return AppError.Validation("این مورد نمی‌تواند زیرمجموعه مورد انتخاب‌شده باشد.")
+            return AppError.Validation("این مورد فقط می‌تواند زیر یک ایمیل یا در «موارد بدون ایمیل» قرار گیرد.")
         }
         // Cycle guard against corrupt chains arriving via sync/backup.
         var cursor: VaultItemEntity? = parent
@@ -414,10 +414,7 @@ class VaultRepository(
             onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
         }
         val desc = targets.filter { it.id != item.id }
-        VaultCascadeCounts(
-            siteCount = desc.count { it.itemKind == VaultItemKind.LOGIN },
-            fieldCount = desc.count { it.itemKind != VaultItemKind.LOGIN }
-        )
+        VaultCascadeCounts(fieldCount = desc.size)
     }
 
     suspend fun restoreFromTrash(item: VaultItemEntity) = restoreFromTrashCascade(item)
@@ -484,14 +481,18 @@ class VaultRepository(
     }
 
     /**
-     * Lossless, idempotent migration from flat Vault items (schema v7) to the
-     * Email -> Extra Fields -> Linked Sites -> Site Fields hierarchy (v8).
-     * - Legacy LOGINs with a valid email username are grouped under a deterministic
-     *   EMAIL inbox (`vmail_<sha256>`). Existing deleted inbox tombstones are
-     *   NEVER resurrected.
-     * - Legacy TOKEN/TOTP items attach to a matching active EMAIL or unique
-     *   matching site domain; anything ambiguous stays at parentId="" (reachable
-     *   in the Unassigned section, never deleted or hidden).
+     * Lossless, idempotent migration to the simplified Email -> Password +
+     * Token/Extra Fields Vault model (no room schema change required).
+     * 1. Legacy flat LOGINs (schema v7, parentId="") with a valid email
+     *    username are grouped under a deterministic EMAIL inbox (`vmail_<sha256>`).
+     *    Existing deleted/trashed inbox tombstones are NEVER resurrected.
+     * 2. Every active legacy LOGIN linked site is converted in place to TOKEN
+     *    directly under its owning active EMAIL (or UNASSIGNED_PARENT_ID if
+     *    orphaned/detached), preserving all encrypted secrets/notes/labels.
+     *    Any nested TOKEN/TOTP children under that LOGIN are moved up directly
+     *    under the same owning EMAIL (or UNASSIGNED_PARENT_ID).
+     * 3. Any remaining unattached TOKEN/TOTP with blank parentId attaches to a
+     *    matching active EMAIL; anything else stays reachable in «موارد بدون ایمیل».
      */
     suspend fun migrateLegacyItemsIfNeeded(accountId: String, dek: ByteArray): Int = atomic {
         val allRows = vaultDao.getVaultItemsIncludingDeleted(accountId).toMutableList()
@@ -503,6 +504,13 @@ class VaultRepository(
         val now = System.currentTimeMillis()
         var changes = 0
 
+        fun replaceInMemory(updated: VaultItemEntity) {
+            val idx = allRows.indexOfFirst { it.id == updated.id }
+            if (idx >= 0) allRows[idx] = updated else allRows.add(updated)
+            allById[updated.id] = updated
+        }
+
+        // Step 1: Group legacy pre-hierarchy LOGINs (parentId="") under deterministic EMAIL inboxes.
         val legacyLogins = allRows.filter {
             !it.deleted && !it.trashed &&
                 it.itemKind == VaultItemKind.LOGIN &&
@@ -527,13 +535,6 @@ class VaultRepository(
                 // If user trashed this deterministic inbox, don't auto-reattach behind their back.
                 if (byDetId != null && byDetId.trashed) continue
                 val domain = VaultHierarchyBuilder.emailDomain(normalizedEmail)
-                // Deterministic across devices (stable id order, and a
-                // timestamp derived from the grouped logins instead of the
-                // wall clock): two phones migrating the same legacy rows
-                // produce the same version+updatedAt inbox, so sync merge
-                // treats the second copy as a re-delivery instead of letting
-                // a later-migrating phone with no provider login overwrite
-                // the copied inbox password with an empty secret.
                 val providerLogin = logins
                     .filter { VaultHierarchyBuilder.isInboxProviderDomain(it.websiteOrApp, domain) }
                     .minByOrNull { it.id }
@@ -561,8 +562,7 @@ class VaultRepository(
                 )
                 vaultDao.upsertItem(emailEntity)
                 onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(emailEntity))
-                allRows.add(emailEntity)
-                allById[emailEntity.id] = emailEntity
+                replaceInMemory(emailEntity)
                 activeEmailsByAddr[normalizedEmail] = emailEntity
                 targetEmailId = emailEntity.id
                 changes++
@@ -576,21 +576,94 @@ class VaultRepository(
                 )
                 vaultDao.upsertItem(updated)
                 onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
-                val idx = allRows.indexOfFirst { it.id == updated.id }
-                if (idx >= 0) allRows[idx] = updated
-                allById[updated.id] = updated
+                replaceInMemory(updated)
                 changes++
             }
         }
 
-        val activeSitesByDomain = allRows
-            .filter {
-                !it.deleted && !it.trashed &&
-                    it.itemKind == VaultItemKind.LOGIN &&
-                    VaultHierarchyBuilder.normalizeDomain(it.websiteOrApp).isNotBlank()
+        // Step 2: Flatten every active LOGIN row into a TOKEN directly under its owning email
+        // (or UNASSIGNED_PARENT_ID if orphaned/detached) and lift any nested children upward.
+        fun resolveActiveEmailId(startParentId: String): String? {
+            var curId = startParentId
+            var hops = 0
+            val seen = mutableSetOf<String>()
+            while (!VaultHierarchyBuilder.isUnassignedParent(curId) && hops < 8 && seen.add(curId)) {
+                val row = allById[curId] ?: return null
+                if (row.deleted || row.trashed) return null
+                if (row.itemKind == VaultItemKind.EMAIL) return row.id
+                curId = row.parentId
+                hops++
             }
-            .groupBy { VaultHierarchyBuilder.normalizeDomain(it.websiteOrApp) }
+            return null
+        }
 
+        val activeLogins = allRows.filter {
+            !it.deleted && !it.trashed && it.itemKind == VaultItemKind.LOGIN
+        }
+        val activeLoginIds = activeLogins.map { it.id }.toSet()
+        val domainToEmailIds = mutableMapOf<String, MutableSet<String>>()
+
+        for (login in activeLogins) {
+            val owningEmailId = resolveActiveEmailId(login.parentId)
+            val flattenedParentId = owningEmailId ?: VaultHierarchyBuilder.UNASSIGNED_PARENT_ID
+            val loginDomain = VaultHierarchyBuilder.normalizeDomain(login.websiteOrApp)
+            if (owningEmailId != null && loginDomain.isNotEmpty()) {
+                domainToEmailIds.getOrPut(loginDomain) { mutableSetOf() }.add(owningEmailId)
+            }
+
+            // Lift any non-deleted direct/nested children currently attached to this LOGIN up to the email.
+            val directChildren = allRows.filter {
+                !it.deleted && it.id != login.id && it.parentId == login.id && it.itemKind != VaultItemKind.EMAIL
+            }
+            for (child in directChildren) {
+                val movedChild = child.copy(
+                    parentId = flattenedParentId,
+                    updatedAt = now,
+                    version = child.version + 1L
+                )
+                vaultDao.upsertItem(movedChild)
+                onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(movedChild))
+                replaceInMemory(movedChild)
+                changes++
+            }
+
+            val converted = login.copy(
+                itemKind = VaultItemKind.TOKEN,
+                parentId = flattenedParentId,
+                title = login.title.ifBlank { login.websiteOrApp.ifBlank { login.usernameOrLabel } },
+                updatedAt = now,
+                version = login.version + 1L
+            )
+            vaultDao.upsertItem(converted)
+            onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(converted))
+            replaceInMemory(converted)
+            changes++
+        }
+
+        // Also rescue any active TOKEN/TOTP whose parentId still references a trashed/deleted LOGIN.
+        val orphanedUnderLogin = allRows.filter { row ->
+            !row.deleted && !row.trashed &&
+                row.itemKind != VaultItemKind.EMAIL &&
+                row.parentId !in activeLoginIds &&
+                allById[row.parentId]?.itemKind == VaultItemKind.LOGIN
+        }
+        for (orphan in orphanedUnderLogin) {
+            val ownerId = resolveActiveEmailId(orphan.parentId)
+            if (ownerId != null && ownerId != orphan.parentId) {
+                val updated = orphan.copy(
+                    parentId = ownerId,
+                    updatedAt = now,
+                    version = orphan.version + 1L
+                )
+                vaultDao.upsertItem(updated)
+                onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
+                replaceInMemory(updated)
+                changes++
+            }
+        }
+
+        // Step 3: Attach remaining unattached TOKEN/TOTP rows (blank parentId) to matching active EMAILs
+        // either by explicit email address in usernameOrLabel or by unique domain from migrated logins.
         val legacyFields = allRows.filter {
             !it.deleted && !it.trashed &&
                 (it.itemKind == VaultItemKind.TOKEN || it.itemKind == VaultItemKind.TOTP) &&
@@ -602,22 +675,22 @@ class VaultRepository(
                 activeEmailsByAddr[VaultHierarchyBuilder.normalizeEmail(field.usernameOrLabel)]
             } else null
 
-            val siteMatch = if (emailMatch == null) {
-                val dom = VaultHierarchyBuilder.normalizeDomain(field.websiteOrApp)
-                val matches = if (dom.isNotBlank()) activeSitesByDomain[dom].orEmpty() else emptyList()
-                matches.singleOrNull()
+            val domainMatchId = if (emailMatch == null) {
+                val fieldDomain = VaultHierarchyBuilder.normalizeDomain(field.websiteOrApp)
+                val candidates = if (fieldDomain.isNotEmpty()) domainToEmailIds[fieldDomain].orEmpty() else emptySet()
+                if (candidates.size == 1) candidates.single() else null
             } else null
 
-            val newParentId = emailMatch?.id ?: siteMatch?.id
-            if (newParentId != null) {
+            val targetEmailId = emailMatch?.id ?: domainMatchId
+            if (targetEmailId != null) {
                 val updated = field.copy(
-                    parentId = newParentId,
+                    parentId = targetEmailId,
                     updatedAt = now,
                     version = field.version + 1L
                 )
                 vaultDao.upsertItem(updated)
                 onRecordChanged?.invoke(SyncRecordSerializer.fromVaultItem(updated))
-                allById[updated.id] = updated
+                replaceInMemory(updated)
                 changes++
             }
         }

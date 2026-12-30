@@ -454,6 +454,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (_gate.value == AppGateState.UNLOCKED) {
             assetsActions.refreshOnAppOpen()
+            s.activeAccountId?.let { accId ->
+                checkDeviceRevocationInBackground(accId, s.activeDeviceId)
+            }
             if (s.autoSyncEnabled) {
                 viewModelScope.launch(Dispatchers.IO) { runSyncCycle(force = false) }
             }
@@ -943,12 +946,7 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 windowSinceMillis = 0L,
                 detectInternalTransfers = settings.value.detectInternalTransfers,
                 autoSuggest = settings.value.autoCategorySuggestions,
-                fullHistory = false,
-                onTxRecorded = { tx ->
-                    if (settings.value.silentTransactionNotifications) {
-                        LocketNotifications.showSilentTransactionNotification(getApplication(), tx.id)
-                    }
-                }
+                fullHistory = false
             )
         } catch (t: Throwable) {
             SafeLogger.e("LocketVM", "Failed to drain locked SMS spool; preserving entries", t.javaClass.simpleName)
@@ -1325,14 +1323,43 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun revokeInvite(inviteId: String) =
         accountAdminActions.revokeInvite(inviteId)
 
+    fun refreshDevices() =
+        accountAdminActions.refreshDevices()
+
     fun renameDevice(deviceId: String, newName: String) =
         accountAdminActions.renameDevice(deviceId, newName)
 
     fun revokeDevice(deviceId: String) =
-        accountAdminActions.revokeDevice(deviceId)
+        accountAdminActions.revokeDevice(deviceId, onSelfRevoked = { lockNow() })
 
     fun signOutEverywhere() =
         accountAdminActions.signOutEverywhere()
+
+    /**
+     * Persists a change to syncable user preferences, bumps the LWW sync
+     * version/timestamp, enqueues the encrypted `settings` record in the
+     * outbox, and schedules an automatic debounced sync cycle.
+     */
+    fun updateSyncableSettings(transform: (LocketSettings) -> LocketSettings) {
+        val now = System.currentTimeMillis()
+        settingsStore.update { cur ->
+            val next = transform(cur)
+            next.copy(
+                settingsSyncVersion = cur.settingsSyncVersion.coerceAtLeast(0L) + 1L,
+                settingsSyncUpdatedAt = maxOf(cur.settingsSyncUpdatedAt + 1L, now)
+            )
+        }
+        val updated = settingsStore.settings.value
+        val accId = updated.activeAccountId
+        if (_gate.value == AppGateState.UNLOCKED && !accId.isNullOrEmpty()) {
+            val generation = sessionGeneration
+            viewModelScope.launch(Dispatchers.IO) {
+                if (!isCurrentGeneration(generation)) return@launch
+                runCatching { container.enqueueSettingsForSync(accId, updated) }
+                scheduleAutoSyncAfterChange()
+            }
+        }
+    }
 
     fun changePassword(current: String, next: String, onDone: (AppError?) -> Unit) =
         accountAdminActions.changePassword(current, next, onDone)
@@ -1523,6 +1550,14 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             )
+            if (res.error is AppError.DeviceRevoked &&
+                isCurrentGeneration(generation) &&
+                _gate.value == AppGateState.UNLOCKED
+            ) {
+                lockNow()
+                emitToast(AppError.DeviceRevoked.userMessageFa)
+                return false
+            }
             val applied = if (pageApplier != null) {
                 res.appliedCount
             } else if (res.pulledRecords.isNotEmpty()) {
@@ -1665,9 +1700,14 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                                 }
                             }
                         )
+                        // Ensure legacy v2 backups containing linked sites are flattened losslessly.
+                        runCatching { container.vaultRepository?.migrateLegacyItemsIfNeeded(accId, dek) }
                         // Task B: restore enqueued inside its transaction
                         // with status refresh deferred; publish counts now.
                         container.syncEngine.refreshStatus(accId)
+                        if (settings.value.autoSyncEnabled) {
+                            scheduleAutoSyncAfterChange()
+                        }
                         emitToast("بازیابی پشتیبان با موفقیت انجام شد (${PersianFormat.formatInt(summary.total)} رکورد).")
                         onDone(null)
                     } catch (t: Throwable) {

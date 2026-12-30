@@ -26,7 +26,7 @@ data class LocketSettings(
     val hideAmounts: Boolean = false,
     val autoCategorySuggestions: Boolean = true,
     val detectInternalTransfers: Boolean = true,
-    val silentTransactionNotifications: Boolean = true,
+    val silentTransactionNotifications: Boolean = false,
     val quietHoursEnabled: Boolean = true,
     val quietHoursStartHour: Int = 23,
     val quietHoursEndHour: Int = 7,
@@ -49,7 +49,9 @@ data class LocketSettings(
     val activeDeviceId: String? = null,
     val otherAssetsReseededV1: Boolean = false,
     val notifRateKey1: String = "price_dollar_rl",
-    val notifRateKey2: String = "geram18"
+    val notifRateKey2: String = "geram18",
+    val settingsSyncVersion: Long = 1L,
+    val settingsSyncUpdatedAt: Long = 0L
 ) {
     /** Convenience flag retained for syncable boolean serialization. */
     val darkTheme: Boolean get() = themeMode == AppThemeMode.DARK
@@ -84,7 +86,7 @@ class AppSettingsStore(context: Context) {
             hideAmounts = prefs.getBoolean("hide_amounts", false),
             autoCategorySuggestions = prefs.getBoolean("auto_suggest", true),
             detectInternalTransfers = prefs.getBoolean("detect_internal", true),
-            silentTransactionNotifications = prefs.getBoolean("silent_tx_notif", true),
+            silentTransactionNotifications = prefs.getBoolean("silent_tx_notif", false),
             quietHoursEnabled = prefs.getBoolean("quiet_enabled", true),
             quietHoursStartHour = prefs.getInt("quiet_start", 23),
             quietHoursEndHour = prefs.getInt("quiet_end", 7),
@@ -105,7 +107,9 @@ class AppSettingsStore(context: Context) {
             activeDeviceId = prefs.getString("device_active_device", null),
             otherAssetsReseededV1 = prefs.getBoolean("device_other_assets_reseeded_v1", false),
             notifRateKey1 = prefs.getString("device_notif_rate_1", "price_dollar_rl") ?: "price_dollar_rl",
-            notifRateKey2 = prefs.getString("device_notif_rate_2", "geram18") ?: "geram18"
+            notifRateKey2 = prefs.getString("device_notif_rate_2", "geram18") ?: "geram18",
+            settingsSyncVersion = prefs.getLong("settings_sync_version", 1L),
+            settingsSyncUpdatedAt = prefs.getLong("settings_sync_updated_at", 0L)
         )
     }
 
@@ -138,6 +142,8 @@ class AppSettingsStore(context: Context) {
             .putBoolean("device_other_assets_reseeded_v1", next.otherAssetsReseededV1)
             .putString("device_notif_rate_1", next.notifRateKey1)
             .putString("device_notif_rate_2", next.notifRateKey2)
+            .putLong("settings_sync_version", next.settingsSyncVersion)
+            .putLong("settings_sync_updated_at", next.settingsSyncUpdatedAt)
             .apply()
         _settings.value = next
     }

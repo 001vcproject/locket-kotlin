@@ -70,13 +70,23 @@ class AccountAdminActions(private val host: VmActionHost) {
         }
     }
 
-    fun revokeDevice(deviceId: String) {
+    fun refreshDevices() {
+        host.scope.launch(Dispatchers.IO) { host.refreshProfileAndAdminState() }
+    }
+
+    fun revokeDevice(deviceId: String, onSelfRevoked: () -> Unit = {}) {
         val accId = host.settings.value.activeAccountId ?: return
+        val isSelf = deviceId == host.settings.value.activeDeviceId
         host.scope.launch(Dispatchers.IO) {
             when (val res = host.container.deviceSessionPort.revokeDevice(accId, deviceId)) {
                 is AppResult.Ok -> {
-                    host.refreshProfileAndAdminState()
-                    host.emitToast(host.string(R.string.toast_device_revoked))
+                    if (isSelf) {
+                        onSelfRevoked()
+                        host.emitToast(AppError.DeviceRevoked.userMessageFa)
+                    } else {
+                        host.refreshProfileAndAdminState()
+                        host.emitToast(host.string(R.string.toast_device_revoked))
+                    }
                 }
                 is AppResult.Err -> AppErrorHandler.show(res.error, host::emitToast)
             }

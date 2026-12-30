@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +27,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.data.VaultItemEntity
 import com.example.core.util.PersianFormat
 import com.example.modules.vault.DecryptedVaultItem
+import com.example.modules.vault.VaultCopyFormatter
 import com.example.modules.vault.VaultHierarchyBuilder
 import com.example.modules.vault.VaultInboxGroup
 import com.example.modules.vault.VaultItemKind
@@ -44,6 +47,7 @@ import com.example.ui.theme.LocalAnimationsEnabled
 import com.example.ui.theme.LocalLocketGlass
 import com.example.ui.theme.LocketMotion
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -51,22 +55,21 @@ fun VaultScreen(vm: LocketViewModel) {
     // Strictly block screenshots and screen recording across the entire Vault
     ScreenCaptureProtectionEffect(true)
 
+    val scope = rememberCoroutineScope()
     val items by vm.vaultItems.collectAsStateWithLifecycle()
     val revealEpoch by vm.vaultRevealEpoch.collectAsStateWithLifecycle()
     val uiState by vm.uiState.collectAsStateWithLifecycle()
     val query = uiState.vaultQuery
 
     var selectedEmailId by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedSiteId by rememberSaveable { mutableStateOf<String?>(null) }
     var showTrash by rememberSaveable { mutableStateOf(false) }
 
     var showAddEmail by rememberSaveable { mutableStateOf(false) }
     var editingEmailId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var showAddItem by rememberSaveable { mutableStateOf(false) }
-    var addItemDefaultKind by rememberSaveable { mutableStateOf(VaultItemKind.LOGIN) }
+    var addItemDefaultKind by rememberSaveable { mutableStateOf(VaultItemKind.TOKEN) }
     var addItemParentId by rememberSaveable { mutableStateOf<String?>(null) }
-    var addItemRestrictToFields by rememberSaveable { mutableStateOf(false) }
 
     var editingItemId by rememberSaveable { mutableStateOf<String?>(null) }
     var reassignItemId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -76,30 +79,19 @@ fun VaultScreen(vm: LocketViewModel) {
 
     val hierarchy = remember(items) { VaultHierarchyBuilder.build(items) }
     val filteredHierarchy = remember(hierarchy, query) { VaultHierarchyBuilder.search(hierarchy, query) }
-    val duplicateIds = remember(items) { vm.findDuplicateVaultIds(items) }
 
     val selectedInbox = remember(hierarchy, selectedEmailId) {
         selectedEmailId?.let { id -> hierarchy.inboxes.firstOrNull { it.email.id == id } }
     }
-    val selectedSiteGroup = remember(selectedInbox, selectedSiteId) {
-        val siteId = selectedSiteId ?: return@remember null
-        selectedInbox?.sites?.firstOrNull { it.site.id == siteId }
-    }
 
-    // Clear stale selection if the open email/site was deleted or trashed.
+    // Clear stale selection if the open email was deleted or trashed.
     LaunchedEffect(selectedEmailId, selectedInbox) {
         if (selectedEmailId != null && selectedInbox == null) {
             selectedEmailId = null
-            selectedSiteId = null
-        }
-    }
-    LaunchedEffect(selectedSiteId, selectedSiteGroup) {
-        if (selectedSiteId != null && selectedSiteGroup == null) {
-            selectedSiteId = null
         }
     }
 
-    // Deep links from Home GlobalSearch jump directly to the owning email / linked site.
+    // Deep links from Home GlobalSearch jump directly to the owning email.
     val pendingLink by vm.pendingDeepLink.collectAsStateWithLifecycle()
     LaunchedEffect(pendingLink, items) {
         val link = pendingLink
@@ -107,14 +99,11 @@ fun VaultScreen(vm: LocketViewModel) {
             val targetId = link.itemId
             if (targetId != null) {
                 val ownerEmailId = VaultHierarchyBuilder.findOwningEmailId(items, targetId)
-                val ownerSiteId = VaultHierarchyBuilder.findOwningSiteId(items, targetId)
                 showTrash = false
                 if (ownerEmailId != null) {
                     selectedEmailId = ownerEmailId
-                    selectedSiteId = ownerSiteId
                 } else {
                     selectedEmailId = null
-                    selectedSiteId = null
                     val target = items.firstOrNull { it.id == targetId }
                     if (target != null) {
                         vm.updateUiState { it.copy(vaultQuery = target.title) }
@@ -125,17 +114,35 @@ fun VaultScreen(vm: LocketViewModel) {
         }
     }
 
+    // One-tap Copy All: decrypts email password + every token/field off-main, then copies via sensitive clipboard.
+    val copyAllForInbox: (VaultInboxGroup) -> Unit = { inbox ->
+        scope.launch {
+            val bundle = withContext(Dispatchers.Default) {
+                val emailDec = vm.decryptVaultItemSafe(inbox.email)
+                val fields = inbox.extraFields.mapNotNull { field ->
+                    val dec = vm.decryptVaultItemSafe(field) ?: return@mapNotNull null
+                    val label = field.title.ifBlank { field.usernameOrLabel.ifBlank { VaultItemKind.labelFa(field.itemKind) } }
+                    label to dec.secret
+                }
+                VaultCopyFormatter.formatEmailBundle(
+                    email = inbox.displayEmail,
+                    password = emailDec?.secret.orEmpty(),
+                    fields = fields
+                )
+            }
+            vm.copySecret("اطلاعات ${inbox.displayEmail}", bundle)
+        }
+    }
+
     // In-screen navigation back handling
-    BackHandler(enabled = selectedSiteId != null || selectedEmailId != null || showTrash) {
+    BackHandler(enabled = selectedEmailId != null || showTrash) {
         when {
-            selectedSiteId != null -> selectedSiteId = null
             selectedEmailId != null -> selectedEmailId = null
             showTrash -> showTrash = false
         }
     }
 
     val activeScreenKey = when {
-        selectedSiteGroup != null && selectedInbox != null -> "site:${selectedSiteGroup.site.id}"
         selectedInbox != null -> "email:${selectedInbox.email.id}"
         showTrash -> "trash"
         else -> "home"
@@ -145,55 +152,34 @@ fun VaultScreen(vm: LocketViewModel) {
     AnimatedContent(
         targetState = activeScreenKey,
         transitionSpec = {
-            fadeIn(LocketMotion.smoothTween(180, animsEnabled)) togetherWith
-                fadeOut(LocketMotion.exitTween(120, animsEnabled))
+            val goingDeeper = targetState != "home" && initialState == "home"
+            val offsetSign = if (goingDeeper) -1 else 1
+            if (animsEnabled) {
+                (slideInHorizontally(LocketMotion.fluidSpring(true)) { (it * 0.16f * offsetSign).toInt() } +
+                    fadeIn(LocketMotion.smoothTween(190, true))) togetherWith
+                    (slideOutHorizontally(LocketMotion.exitTween(140, true)) { (-it * 0.08f * offsetSign).toInt() } +
+                        fadeOut(LocketMotion.exitTween(130, true)))
+            } else {
+                fadeIn(LocketMotion.smoothTween(0, false)) togetherWith fadeOut(LocketMotion.exitTween(0, false))
+            }
         },
         label = "vault_navigation"
     ) { key ->
         when {
-            key.startsWith("site:") && selectedInbox != null && selectedSiteGroup != null -> {
-                VaultSiteDetailView(
-                    vm = vm,
-                    siteGroup = selectedSiteGroup,
-                    parentEmail = selectedInbox.email,
-                    revealEpoch = revealEpoch,
-                    onBack = { selectedSiteId = null },
-                    onEditSite = { editingItemId = selectedSiteGroup.site.id },
-                    onMoveSite = { reassignItemId = selectedSiteGroup.site.id },
-                    onTrashSite = { trashConfirmTargetId = selectedSiteGroup.site.id },
-                    onAddExtraField = {
-                        addItemDefaultKind = VaultItemKind.TOKEN
-                        addItemParentId = selectedSiteGroup.site.id
-                        addItemRestrictToFields = true
-                        showAddItem = true
-                    },
-                    onEditField = { editingItemId = it.id },
-                    onMoveField = { reassignItemId = it.id },
-                    onTrashField = { vm.trashVaultItem(it) }
-                )
-            }
             key.startsWith("email:") && selectedInbox != null -> {
                 VaultEmailDetailView(
                     vm = vm,
                     inbox = selectedInbox,
-                    duplicateIds = duplicateIds,
                     revealEpoch = revealEpoch,
                     onBack = { selectedEmailId = null },
                     onEditEmail = { editingEmailId = selectedInbox.email.id },
                     onTrashEmail = { trashConfirmTargetId = selectedInbox.email.id },
+                    onCopyAll = { copyAllForInbox(selectedInbox) },
                     onAddToken = {
                         addItemDefaultKind = VaultItemKind.TOKEN
                         addItemParentId = selectedInbox.email.id
-                        addItemRestrictToFields = true
                         showAddItem = true
                     },
-                    onAddSite = {
-                        addItemDefaultKind = VaultItemKind.LOGIN
-                        addItemParentId = selectedInbox.email.id
-                        addItemRestrictToFields = false
-                        showAddItem = true
-                    },
-                    onOpenSite = { selectedSiteId = it },
                     onEditField = { editingItemId = it.id },
                     onMoveField = { reassignItemId = it.id },
                     onTrashField = { vm.trashVaultItem(it) }
@@ -214,7 +200,7 @@ fun VaultScreen(vm: LocketViewModel) {
                 VaultHomeView(
                     vm = vm,
                     totalEmails = hierarchy.totalEmailCount,
-                    totalSites = hierarchy.totalSiteCount,
+                    totalFields = hierarchy.totalFieldCount,
                     trashCount = hierarchy.trashedItems.size,
                     query = query,
                     inboxes = filteredHierarchy.inboxes,
@@ -225,6 +211,7 @@ fun VaultScreen(vm: LocketViewModel) {
                     onOpenGenerator = { showGenerator = true },
                     onAddEmail = { showAddEmail = true },
                     onOpenEmail = { selectedEmailId = it },
+                    onCopyAllEmail = copyAllForInbox,
                     onEditUnassigned = { editingItemId = it.id },
                     onMoveUnassigned = { reassignItemId = it.id },
                     onTrashUnassigned = { vm.trashVaultItem(it) }
@@ -273,11 +260,10 @@ fun VaultScreen(vm: LocketViewModel) {
     }
 
     if (showAddItem) {
-        val allowedKinds = if (addItemRestrictToFields) {
-            listOf(VaultItemKind.TOKEN to "توکن", VaultItemKind.TOTP to "کد TOTP")
-        } else {
-            listOf(VaultItemKind.LOGIN to "سایت / ورود", VaultItemKind.TOKEN to "توکن", VaultItemKind.TOTP to "کد TOTP")
-        }
+        val allowedKinds = listOf(
+            VaultItemKind.TOKEN to "توکن / فیلد امن",
+            VaultItemKind.TOTP to "کد یک‌بارمصرف (TOTP)"
+        )
         AddVaultItemDialog(
             defaultKind = addItemDefaultKind,
             fixedParentId = addItemParentId,
@@ -286,7 +272,6 @@ fun VaultScreen(vm: LocketViewModel) {
             onDismiss = {
                 showAddItem = false
                 addItemParentId = null
-                addItemRestrictToFields = false
             },
             onSave = { kind, title, user, site, secret, notes, algo, digits, period, parentId, onErr ->
                 vm.saveVaultItem(
@@ -304,7 +289,6 @@ fun VaultScreen(vm: LocketViewModel) {
                     if (err == null) {
                         showAddItem = false
                         addItemParentId = null
-                        addItemRestrictToFields = false
                     } else {
                         onErr(err.userMessageFa)
                     }
@@ -324,10 +308,15 @@ fun VaultScreen(vm: LocketViewModel) {
                     existing = itemEntity,
                     initialDecrypted = decrypted,
                     availableParents = hierarchy.inboxes.map { it.email },
+                    allowedKinds = listOf(
+                        VaultItemKind.TOKEN to "توکن / فیلد امن",
+                        VaultItemKind.TOTP to "کد یک‌بارمصرف (TOTP)"
+                    ),
                     onDismiss = { editingItemId = null },
                     onSave = { kind, title, user, site, secret, notes, algo, digits, period, parentId, onErr ->
+                        val effectiveKind = if (kind == VaultItemKind.LOGIN) VaultItemKind.TOKEN else kind
                         vm.saveVaultItem(
-                            itemKind = kind,
+                            itemKind = effectiveKind,
                             title = title,
                             usernameOrLabel = user,
                             websiteOrApp = site,
@@ -351,11 +340,9 @@ fun VaultScreen(vm: LocketViewModel) {
         val target = items.firstOrNull { it.id == id }
         if (target != null) {
             val allEmails = hierarchy.inboxes.map { it.email }
-            val allSites = hierarchy.inboxes.flatMap { inbox -> inbox.sites.map { it.site } }
             ReassignParentDialog(
                 item = target,
                 emails = allEmails,
-                sites = allSites,
                 onSelectParent = { newParentId ->
                     vm.reassignVaultItemParent(target, newParentId)
                     reassignItemId = null
@@ -370,7 +357,7 @@ fun VaultScreen(vm: LocketViewModel) {
         if (target != null) {
             val counts = VaultHierarchyBuilder.countDescendants(items, target)
             val msg = if (counts.totalDescendants > 0) {
-                "«${target.title}» همراه با ${PersianFormat.formatInt(counts.siteCount)} سایت و ${PersianFormat.formatInt(counts.fieldCount)} توکن/فیلد مرتبط به سطل زباله منتقل می‌شود و بعداً قابل بازیابی است."
+                "«${target.title}» همراه با ${PersianFormat.formatInt(counts.fieldCount)} توکن/فیلد مرتبط به سطل زباله منتقل می‌شود و بعداً قابل بازیابی است."
             } else {
                 "آیا «${target.title}» به سطل زباله منتقل شود؟"
             }
@@ -382,10 +369,8 @@ fun VaultScreen(vm: LocketViewModel) {
                 onConfirm = {
                     trashConfirmTargetId = null
                     vm.trashVaultItem(target)
-                    if (selectedSiteId == target.id) selectedSiteId = null
                     if (selectedEmailId == target.id) {
                         selectedEmailId = null
-                        selectedSiteId = null
                     }
                 },
                 onDismiss = { trashConfirmTargetId = null }
@@ -398,7 +383,7 @@ fun VaultScreen(vm: LocketViewModel) {
         if (target != null) {
             val counts = VaultHierarchyBuilder.countDescendants(items, target)
             val msg = if (counts.totalDescendants > 0) {
-                "«${target.title}» همراه با ${PersianFormat.formatInt(counts.siteCount)} سایت و ${PersianFormat.formatInt(counts.fieldCount)} توکن/فیلد برای همیشه حذف می‌شود. این عمل قابل بازگشت نیست."
+                "«${target.title}» همراه با ${PersianFormat.formatInt(counts.fieldCount)} توکن/فیلد برای همیشه حذف می‌شود. این عمل قابل بازگشت نیست."
             } else {
                 "آیا «${target.title}» برای همیشه حذف شود؟ این عمل قابل بازگشت نیست."
             }
@@ -428,7 +413,7 @@ fun VaultScreen(vm: LocketViewModel) {
 private fun VaultHomeView(
     vm: LocketViewModel,
     totalEmails: Int,
-    totalSites: Int,
+    totalFields: Int,
     trashCount: Int,
     query: String,
     inboxes: List<VaultInboxGroup>,
@@ -439,6 +424,7 @@ private fun VaultHomeView(
     onOpenGenerator: () -> Unit,
     onAddEmail: () -> Unit,
     onOpenEmail: (String) -> Unit,
+    onCopyAllEmail: (VaultInboxGroup) -> Unit,
     onEditUnassigned: (VaultItemEntity) -> Unit,
     onMoveUnassigned: (VaultItemEntity) -> Unit,
     onTrashUnassigned: (VaultItemEntity) -> Unit
@@ -447,7 +433,7 @@ private fun VaultHomeView(
     Column(modifier = Modifier.fillMaxSize()) {
         LocketHeaderBar(
             title = "گاوصندوق",
-            subtitle = "${PersianFormat.formatInt(totalEmails)} ایمیل • ${PersianFormat.formatInt(totalSites)} سایت متصل",
+            subtitle = "${PersianFormat.formatInt(totalEmails)} ایمیل • ${PersianFormat.formatInt(totalFields)} توکن و فیلد",
             leadingContent = {
                 LocketIconTile(
                     icon = Icons.Rounded.Shield,
@@ -491,7 +477,7 @@ private fun VaultHomeView(
         GlassSearchBar(
             query = query,
             onQueryChange = onQueryChange,
-            placeholder = "جستجو در ایمیل‌ها، سایت‌ها یا توکن‌ها (نه رمز)...",
+            placeholder = "جستجو در ایمیل‌ها و توکن‌ها (نه رمز)...",
             modifier = Modifier.padding(horizontal = 16.dp).testTag("vault_search_bar")
         )
         Spacer(Modifier.height(10.dp))
@@ -507,7 +493,7 @@ private fun VaultHomeView(
                         icon = Icons.Rounded.AlternateEmail,
                         title = if (query.isBlank()) "هنوز ایمیلی در گاوصندوق نیست" else "نتیجه‌ای پیدا نشد",
                         description = if (query.isBlank()) {
-                            "با افزودن ایمیل‌های خود شروع کنید؛ رمز هر ایمیل، توکن‌ها و سایت‌های متصل مرتب زیر همان ایمیل ذخیره و رمزنگاری می‌شوند."
+                            "هر ایمیل، رمز خودش و همه توکن‌ها و فیلدهای امنش را یک‌جا و کاملاً رمزنگاری‌شده نگه می‌دارد."
                         } else {
                             "عبارت دیگری را جستجو کنید. برای امنیت، جستجو روی رمزها انجام نمی‌شود."
                         },
@@ -528,7 +514,7 @@ private fun VaultHomeView(
                         VaultInboxRow(
                             inbox = inbox,
                             onClick = { onOpenEmail(inbox.email.id) },
-                            onCopyEmail = { vm.copySecret("ایمیل", inbox.displayEmail) },
+                            onCopyAll = { onCopyAllEmail(inbox) },
                             modifier = Modifier.animateItem()
                         )
                     }
@@ -570,7 +556,7 @@ private fun VaultHomeView(
 private fun VaultInboxRow(
     inbox: VaultInboxGroup,
     onClick: () -> Unit,
-    onCopyEmail: () -> Unit,
+    onCopyAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val glass = LocalLocketGlass.current
@@ -624,28 +610,24 @@ private fun VaultInboxRow(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    LocketBadgePill(
-                        text = "${PersianFormat.formatInt(inbox.siteCount)} سایت",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    if (inbox.totalFieldCount > 0) {
-                        LocketBadgePill(
-                            text = "${PersianFormat.formatInt(inbox.totalFieldCount)} توکن",
-                            tint = glass.mintText
-                        )
-                    }
-                }
+                LocketBadgePill(
+                    text = if (inbox.totalFieldCount > 0) {
+                        "${PersianFormat.formatInt(inbox.totalFieldCount)} توکن و فیلد"
+                    } else {
+                        "رمز ایمیل"
+                    },
+                    tint = if (inbox.totalFieldCount > 0) glass.mintText else MaterialTheme.colorScheme.primary
+                )
             }
-            IconButton(onClick = onCopyEmail) {
+            IconButton(
+                onClick = onCopyAll,
+                modifier = Modifier.testTag("vault_inbox_copy_all_${inbox.email.id}")
+            ) {
                 Icon(
-                    Icons.Rounded.ContentCopy,
-                    contentDescription = "کپی ایمیل",
-                    modifier = Modifier.size(18.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    Icons.Rounded.CopyAll,
+                    contentDescription = "کپی همه اطلاعات ایمیل",
+                    modifier = Modifier.size(20.dp),
+                    tint = MaterialTheme.colorScheme.primary
                 )
             }
             Icon(
@@ -699,7 +681,7 @@ private fun VaultTrashView(
                     SecurityEmptyState(
                         icon = Icons.Rounded.DeleteOutline,
                         title = "سطل زباله خالی است",
-                        description = "ایمیل‌ها، سایت‌ها و توکن‌های حذف‌شده موقتی پیش از حذف دائمی اینجا نمایش داده می‌شوند."
+                        description = "ایمیل‌ها، توکن‌ها و فیلدهای امن حذف‌شده موقتی پیش از حذف دائمی اینجا نمایش داده می‌شوند."
                     )
                 }
             } else {

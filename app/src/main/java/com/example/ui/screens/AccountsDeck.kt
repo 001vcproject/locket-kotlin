@@ -425,7 +425,11 @@ internal fun BankAccountsOverviewSection(
                         hideAmounts = hideAmounts,
                         position = GroupedRowPosition.forIndex(idx, group.transactions.size),
                         onClick = { onSelectTransaction(tx) },
-                        modifier = Modifier.animateItem()
+                        modifier = Modifier.animateItem(
+                            fadeInSpec = LocketMotion.smoothTween(190, animationsEnabled),
+                            placementSpec = LocketMotion.listPlacementSpring(animationsEnabled),
+                            fadeOutSpec = LocketMotion.exitTween(120, animationsEnabled)
+                        )
                     )
                 }
             }

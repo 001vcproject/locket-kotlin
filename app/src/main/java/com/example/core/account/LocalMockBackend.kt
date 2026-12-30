@@ -121,6 +121,7 @@ class LocalMockBackend(
             accountId = accountId,
             deviceName = deviceName.ifBlank { "گوشی اندروید" },
             lastSeenAt = now,
+            firstSeenAt = now,
             isCurrent = true
         )
 
@@ -161,6 +162,7 @@ class LocalMockBackend(
             accountId = profile.id,
             deviceName = deviceName.ifBlank { "گوشی اندروید" },
             lastSeenAt = now,
+            firstSeenAt = now,
             isCurrent = true
         )
         persistToDisk()
@@ -244,7 +246,14 @@ class LocalMockBackend(
         keyBundles[profile.id] = bundle.copy(passwordWrap = newPwWrap, keyVersion = bundle.keyVersion + 1)
         val now = clockMillis()
         val deviceId = UUID.randomUUID().toString()
-        devices[deviceId] = DeviceSession(deviceId, profile.id, "گوشی بازیابی‌شده", lastSeenAt = now, isCurrent = true)
+        devices[deviceId] = DeviceSession(
+            id = deviceId,
+            accountId = profile.id,
+            deviceName = "گوشی بازیابی‌شده",
+            lastSeenAt = now,
+            firstSeenAt = now,
+            isCurrent = true
+        )
         persistToDisk()
         AppResult.Ok(AuthSession(profile, deviceId, dek))
     }
@@ -514,6 +523,7 @@ class LocalMockBackend(
             dArr.put(JSONObject().apply {
                 put("id", d.id); put("accountId", d.accountId); put("deviceName", d.deviceName)
                 put("platform", d.platform); put("lastSeenAt", d.lastSeenAt)
+                put("firstSeenAt", d.firstSeenAt)
                 d.revokedAt?.let { put("revokedAt", it) }
             })
         }
@@ -611,12 +621,14 @@ class LocalMockBackend(
             root.optJSONArray("devices")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val o = arr.getJSONObject(i)
+                    val lastSeen = o.getLong("lastSeenAt")
                     val d = DeviceSession(
                         id = o.getString("id"),
                         accountId = o.getString("accountId"),
                         deviceName = o.getString("deviceName"),
                         platform = o.optString("platform", "android"),
-                        lastSeenAt = o.getLong("lastSeenAt"),
+                        lastSeenAt = lastSeen,
+                        firstSeenAt = o.optLong("firstSeenAt", lastSeen),
                         revokedAt = if (o.has("revokedAt")) o.getLong("revokedAt") else null
                     )
                     devices[d.id] = d

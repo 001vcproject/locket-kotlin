@@ -22,6 +22,8 @@ object SyncRecordSerializer {
     const val TYPE_DEBT_PAYMENT = "debt_payment"
     const val TYPE_VAULT_ITEM = "vault_item"
     const val TYPE_OTHER_ASSET = "other_asset"
+    const val TYPE_SETTINGS = "settings"
+    const val SETTINGS_RECORD_ID = "user_preferences"
 
     /** Canonical list of every client sync record type (must match Supabase check constraint). */
     val ALL_RECORD_TYPES: List<String> = listOf(
@@ -34,7 +36,8 @@ object SyncRecordSerializer {
         TYPE_DEBT,
         TYPE_DEBT_PAYMENT,
         TYPE_VAULT_ITEM,
-        TYPE_OTHER_ASSET
+        TYPE_OTHER_ASSET,
+        TYPE_SETTINGS
     )
 
     fun fromSender(e: BankSenderEntity): PlainSyncRecord = PlainSyncRecord(
@@ -312,6 +315,19 @@ object SyncRecordSerializer {
             put("updatedAt", e.updatedAt)
             put("version", e.version)
             put("deleted", e.deleted)
+        }.toString()
+    )
+
+    fun fromSettings(accountId: String, settings: LocketSettings): PlainSyncRecord = PlainSyncRecord(
+        accountId = accountId,
+        recordType = TYPE_SETTINGS,
+        recordId = SETTINGS_RECORD_ID,
+        version = settings.settingsSyncVersion.coerceAtLeast(1L),
+        updatedAt = settings.settingsSyncUpdatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+        deleted = false,
+        jsonPayload = JSONObject(settings.toSyncableMap()).apply {
+            put("version", settings.settingsSyncVersion.coerceAtLeast(1L))
+            put("updatedAt", settings.settingsSyncUpdatedAt.takeIf { it > 0L } ?: System.currentTimeMillis())
         }.toString()
     )
 }

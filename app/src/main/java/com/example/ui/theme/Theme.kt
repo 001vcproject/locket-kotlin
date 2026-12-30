@@ -99,32 +99,36 @@ object LocketMotion {
     val QuickExitEase = CubicBezierEasing(0.4f, 0.0f, 1.0f, 1.0f)
 
     fun <T> fluidSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (enabled) spring(dampingRatio = 0.84f, stiffness = 340f) else snap()
+        if (enabled) spring(dampingRatio = 0.86f, stiffness = 360f) else snap()
 
     fun <T> pillSlideSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (enabled) spring(dampingRatio = 0.82f, stiffness = 460f) else snap()
+        if (enabled) spring(dampingRatio = 0.84f, stiffness = 480f) else snap()
 
     fun <T> bouncySpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (enabled) spring(dampingRatio = 0.68f, stiffness = 420f) else snap()
+        if (enabled) spring(dampingRatio = 0.72f, stiffness = 430f) else snap()
 
     fun <T> snappySpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (enabled) spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 620f) else snap()
+        if (enabled) spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 640f) else snap()
 
     /** Slightly weighted spring tuned for the interactive bank card deck. */
     fun <T> deckSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (enabled) spring(dampingRatio = 0.82f, stiffness = 290f) else snap()
+        if (enabled) spring(dampingRatio = 0.84f, stiffness = 310f) else snap()
 
-    /** Subtle tactile press feedback spring. */
+    /** Subtle tactile press feedback spring (GPU scale/translate only). */
     fun <T> pressSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
-        if (enabled) spring(dampingRatio = 0.72f, stiffness = 700f) else snap()
+        if (enabled) spring(dampingRatio = 0.78f, stiffness = 660f) else snap()
+
+    /** Smooth placement spec for LazyColumn animateItem(). */
+    fun listPlacementSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<IntOffset> =
+        if (enabled) spring(dampingRatio = 0.88f, stiffness = 380f) else snap()
 
     fun slideOffsetSpring(enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<IntOffset> =
         if (enabled) spring(dampingRatio = 0.88f, stiffness = 460f) else snap()
 
-    fun <T> smoothTween(durationMs: Int = 210, enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+    fun <T> smoothTween(durationMs: Int = 200, enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
         if (enabled) tween(durationMillis = durationMs, easing = FluidEase) else snap()
 
-    fun <T> exitTween(durationMs: Int = 130, enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
+    fun <T> exitTween(durationMs: Int = 125, enabled: Boolean = true): androidx.compose.animation.core.FiniteAnimationSpec<T> =
         if (enabled) tween(durationMillis = durationMs, easing = QuickExitEase) else snap()
 }
 
