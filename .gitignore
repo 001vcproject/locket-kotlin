@@ -17,3 +17,7 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+
+windows/bin/
+windows/obj/
+windows/publish/

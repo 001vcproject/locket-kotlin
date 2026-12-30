@@ -1,0 +1,82 @@
+name: Windows Build
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+    tags:
+      - "v*.*.*"
+  pull_request:
+    paths:
+      - "windows/**"
+      - ".github/workflows/windows.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      # windows-latest ships the .NET 8 SDK; no setup action needed.
+      - name: Show .NET SDK
+        run: dotnet --info
+
+      - name: Build (net8.0-windows, win-x64)
+        working-directory: windows
+        run: dotnet build Locket.csproj -f net8.0-windows10.0.19041.0 -c Release --nologo
+
+      - name: Run self-test
+        working-directory: windows
+        shell: pwsh
+        run: |
+          dotnet build Locket.csproj -f net8.0 -c Release --nologo
+          & "bin/Release/net8.0/Locket.exe" --selftest
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish single-file Locket.exe
+        working-directory: windows
+        run: >
+          dotnet publish Locket.csproj -f net8.0-windows10.0.19041.0 -c Release
+          -r win-x64 --self-contained true -p:PublishSingleFile=true -o publish --nologo
+
+      - name: Package release asset
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $asset = "Locket-${{ github.ref_name }}-win-x64.exe"
+          } else {
+            $asset = "Locket-win-x64.exe"
+          }
+          Copy-Item windows/publish/Locket.exe "dist/$asset"
+          $hash = (Get-FileHash "dist/$asset" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $asset" | Out-File -Encoding ascii dist/SHA256SUMS-windows.txt
+          Get-Content dist/SHA256SUMS-windows.txt
+          "ASSET_NAME=$asset" >> $env:GITHUB_ENV
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: locket-windows
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Attach to GitHub Release (tags only)
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ github.ref_name }}" > $null 2>&1
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "${{ github.ref_name }}" --title "Locket ${{ github.ref_name }}" --generate-notes
+          }
+          gh release upload "${{ github.ref_name }}" "dist/$env:ASSET_NAME" dist/SHA256SUMS-windows.txt --clobber
