@@ -257,3 +257,145 @@ internal fun CategoryManagementSection(
         )
     }
 }
+
+/**
+ * Zero-AI smart category rules stored locally on device.
+ * Applied to future SMS imports before default keyword heuristics.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun CategoryRulesSection(
+    categories: List<com.example.core.data.CategoryEntity>,
+    rulesJson: String,
+    onAdd: (keyword: String, categoryId: String) -> Unit,
+    onToggle: (ruleId: String) -> Unit,
+    onDelete: (ruleId: String) -> Unit
+) {
+    val activeCats = remember(categories) { categories.filter { !it.deleted && !it.hidden } }
+    val rules = remember(rulesJson) { com.example.modules.accounting.CategoryRuleStore.parse(rulesJson) }
+    val catById = remember(categories) { categories.associateBy { it.id } }
+    var keyword by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var selectedCategoryId by remember(activeCats) { mutableStateOf(activeCats.firstOrNull()?.id.orEmpty()) }
+    var showCategoryPicker by remember { mutableStateOf(false) }
+    val selectedCategoryName = catById[selectedCategoryId]?.nameFa ?: "انتخاب دسته‌بندی"
+
+    GlassCard {
+        Text(
+            "قوانین هوشمند دسته‌بندی (آفلاین)",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            "اگر پیامک یا نام پذیرنده شامل کلیدواژه باشد، هنگام ورود پیامک جدید به‌صورت خودکار در دسته انتخابی قرار می‌گیرد.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = keyword,
+            onValueChange = { keyword = it },
+            label = { Text("کلیدواژه (مثلاً اسنپ یا دیجی‌کالا)") },
+            shape = com.example.ui.components.LocketFieldShape,
+            colors = com.example.ui.components.locketTextFieldColors(),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth().testTag("category_rule_keyword_input")
+        )
+        Spacer(Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(modifier = Modifier.weight(1f)) {
+                OutlinedButton(
+                    onClick = { if (activeCats.isNotEmpty()) showCategoryPicker = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                ) {
+                    Text(
+                        selectedCategoryName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(Icons.Rounded.ArrowDropDown, null, modifier = Modifier.size(18.dp))
+                }
+                DropdownMenu(
+                    expanded = showCategoryPicker,
+                    onDismissRequest = { showCategoryPicker = false }
+                ) {
+                    activeCats.forEach { cat ->
+                        DropdownMenuItem(
+                            text = { Text(cat.nameFa) },
+                            onClick = {
+                                selectedCategoryId = cat.id
+                                showCategoryPicker = false
+                            }
+                        )
+                    }
+                }
+            }
+            Button(
+                enabled = keyword.isNotBlank() && selectedCategoryId.isNotBlank(),
+                onClick = {
+                    onAdd(keyword.trim(), selectedCategoryId)
+                    keyword = ""
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.heightIn(min = 48.dp).testTag("category_rule_add_button")
+            ) {
+                Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("افزودن")
+            }
+        }
+        if (rules.isNotEmpty()) {
+            Spacer(Modifier.height(10.dp))
+            LocketListDivider(insetStart = 0.dp)
+            rules.forEachIndexed { index, rule ->
+                val catName = catById[rule.categoryId]?.nameFa ?: "حذف‌شده"
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            "«${rule.keyword}»",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "← $catName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(
+                            checked = rule.enabled,
+                            onCheckedChange = { onToggle(rule.id) }
+                        )
+                        IconButton(onClick = { onDelete(rule.id) }) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "حذف قانون",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+                if (index < rules.lastIndex) LocketListDivider(insetStart = 0.dp)
+            }
+        }
+    }
+}
+

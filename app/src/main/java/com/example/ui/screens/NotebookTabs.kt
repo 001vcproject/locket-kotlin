@@ -79,7 +79,8 @@ internal fun RemindersTab(
     reminders: List<ReminderEntity>,
     hideAmounts: Boolean,
     onEdit: (ReminderEntity) -> Unit,
-    onDeletedWithUndo: (ReminderEntity) -> Unit
+    onDeletedWithUndo: (ReminderEntity) -> Unit,
+    onCompletedWithUndo: (ReminderEntity) -> Unit = { vm.completeReminder(it) }
 ) {
     val glass = LocalLocketGlass.current
     var reminderToDelete by remember { mutableStateOf<ReminderEntity?>(null) }
@@ -175,6 +176,7 @@ internal fun RemindersTab(
                             }
                             var menuOpen by remember { mutableStateOf(false) }
 
+                            val reminderRowContent: @Composable () -> Unit = {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -219,7 +221,7 @@ internal fun RemindersTab(
                                     )
                                 }
                                 if (!r.completed) {
-                                    IconButton(onClick = { vm.completeReminder(r) }) {
+                                    IconButton(onClick = { onCompletedWithUndo(r) }) {
                                         Icon(
                                             imageVector = Icons.Rounded.CheckCircleOutline,
                                             contentDescription = "انجام شد",
@@ -258,6 +260,47 @@ internal fun RemindersTab(
                                             leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
                                             onClick = { menuOpen = false; reminderToDelete = r }
                                         )
+                                    }
+                                }
+                            }
+                            }
+                            if (r.completed) {
+                                reminderRowContent()
+                            } else {
+                                val dismissState = rememberSwipeToDismissBoxState(
+                                    confirmValueChange = { value ->
+                                        if (value == SwipeToDismissBoxValue.StartToEnd) {
+                                            onCompletedWithUndo(r)
+                                        }
+                                        false
+                                    }
+                                )
+                                SwipeToDismissBox(
+                                    state = dismissState,
+                                    enableDismissFromEndToStart = false,
+                                    backgroundContent = {
+                                        val isComplete = dismissState.dismissDirection == SwipeToDismissBoxValue.StartToEnd
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(if (isComplete) glass.depositColor.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceContainerLow)
+                                                .padding(horizontal = 20.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            if (isComplete) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.CheckCircle, contentDescription = "انجام شد", tint = glass.depositColor)
+                                                    Text("انجام شد", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = glass.depositColor)
+                                                }
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Box(modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)) {
+                                        reminderRowContent()
                                     }
                                 }
                             }

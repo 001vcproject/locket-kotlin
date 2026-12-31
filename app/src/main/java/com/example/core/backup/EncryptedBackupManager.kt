@@ -10,6 +10,7 @@ import com.example.modules.accounting.DefaultCategories
 import com.example.core.util.AppError
 import com.example.core.util.AppResult
 import com.example.core.util.PersianFormat
+import kotlinx.coroutines.yield
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -61,6 +62,15 @@ class BackupDecryptException(message: String) : IllegalStateException(message)
 data class DecryptedBackup(
     val preview: BackupPreview,
     val payloadJson: JSONObject
+)
+
+/** Read-only dry-run integrity verification report for a backup file. */
+data class BackupVerifyReport(
+    val valid: Boolean,
+    val formatVersion: Int = 0,
+    val createdAt: Long = 0L,
+    val totalRecords: Int = 0,
+    val issuesFa: List<String> = emptyList()
 )
 
 /**
@@ -177,6 +187,101 @@ object EncryptedBackupManager {
     }
 
     /**
+     * Read-only dry-run integrity check of an encrypted backup file.
+     * Validates magic header, format version, KDF parameter bounds, AES-GCM
+     * decryption, JSON structure, absence of forbidden secret keys, and
+     * consistency between declared `counts` and actual record arrays.
+     */
+    fun verifyIntegrity(backupFileText: String, passphrase: String): BackupVerifyReport {
+        val fileObj = runCatching { JSONObject(backupFileText) }.getOrNull()
+            ?: return BackupVerifyReport(valid = false, issuesFa = listOf("ساختار JSON فایل پشتیبان نامعتبر است."))
+        if (fileObj.optString("magic") != "LOCKET_ENCRYPTED_BACKUP") {
+            return BackupVerifyReport(valid = false, issuesFa = listOf("شناسه فایل مربوط به پشتیبان لاکت نیست."))
+        }
+        val fileVersion = fileObj.optInt("version", 0)
+        if (fileVersion !in 1..BACKUP_FORMAT_VERSION) {
+            return BackupVerifyReport(
+                valid = false,
+                formatVersion = fileVersion,
+                issuesFa = listOf("نسخه فایل پشتیبان پشتیبانی نمی‌شود.")
+            )
+        }
+        val salt = runCatching { CryptoEngine.b64Decode(fileObj.getString("salt")) }.getOrNull()
+            ?: return BackupVerifyReport(valid = false, formatVersion = fileVersion, issuesFa = listOf("نمک رمزنگاری (salt) آسیب دیده است."))
+        val iterations = fileObj.optInt("iterations", -1)
+        if (!CryptoEngine.isKdfParamsInBounds(iterations, salt.size)) {
+            return BackupVerifyReport(valid = false, formatVersion = fileVersion, issuesFa = listOf("پارامترهای مشتق کلید خارج از بازه مجاز هستند."))
+        }
+        val iv = fileObj.optString("iv")
+        val ct = fileObj.optString("ciphertext")
+        if (iv.isBlank() || ct.isBlank()) {
+            return BackupVerifyReport(valid = false, formatVersion = fileVersion, issuesFa = listOf("داده رمزنگاری‌شده فایل ناقص است."))
+        }
+        val key = CryptoEngine.deriveKey(passphrase, salt, iterations)
+        return try {
+            val plainText = CryptoEngine.decryptString(CipherPayload(ct, iv), key).getOrNull()
+                ?: return BackupVerifyReport(valid = false, formatVersion = fileVersion, issuesFa = listOf("رمز عبور اشتباه است یا فایل دستکاری/آسیب دیده است."))
+            val envelope = runCatching { JSONObject(plainText) }.getOrNull()
+                ?: return BackupVerifyReport(valid = false, formatVersion = fileVersion, issuesFa = listOf("محتوای رمزگشایی‌شده JSON معتبر نیست."))
+            val data = envelope.optJSONObject("data")
+                ?: return BackupVerifyReport(valid = false, formatVersion = fileVersion, issuesFa = listOf("بخش داده‌ها در فایل پشتیبان وجود ندارد."))
+            val counts = envelope.optJSONObject("counts") ?: JSONObject()
+            val issues = mutableListOf<String>()
+            val forbiddenFound = findForbiddenKeys(data)
+            if (forbiddenFound.isNotEmpty()) {
+                issues.add("کلید غیرمجاز در پشتیبان یافت شد: ${forbiddenFound.joinToString("، ")}")
+            }
+            val sections = listOf(
+                "senders" to "فرستنده‌ها",
+                "bankAccounts" to "حساب‌ها",
+                "categories" to "دسته‌ها",
+                "transactions" to "تراکنش‌ها",
+                "notes" to "یادداشت‌ها",
+                "reminders" to "یادآورها",
+                "debts" to "بدهی/چک‌ها",
+                "debtPayments" to "پرداخت‌ها",
+                "vault" to "گاوصندوق",
+                "suggestionRules" to "قوانین پیشنهاد",
+                "rejectedLinks" to "پیوندهای ردشده",
+                "otherAssets" to "سایر دارایی‌ها"
+            )
+            var total = 0
+            for ((keyName, labelFa) in sections) {
+                val arrLen = data.optJSONArray(keyName)?.length() ?: 0
+                total += arrLen
+                if (counts.has(keyName) && counts.optInt(keyName, -1) != arrLen) {
+                    issues.add("تعداد اعلام‌شده بخش $labelFa با تعداد واقعی هم‌خوانی ندارد.")
+                }
+            }
+            BackupVerifyReport(
+                valid = issues.isEmpty(),
+                formatVersion = envelope.optInt("formatVersion", fileVersion),
+                createdAt = envelope.optLong("createdAt", 0L),
+                totalRecords = total,
+                issuesFa = issues
+            )
+        } finally {
+            key.fill(0)
+        }
+    }
+
+    private fun findForbiddenKeys(obj: JSONObject, out: MutableSet<String> = linkedSetOf()): Set<String> {
+        val keys = obj.keys().asSequence().toList()
+        for (k in keys) {
+            if (k in FORBIDDEN_KEYS) out.add(k)
+            val v = obj.opt(k)
+            if (v is JSONObject) findForbiddenKeys(v, out)
+            if (v is JSONArray) {
+                for (i in 0 until v.length()) {
+                    val item = v.opt(i)
+                    if (item is JSONObject) findForbiddenKeys(item, out)
+                }
+            }
+        }
+        return out
+    }
+
+    /**
      * Builds a lossless backup payload for ALL 9 record types by reusing [SyncRecordSerializer].
      * Sensitive note/vault payloads are decrypted solely into the passphrase-encrypted backup
      * envelope so restore works across fresh accounts or devices with a different DEK.
@@ -228,10 +333,15 @@ object EncryptedBackupManager {
                 categories.forEach { put(JSONObject(SyncRecordSerializer.fromCategory(it).jsonPayload)) }
             })
             put("transactions", JSONArray().apply {
-                txs.forEach { put(JSONObject(SyncRecordSerializer.fromTransaction(it).jsonPayload)) }
+                txs.forEachIndexed { idx, tx ->
+                    if (idx > 0 && idx % 50 == 0) yield()
+                    put(JSONObject(SyncRecordSerializer.fromTransaction(tx).jsonPayload))
+                }
             })
+            yield()
             put("notes", JSONArray().apply {
-                notes.forEach { n ->
+                notes.forEachIndexed { idx, n ->
+                    if (idx > 0 && idx % 20 == 0) yield()
                     val obj = JSONObject(SyncRecordSerializer.fromNote(n).jsonPayload)
                     // Decrypt body/checklist JSON into backup envelope so cross-account restore works cleanly
                     // H-05: never export an empty fallback for a note that
@@ -248,6 +358,7 @@ object EncryptedBackupManager {
                     put(obj)
                 }
             })
+            yield()
             put("reminders", JSONArray().apply {
                 reminders.forEach { put(JSONObject(SyncRecordSerializer.fromReminder(it).jsonPayload)) }
             })
@@ -257,8 +368,10 @@ object EncryptedBackupManager {
             put("debtPayments", JSONArray().apply {
                 payments.forEach { put(JSONObject(SyncRecordSerializer.fromDebtPayment(it).jsonPayload)) }
             })
+            yield()
             put("vault", JSONArray().apply {
-                vaultItems.forEach { v ->
+                vaultItems.forEachIndexed { idx, v ->
+                    if (idx > 0 && idx % 20 == 0) yield()
                     val obj = JSONObject(SyncRecordSerializer.fromVaultItem(v).jsonPayload)
                     // H-05: fail loudly instead of exporting empty secrets/notes.
                     // An EMAIL inbox may legitimately have no password yet

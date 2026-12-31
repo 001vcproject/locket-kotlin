@@ -129,10 +129,27 @@ fun LockScreen(vm: LocketViewModel) {
         }
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val secs = ((vm.pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
+                lockoutSecs = secs
+                if (secs == 0 && errorMsg?.startsWith("قفل موقت") == true) {
+                    errorMsg = null
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(lockoutSecs) {
         if (lockoutSecs > 0) {
             delay(1000)
-            lockoutSecs = ((vm.pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
+            val next = ((vm.pinLock.remainingLockoutMs() + 999L) / 1000L).toInt()
+            lockoutSecs = next
+            if (next == 0) errorMsg = null
         }
     }
 
@@ -266,7 +283,7 @@ fun LockScreen(vm: LocketViewModel) {
                         )
                     }
                 }
-                Box(modifier = Modifier.height(28.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.heightIn(min = 28.dp), contentAlignment = Alignment.Center) {
                     if (isUnlocking) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -289,14 +306,24 @@ fun LockScreen(vm: LocketViewModel) {
                                 androidx.compose.animation.slideInVertically(LocketMotion.smoothTween(170, animationsEnabled)) { it / 3 },
                             exit = fadeOut(LocketMotion.exitTween(110, animationsEnabled))
                         ) {
-                            Text(
-                                text = if (lockoutSecs > 0)
+                            val countdownText = remember(lockoutSecs) {
+                                if (lockoutSecs >= 60) {
+                                    val m = lockoutSecs / 60
+                                    val s = lockoutSecs % 60
+                                    val mm = PersianFormat.toPersianDigits(m.toString().padStart(2, '0'))
+                                    val ss = PersianFormat.toPersianDigits(s.toString().padStart(2, '0'))
+                                    "قفل موقت: $mm:$ss دیگر"
+                                } else {
                                     "قفل موقت: ${PersianFormat.formatInt(lockoutSecs)} ثانیه دیگر"
-                                else errorMsg.orEmpty(),
+                                }
+                            }
+                            Text(
+                                text = if (lockoutSecs > 0) countdownText else errorMsg.orEmpty(),
                                 color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.Medium,
-                                textAlign = TextAlign.Center
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("lockout_status_text")
                             )
                         }
                     }
@@ -305,15 +332,16 @@ fun LockScreen(vm: LocketViewModel) {
 
             // H-11: keypad is always LTR (1-2-3), even in forced RTL.
             PinKeypad(
-                canShowBiometric = canShowBiometric && !isUnlocking,
+                canShowBiometric = canShowBiometric && !isUnlocking && lockoutSecs == 0,
+                enabled = !isUnlocking && lockoutSecs == 0,
                 onDigit = { submitDigit(it) },
                 onBackspace = {
-                    if (!isUnlocking && entered.isNotEmpty()) {
+                    if (!isUnlocking && lockoutSecs == 0 && entered.isNotEmpty()) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         entered = entered.dropLast(1)
                     }
                 },
-                onBiometric = { launchBiometric() }
+                onBiometric = { if (lockoutSecs == 0) launchBiometric() }
             )
 
             TextButton(
@@ -476,12 +504,18 @@ fun LockScreen(vm: LocketViewModel) {
 @Composable
 internal fun PinKeypad(
     canShowBiometric: Boolean,
+    enabled: Boolean = true,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit,
     onBiometric: () -> Unit
 ) {
+    val keypadAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.42f,
+        label = "keypad_enabled_alpha"
+    )
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         Column(
+            modifier = Modifier.graphicsLayer { alpha = keypadAlpha },
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -491,6 +525,7 @@ internal fun PinKeypad(
                     row.forEach { digit ->
                         KeypadCircleButton(
                             label = PersianFormat.toPersianDigits(digit),
+                            enabled = enabled,
                             testTag = "pin_key_$digit",
                             onClick = { onDigit(digit) }
                         )
@@ -503,7 +538,7 @@ internal fun PinKeypad(
             ) {
                 Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
                     if (canShowBiometric) {
-                        IconButton(onClick = onBiometric, modifier = Modifier.size(64.dp)) {
+                        IconButton(onClick = onBiometric, enabled = enabled, modifier = Modifier.size(64.dp)) {
                             Icon(
                                 Icons.Rounded.Fingerprint,
                                 "ورود با اثر انگشت",
@@ -515,11 +550,12 @@ internal fun PinKeypad(
                 }
                 KeypadCircleButton(
                     label = "۰",
+                    enabled = enabled,
                     testTag = "pin_key_0",
                     onClick = { onDigit("0") }
                 )
                 Box(modifier = Modifier.size(74.dp), contentAlignment = Alignment.Center) {
-                    IconButton(onClick = onBackspace, modifier = Modifier.size(64.dp)) {
+                    IconButton(onClick = onBackspace, enabled = enabled, modifier = Modifier.size(64.dp)) {
                         Icon(
                             Icons.AutoMirrored.Rounded.Backspace,
                             "پاک کردن رقم آخر",
@@ -533,18 +569,23 @@ internal fun PinKeypad(
 }
 
 @Composable
-internal fun KeypadCircleButton(label: String, testTag: String? = null, onClick: () -> Unit) {
+internal fun KeypadCircleButton(
+    label: String,
+    enabled: Boolean = true,
+    testTag: String? = null,
+    onClick: () -> Unit
+) {
     val glass = LocalLocketGlass.current
     val animationsEnabled = com.example.ui.theme.LocalAnimationsEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
+        targetValue = if (pressed && enabled) 0.92f else 1f,
         animationSpec = LocketMotion.pressSpring(animationsEnabled),
         label = "keypad_circle_scale"
     )
     val keyBg by animateColorAsState(
-        targetValue = if (pressed) {
+        targetValue = if (pressed && enabled) {
             MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.24f else 0.14f)
         } else {
             if (glass.isDark) Color(0xFF1A2232) else Color.White
@@ -569,6 +610,7 @@ internal fun KeypadCircleButton(label: String, testTag: String? = null, onClick:
                 shape = CircleShape
             )
             .clickable(
+                enabled = enabled,
                 interactionSource = interaction,
                 indication = ripple(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)),
                 role = Role.Button,

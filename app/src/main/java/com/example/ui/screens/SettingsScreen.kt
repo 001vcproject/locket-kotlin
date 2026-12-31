@@ -112,6 +112,7 @@ fun SettingsScreen(vm: LocketViewModel) {
     var showChangePwDialog by remember { mutableStateOf(false) }
     var showChangePinDialog by remember { mutableStateOf(false) }
     var showBackupDialog by remember { mutableStateOf(false) }
+    var showSyncDiagnostics by remember { mutableStateOf(false) }
     var showSignOutConfirm by remember { mutableStateOf(false) }
     var showWipeConfirmStep by remember { mutableStateOf(0) } // 0=hidden, 1=warn, 2=final
     var showPinGateForLock by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -341,6 +342,16 @@ fun SettingsScreen(vm: LocketViewModel) {
                             else "آزمایش تخلیه صف رمزنگاری‌شده محلی (آزمایشی)"
                         )
                     }
+                    Spacer(Modifier.height(6.dp))
+                    OutlinedButton(
+                        onClick = { showSyncDiagnostics = true },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("settings_open_sync_diagnostics")
+                    ) {
+                        Icon(Icons.Rounded.Troubleshoot, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("جزئیات همگام‌سازی و قرنطینه")
+                    }
                 }
             }
         }
@@ -545,6 +556,15 @@ fun SettingsScreen(vm: LocketViewModel) {
                 onAdd = { name, kind -> vm.addCategory(name, kind) },
                 onRename = { cat, name -> vm.renameCategory(cat, name) },
                 onToggleHidden = { cat -> vm.toggleCategoryHidden(cat) }
+            )
+        }
+        item {
+            CategoryRulesSection(
+                categories = categories,
+                rulesJson = settings.categoryRulesJson,
+                onAdd = { kw, catId -> vm.addCategoryRule(kw, catId) },
+                onToggle = { id -> vm.toggleCategoryRule(id) },
+                onDelete = { id -> vm.deleteCategoryRule(id) }
             )
         }
 
@@ -1107,6 +1127,10 @@ fun SettingsScreen(vm: LocketViewModel) {
         )
     }
 
+    if (showSyncDiagnostics) {
+        SyncDiagnosticsSheet(vm = vm, onDismiss = { showSyncDiagnostics = false })
+    }
+
     if (showBackupDialog) {
         val scope = rememberCoroutineScope()
         var mode by remember { mutableIntStateOf(0) } // 0 = export, 1 = restore
@@ -1114,6 +1138,7 @@ fun SettingsScreen(vm: LocketViewModel) {
         var exportedText by remember { mutableStateOf<String?>(null) }
         var restoreInput by remember { mutableStateOf("") }
         var preview by remember { mutableStateOf<com.example.core.backup.BackupPreview?>(null) }
+        var verifyReport by remember { mutableStateOf<com.example.core.backup.BackupVerifyReport?>(null) }
         var err by remember { mutableStateOf<String?>(null) }
         var busy by remember { mutableStateOf(false) }
 
@@ -1187,7 +1212,17 @@ fun SettingsScreen(vm: LocketViewModel) {
                         onSelect = { mode = it; err = null; preview = null }
                     )
                     Text("فایل پشتیبان (نسخه ۲) با رمز جداگانه رمزنگاری می‌شود و شامل تمام حساب‌ها، تراکنش‌ها، یادداشت‌ها، یادآورها، بدهی‌ها، پرداخت‌ها و گاوصندوق است (بدون پین، کلید دستگاه یا پیامک خام).", style = MaterialTheme.typography.bodySmall)
-                    SecretTextField(value = pass, onValueChange = { pass = it; err = null }, label = "رمز فایل پشتیبان (حداقل ۶ نویسه)", modifier = Modifier.fillMaxWidth())
+                    val lastBackupLabel = if (settings.lastBackupAtMillis > 0L) {
+                        formatRelativeOrJalali(settings.lastBackupAtMillis)
+                    } else {
+                        "هنوز پشتیبانی ساخته نشده است"
+                    }
+                    Text(
+                        "آخرین پشتیبان محلی: $lastBackupLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    SecretTextField(value = pass, onValueChange = { pass = it; err = null; verifyReport = null }, label = "رمز فایل پشتیبان (حداقل ۶ نویسه)", modifier = Modifier.fillMaxWidth())
                     AnimatedContent(
                         targetState = mode,
                         transitionSpec = {
@@ -1246,6 +1281,44 @@ fun SettingsScreen(vm: LocketViewModel) {
                                     maxLines = 5,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                OutlinedButton(
+                                    enabled = !busy && restoreInput.isNotBlank() && pass.length >= 6,
+                                    onClick = {
+                                        busy = true
+                                        err = null
+                                        vm.verifyBackupIntegrityAsync(restoreInput, pass) { report ->
+                                            busy = false
+                                            verifyReport = report
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("backup_verify_integrity")
+                                ) {
+                                    Icon(Icons.Rounded.VerifiedUser, null, Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("بررسی سلامت فایل (بدون تغییر داده)")
+                                }
+                                verifyReport?.let { rep ->
+                                    val glass = LocalLocketGlass.current
+                                    GlassCard(padding = 10.dp) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                if (rep.valid) Icons.Rounded.Verified else Icons.Rounded.ErrorOutline,
+                                                contentDescription = null,
+                                                tint = if (rep.valid) glass.depositColor else MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                if (rep.valid) "فایل پشتیبان سالم است (${PersianFormat.formatInt(rep.totalRecords)} رکورد، نسخه ${PersianFormat.formatInt(rep.formatVersion)})."
+                                                else rep.issuesFa.joinToString("\n"),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (rep.valid) glass.depositColor else MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
                                 AnimatedVisibility(
                                     visible = preview != null,
                                     enter = expandVertically(LocketMotion.fluidSpring(animationsEnabled)) + fadeIn(LocketMotion.smoothTween(190, animationsEnabled)),

@@ -89,7 +89,9 @@ class AccountingRepository(
      */
     private val database: LocketDatabase? = null,
     /** Fired once after the outermost mutation transaction commits. */
-    private val onTransactionCommitted: (suspend () -> Unit)? = null
+    private val onTransactionCommitted: (suspend () -> Unit)? = null,
+    /** Zero-AI user-defined keyword-to-category rules evaluated before default heuristics. */
+    private val userCategoryRulesProvider: () -> List<CategoryRule> = { emptyList() }
 ) {
     private suspend fun <T> atomic(block: suspend () -> T): T =
         runAtomicMutation(database, onTransactionCommitted, block)
@@ -229,6 +231,11 @@ class AccountingRepository(
 
         val touchedAccountIds = linkedSetOf<String>()
         val learnedRules = accountingDao.getSuggestionRules(accountId)
+        val userCategoryRules = userCategoryRulesProvider()
+        val validCategoryIds = accountingDao.getCategoriesOnce(accountId)
+            .filter { !it.deleted }
+            .map { it.id }
+            .toSet()
         // T19: Cache senders, bank accounts, and active OTP hints once instead of querying SQLite per SMS.
         val cachedSenders = accountingDao.getSendersOnce(accountId).toMutableList()
         // Approval is keyed by (canonical address, bank): a shared bulk
@@ -253,6 +260,7 @@ class AccountingRepository(
 
         try {
             filtered.forEachIndexed { index, sms ->
+                if (index > 0 && index % 20 == 0) kotlinx.coroutines.yield()
                 if (cancelRequested) {
                     val cancelledState = ImportProgress(
                         active = false, processed = index, total = filtered.size,
@@ -463,7 +471,14 @@ class AccountingRepository(
                                 val merchantFinal = parsed.merchantOrCounterparty.ifBlank { hintMerchant.orEmpty() }
 
                                 val suggested = if (autoSuggest) {
-                                    DefaultCategories.suggestCategoryId(
+                                    CategoryRuleStore.matchCategoryId(
+                                        rules = userCategoryRules,
+                                        merchant = merchantFinal,
+                                        reason = "",
+                                        channel = parsed.channel,
+                                        txType = parsed.txType,
+                                        validCategoryIds = validCategoryIds
+                                    ) ?: DefaultCategories.suggestCategoryId(
                                         accountId = accountId,
                                         txType = parsed.txType,
                                         channel = parsed.channel,

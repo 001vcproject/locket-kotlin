@@ -28,6 +28,7 @@ import com.example.core.data.VaultItemEntity
 import com.example.core.util.PersianFormat
 import com.example.modules.vault.DecryptedVaultItem
 import com.example.modules.vault.VaultCopyFormatter
+import com.example.modules.vault.VaultHierarchy
 import com.example.modules.vault.VaultHierarchyBuilder
 import com.example.modules.vault.VaultInboxGroup
 import com.example.modules.vault.VaultItemKind
@@ -77,8 +78,19 @@ fun VaultScreen(vm: LocketViewModel) {
     var deleteForeverTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var showGenerator by remember { mutableStateOf(false) }
 
-    val hierarchy = remember(items) { VaultHierarchyBuilder.build(items) }
-    val filteredHierarchy = remember(hierarchy, query) { VaultHierarchyBuilder.search(hierarchy, query) }
+    val hierarchy by produceState(
+        initialValue = remember { VaultHierarchy(emptyList(), emptyList(), emptyList()) },
+        key1 = items
+    ) {
+        value = withContext(Dispatchers.Default) { VaultHierarchyBuilder.build(items) }
+    }
+    val filteredHierarchy by produceState(
+        initialValue = hierarchy,
+        key1 = hierarchy,
+        key2 = query
+    ) {
+        value = withContext(Dispatchers.Default) { VaultHierarchyBuilder.search(hierarchy, query) }
+    }
 
     val selectedInbox = remember(hierarchy, selectedEmailId) {
         selectedEmailId?.let { id -> hierarchy.inboxes.firstOrNull { it.email.id == id } }

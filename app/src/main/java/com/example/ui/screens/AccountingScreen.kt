@@ -202,7 +202,17 @@ fun AccountingScreen(vm: LocketViewModel) {
                     title = "گزارش ماهانه",
                     onBack = { showReportSheet = false }
                 ) {
-                    MonthlyReportTab(vm, transactions, accounts, categories, settings.hideAmounts)
+                    MonthlyReportTab(
+                        vm = vm,
+                        transactions = transactions,
+                        accounts = accounts,
+                        categories = categories,
+                        hideAmounts = settings.hideAmounts,
+                        onDrillIntoCategory = { catName ->
+                            showReportSheet = false
+                            vm.updateUiState { it.copy(accountingQuery = catName, accountingDirFilter = "OUT") }
+                        }
+                    )
                 }
             }
             else -> {
@@ -349,7 +359,9 @@ fun AccountingScreen(vm: LocketViewModel) {
                                                     onSelectAccountInDeck = { id -> vm.updateUiState { it.copy(selectedAccountId = id) } },
                                                     onOpenAccountDetail = { acc -> vm.updateUiState { it.copy(focusedBankAccountId = acc.id, selectedAccountId = acc.id) } },
                                                     onSelectTransaction = { selectedTxId = it.id },
-                                                    onEditAccount = { editingAccount = it }
+                                                    onEditAccount = { editingAccount = it },
+                                                    onOpenReview = { showReviewSheet = true },
+                                                    onOpenImport = { showImportSheet = true }
                                                 )
                                             }
                                         }

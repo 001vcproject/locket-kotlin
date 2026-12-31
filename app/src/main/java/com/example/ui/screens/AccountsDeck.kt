@@ -30,9 +30,11 @@ import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -132,7 +134,9 @@ internal fun BankAccountsOverviewSection(
     onSelectAccountInDeck: (String) -> Unit,
     onOpenAccountDetail: (BankAccountEntity) -> Unit,
     onSelectTransaction: (BankTransactionEntity) -> Unit,
-    onEditAccount: (BankAccountEntity) -> Unit
+    onEditAccount: (BankAccountEntity) -> Unit,
+    onOpenReview: (() -> Unit)? = null,
+    onOpenImport: (() -> Unit)? = null
 ) {
     val glass = LocalLocketGlass.current
     val animationsEnabled = LocalAnimationsEnabled.current
@@ -224,43 +228,73 @@ internal fun BankAccountsOverviewSection(
         if (visibleAccounts.isEmpty()) {
             item(key = "accounts_empty") {
                 val placeholderShape = RoundedCornerShape(26.dp)
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(placeholderShape)
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .border(1.dp, glass.glassBorder, placeholderShape)
-                        .padding(horizontal = 20.dp, vertical = 22.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        .padding(horizontal = 20.dp, vertical = 20.dp)
+                        .testTag("accounts_empty_coaching"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(width = 58.dp, height = 38.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.16f else 0.10f))
-                            .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountBalance,
-                            contentDescription = "حساب بانکی ثبت نشده است",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(width = 58.dp, height = 38.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = if (glass.isDark) 0.16f else 0.10f))
+                                .border(0.75.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalance,
+                                contentDescription = "حساب بانکی ثبت نشده است",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "حساب بانکی ثبت نشده است",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "برای شروع، پیامک‌های ۳ ماه اخیر را وارد کنید و اولین فرستنده بانکی را تأیید نمایید.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = "حساب بانکی ثبت نشده است",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "پس از تأیید فرستنده بانکی، کارت حساب‌ها اینجا ساخته می‌شوند.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    if (onOpenImport != null || onOpenReview != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (onOpenImport != null) {
+                                Button(
+                                    onClick = onOpenImport,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text("ورود پیامک‌ها", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (onOpenReview != null) {
+                                OutlinedButton(
+                                    onClick = onOpenReview,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Text("بررسی فرستنده‌ها", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(18.dp))
@@ -578,7 +612,7 @@ internal fun BankAccountDetailView(
                     modifier = Modifier
                         .padding(horizontal = 12.dp)
                         .width(1.dp)
-                        .height(34.dp)
+                        .heightIn(min = 34.dp)
                         .background(glass.glassBorderSubtle)
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

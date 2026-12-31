@@ -240,7 +240,12 @@ class AppContainer(
                 onRecordChanged = syncHook,
                 // M-03: imports run in one Room transaction.
                 database = db,
-                onTransactionCommitted = onTransactionCommitted
+                onTransactionCommitted = onTransactionCommitted,
+                userCategoryRulesProvider = {
+                    com.example.modules.accounting.CategoryRuleStore.parse(
+                        settingsStore.settings.value.categoryRulesJson
+                    )
+                }
             )
             // M-04: reminder writes from broadcast receivers (fire, snooze,
             // boot reconcile) enqueue sync records through the same hook

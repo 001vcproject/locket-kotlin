@@ -88,10 +88,48 @@ internal fun SendersAndReviewTab(
     hideAmounts: Boolean
 ) {
     val glass = LocalLocketGlass.current
-    val pending = senders.filter { it.status == "PENDING" }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var pendingDeferredIds by remember { mutableStateOf(setOf<String>()) }
+    val deferredCommits = remember { mutableMapOf<String, () -> Unit>() }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val remaining = deferredCommits.values.toList()
+            deferredCommits.clear()
+            remaining.forEach { it() }
+        }
+    }
+
+    fun scheduleSenderDecision(sender: BankSenderEntity, approve: Boolean) {
+        if (sender.id in pendingDeferredIds) return
+        val bankName = IranianBanks.byId(sender.bankId).nameFa
+        val commit: () -> Unit = {
+            if (approve) vm.approveSender(sender) else vm.rejectSender(sender)
+        }
+        pendingDeferredIds = pendingDeferredIds + sender.id
+        deferredCommits[sender.id] = commit
+        scope.launch {
+            val res = snackbarHostState.showSnackbar(
+                message = if (approve) "فرستنده «$bankName» تأیید می‌شود." else "فرستنده «$bankName» رد می‌شود.",
+                actionLabel = "لغو",
+                duration = SnackbarDuration.Short
+            )
+            if (res == SnackbarResult.ActionPerformed) {
+                deferredCommits.remove(sender.id)
+                pendingDeferredIds = pendingDeferredIds - sender.id
+            } else {
+                deferredCommits.remove(sender.id)?.invoke()
+                pendingDeferredIds = pendingDeferredIds - sender.id
+            }
+        }
+    }
+
+    val pending = senders.filter { it.status == "PENDING" && it.id !in pendingDeferredIds }
     val approved = senders.filter { it.status == "APPROVED" }
     val rejected = senders.filter { it.status == "REJECTED" }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = rememberLocketDockBottomPadding()),
@@ -117,30 +155,82 @@ internal fun SendersAndReviewTab(
             item { LocketSectionHeader("فرستنده‌های منتظر تأیید", count = pending.size) }
             items(pending, key = { it.id }) { s ->
                 val bank = IranianBanks.byId(s.bankId)
-                GlassCard(accentTint = MaterialTheme.colorScheme.primary, modifier = Modifier.animateItem()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color)
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(bank.nameFa, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("فرستنده: ${s.senderAddress} • ${PersianFormat.formatInt(s.messageCount)} پیامک", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        when (value) {
+                            SwipeToDismissBoxValue.StartToEnd -> {
+                                scheduleSenderDecision(s, approve = true)
+                                false
+                            }
+                            SwipeToDismissBoxValue.EndToStart -> {
+                                scheduleSenderDecision(s, approve = false)
+                                false
+                            }
+                            SwipeToDismissBoxValue.Settled -> false
                         }
-                        LocketBadgePill("جدید", MaterialTheme.colorScheme.primary)
                     }
-                    Spacer(Modifier.height(6.dp))
-                    s.lastBalanceRial?.let { Text("آخرین مانده: ${Money.formatTomanFromRial(it, hideAmounts)}", style = MaterialTheme.typography.bodySmall) }
-                    s.lastAmountRial?.let { Text("آخرین تراکنش: ${Money.formatTomanFromRial(it, hideAmounts)} (${if (s.lastDirection == "IN") "واریز" else "برداشت"})", style = MaterialTheme.typography.bodySmall) }
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        LtrText(
-                            PersianFormat.formatCardTail(s.maskedTail, hideAmounts),
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    modifier = Modifier.animateItem().testTag("pending_sender_swipe_${s.id}"),
+                    backgroundContent = {
+                        val direction = dismissState.dismissDirection
+                        val isApprove = direction == SwipeToDismissBoxValue.StartToEnd
+                        val isReject = direction == SwipeToDismissBoxValue.EndToStart
+                        val bgColor = when {
+                            isApprove -> glass.depositColor.copy(alpha = 0.22f)
+                            isReject -> MaterialTheme.colorScheme.error.copy(alpha = 0.22f)
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
+                        }
+                        val align = if (isReject) Alignment.CenterEnd else Alignment.CenterStart
+                        val label = if (isReject) "رد" else "تأیید"
+                        val tint = if (isReject) MaterialTheme.colorScheme.error else glass.depositColor
+                        val icon = if (isReject) Icons.Rounded.Close else Icons.Rounded.Check
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(22.dp))
+                                .background(bgColor)
+                                .padding(horizontal = 20.dp),
+                            contentAlignment = align
+                        ) {
+                            if (isApprove || isReject) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(icon, contentDescription = label, tint = tint)
+                                    Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = tint)
+                                }
+                            }
+                        }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { vm.approveSender(s) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }
-                        OutlinedButton(onClick = { vm.rejectSender(s) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("رد") }
+                ) {
+                    GlassCard(accentTint = MaterialTheme.colorScheme.primary) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LocketMonogramTile(letter = bank.shortNameFa, tint = bank.color)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(bank.nameFa, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text("فرستنده: ${s.senderAddress} • ${PersianFormat.formatInt(s.messageCount)} پیامک", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            LocketBadgePill("جدید", MaterialTheme.colorScheme.primary)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        s.lastBalanceRial?.let { Text("آخرین مانده: ${Money.formatTomanFromRial(it, hideAmounts)}", style = MaterialTheme.typography.bodySmall) }
+                        s.lastAmountRial?.let { Text("آخرین تراکنش: ${Money.formatTomanFromRial(it, hideAmounts)} (${if (s.lastDirection == "IN") "واریز" else "برداشت"})", style = MaterialTheme.typography.bodySmall) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("کارت/حساب:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            LtrText(
+                                PersianFormat.formatCardTail(s.maskedTail, hideAmounts),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = VazirmatnFamily, fontFeatureSettings = "tnum", letterSpacing = 0.4.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { scheduleSenderDecision(s, approve = true) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("تأیید") }
+                            OutlinedButton(onClick = { scheduleSenderDecision(s, approve = false) }, shape = RoundedCornerShape(14.dp), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text("رد") }
+                        }
                     }
                 }
             }
@@ -277,5 +367,12 @@ internal fun SendersAndReviewTab(
                 )
             }
         }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = rememberLocketDockBottomPadding(16.dp))
+    )
     }
 }

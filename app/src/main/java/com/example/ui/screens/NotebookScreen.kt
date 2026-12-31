@@ -200,7 +200,36 @@ fun NotebookScreen(vm: LocketViewModel) {
                     0 -> NotesTab(
                         vm, notes,
                         onEdit = { editingNoteId = it.id },
-                        onCreateChecklist = { creatingNoteType = "CHECKLIST" }
+                        onCreateChecklist = { creatingNoteType = "CHECKLIST" },
+                        onPinWithUndo = { note ->
+                            val wasPinned = note.pinned
+                            val title = note.title.ifBlank { "یادداشت" }
+                            vm.toggleNotePin(note)
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = if (wasPinned) "سنجاق «$title» برداشته شد." else "«$title» سنجاق شد.",
+                                    actionLabel = "لغو",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.toggleNotePin(note.copy(pinned = !wasPinned, version = note.version + 1))
+                                }
+                            }
+                        },
+                        onTrashWithUndo = { note ->
+                            val title = note.title.ifBlank { "یادداشت" }
+                            vm.trashNote(note)
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "«$title» به سطل زباله منتقل شد.",
+                                    actionLabel = "لغو",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.restoreNote(note.copy(trashed = true, version = note.version + 1))
+                                }
+                            }
+                        }
                     )
                     1 -> RemindersTab(
                         vm = vm,
@@ -212,6 +241,19 @@ fun NotebookScreen(vm: LocketViewModel) {
                                 val res = snackbarHostState.showSnackbar(
                                     message = "یادآور «${snapshot.title}» حذف شد.",
                                     actionLabel = "لغو حذف",
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.restoreReminder(snapshot)
+                                }
+                            }
+                        },
+                        onCompletedWithUndo = { snapshot ->
+                            vm.completeReminder(snapshot)
+                            scope.launch {
+                                val res = snackbarHostState.showSnackbar(
+                                    message = "یادآور «${snapshot.title}» انجام شد.",
+                                    actionLabel = "لغو",
                                     duration = SnackbarDuration.Short
                                 )
                                 if (res == SnackbarResult.ActionPerformed) {
@@ -339,7 +381,9 @@ internal fun NotesTab(
     vm: LocketViewModel,
     notes: List<NoteEntity>,
     onEdit: (NoteEntity) -> Unit,
-    onCreateChecklist: () -> Unit
+    onCreateChecklist: () -> Unit,
+    onPinWithUndo: (NoteEntity) -> Unit = { vm.toggleNotePin(it) },
+    onTrashWithUndo: (NoteEntity) -> Unit = { vm.trashNote(it) }
 ) {
     // M-06: filter + search survive rotation/tab switch via the ViewModel.
     val uiState by vm.uiState.collectAsStateWithLifecycle()
@@ -490,12 +534,13 @@ internal fun NotesTab(
                 val isChecklist = note.noteType == "CHECKLIST"
                 var menuOpen by remember { mutableStateOf(false) }
 
+                val noteCard: @Composable (Modifier) -> Unit = { cardMod ->
                 GlassCard(
                     elevated = note.pinned,
                     accentTint = if (note.pinned) MaterialTheme.colorScheme.primary else null,
                     padding = 16.dp,
                     onClick = { if (!note.trashed) onEdit(note) },
-                    modifier = Modifier.animateItem()
+                    modifier = cardMod
                 ) {
                     Row(
                         verticalAlignment = Alignment.Top,
@@ -615,6 +660,64 @@ internal fun NotesTab(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
                     )
+                }
+                }
+                if (note.trashed) {
+                    noteCard(Modifier.animateItem())
+                } else {
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { value ->
+                            when (value) {
+                                SwipeToDismissBoxValue.StartToEnd -> {
+                                    onPinWithUndo(note)
+                                    false
+                                }
+                                SwipeToDismissBoxValue.EndToStart -> {
+                                    onTrashWithUndo(note)
+                                    false
+                                }
+                                SwipeToDismissBoxValue.Settled -> false
+                            }
+                        }
+                    )
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        modifier = Modifier.animateItem(),
+                        backgroundContent = {
+                            val dir = dismissState.dismissDirection
+                            val isPin = dir == SwipeToDismissBoxValue.StartToEnd
+                            val isTrash = dir == SwipeToDismissBoxValue.EndToStart
+                            val bgColor = when {
+                                isPin -> MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                isTrash -> MaterialTheme.colorScheme.error.copy(alpha = 0.18f)
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            }
+                            val align = if (isTrash) Alignment.CenterEnd else Alignment.CenterStart
+                            val tint = if (isTrash) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            val icon = if (isTrash) Icons.Rounded.DeleteOutline else Icons.Rounded.PushPin
+                            val label = if (isTrash) "سطل زباله" else if (note.pinned) "برداشتن سنجاق" else "سنجاق"
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(bgColor)
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = align
+                            ) {
+                                if (isPin || isTrash) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(icon, contentDescription = label, tint = tint)
+                                        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = tint)
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        noteCard(Modifier)
+                    }
                 }
             }
         }

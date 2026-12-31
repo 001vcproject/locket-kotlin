@@ -287,6 +287,10 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         ) {
             settingsStore.update { it.copy(setupStepIndex = routedStep) }
         }
+        container.syncEngine.seedTimestamps(
+            pushAt = initialSettings.lastSyncPushAtMillis,
+            pullAt = initialSettings.lastSyncPullAtMillis
+        )
         container.bindKeyProviders(
             dekProvider = { _activeDek.value },
             deviceIdProvider = { settings.value.activeDeviceId ?: "local" }
@@ -1550,6 +1554,16 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             )
+            val st = container.syncEngine.status.value
+            val prevPush = settings.value.lastSyncPushAtMillis
+            val prevPull = settings.value.lastSyncPullAtMillis
+            val nextPush = maxOf(prevPush, st.lastPushAt ?: 0L)
+            val nextPull = maxOf(prevPull, st.lastPullAt ?: 0L)
+            if (nextPush != prevPush || nextPull != prevPull) {
+                settingsStore.update {
+                    it.copy(lastSyncPushAtMillis = nextPush, lastSyncPullAtMillis = nextPull)
+                }
+            }
             if (res.error is AppError.DeviceRevoked &&
                 isCurrentGeneration(generation) &&
                 _gate.value == AppGateState.UNLOCKED
@@ -1646,9 +1660,12 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 EncryptedBackupManager.exportEncrypted(payload, passphrase, displayName)
             }
             when (res) {
-                is AppResult.Ok ->
-                    if (isCurrentGeneration(generation)) onDone(res.value, null)
-                    else onDone(null, AppError.Unauthorized)
+                is AppResult.Ok -> {
+                    if (isCurrentGeneration(generation)) {
+                        settingsStore.update { it.copy(lastBackupAtMillis = System.currentTimeMillis()) }
+                        onDone(res.value, null)
+                    } else onDone(null, AppError.Unauthorized)
+                }
                 is AppResult.Err -> onDone(null, res.error)
             }
           } finally {
@@ -1665,6 +1682,48 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.Default) {
             val res = EncryptedBackupManager.decryptAndPreview(text, passphrase).map { it.preview }
             kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(res) }
+        }
+    }
+
+    /** Phase 1: Read-only dry-run backup integrity check off the main thread. */
+    fun verifyBackupIntegrityAsync(
+        text: String,
+        passphrase: String,
+        onDone: (com.example.core.backup.BackupVerifyReport) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.Default) {
+            val report = EncryptedBackupManager.verifyIntegrity(text, passphrase)
+            kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(report) }
+        }
+    }
+
+    fun dismissBackupNudge() {
+        settingsStore.update { it.copy(backupNudgeDismissedAtMillis = System.currentTimeMillis()) }
+    }
+
+    fun loadQuarantinedRecords(onLoaded: (List<com.example.core.sync.QuarantinedRecord>) -> Unit) {
+        val accId = settings.value.activeAccountId ?: run {
+            onLoaded(emptyList())
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val list = runCatching { container.syncEngine.quarantinedRecords(accId) }.getOrDefault(emptyList())
+            kotlinx.coroutines.withContext(Dispatchers.Main) { onLoaded(list) }
+        }
+    }
+
+    fun retryAllQuarantined(onDone: (Int) -> Unit = {}) {
+        val accId = settings.value.activeAccountId ?: run {
+            onDone(0)
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val cleared = runCatching { container.syncEngine.retryAllQuarantined(accId) }.getOrDefault(0)
+            if (cleared > 0) {
+                emitToast("${PersianFormat.formatInt(cleared)} مورد از قرنطینه برای تلاش مجدد آماده شد.")
+                runSyncCycle(force = true)
+            }
+            kotlinx.coroutines.withContext(Dispatchers.Main) { onDone(cleared) }
         }
     }
 
@@ -1849,8 +1908,39 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                 notes = db.notebookDao().getNotesOnce(accId),
                 reminders = db.notebookDao().getRemindersOnce(accId),
                 vaultItems = db.vaultDao().getVaultItemsOnce(accId),
-                hideAmounts = settings.value.hideAmounts
+                hideAmounts = settings.value.hideAmounts,
+                debts = db.notebookDao().getDebtsOnce(accId)
             )
+        }
+    }
+
+    fun addCategoryRule(keyword: String, categoryId: String) {
+        val kw = keyword.trim()
+        if (kw.isEmpty() || categoryId.isBlank()) return
+        settingsStore.update { cur ->
+            val rules = CategoryRuleStore.parse(cur.categoryRulesJson).toMutableList()
+            val existingIdx = rules.indexOfFirst { PersianFormat.searchKey(it.keyword) == PersianFormat.searchKey(kw) }
+            val newRule = CategoryRule(keyword = kw, categoryId = categoryId, enabled = true)
+            if (existingIdx >= 0) rules[existingIdx] = newRule.copy(id = rules[existingIdx].id)
+            else rules.add(0, newRule)
+            cur.copy(categoryRulesJson = CategoryRuleStore.encode(rules))
+        }
+        emitToast("قانون هوشمند دسته‌بندی ذخیره شد.")
+    }
+
+    fun toggleCategoryRule(ruleId: String) {
+        settingsStore.update { cur ->
+            val rules = CategoryRuleStore.parse(cur.categoryRulesJson).map {
+                if (it.id == ruleId) it.copy(enabled = !it.enabled) else it
+            }
+            cur.copy(categoryRulesJson = CategoryRuleStore.encode(rules))
+        }
+    }
+
+    fun deleteCategoryRule(ruleId: String) {
+        settingsStore.update { cur ->
+            val rules = CategoryRuleStore.parse(cur.categoryRulesJson).filterNot { it.id == ruleId }
+            cur.copy(categoryRulesJson = CategoryRuleStore.encode(rules))
         }
     }
 

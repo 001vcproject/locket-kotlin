@@ -51,7 +51,12 @@ data class LocketSettings(
     val notifRateKey1: String = "price_dollar_rl",
     val notifRateKey2: String = "geram18",
     val settingsSyncVersion: Long = 1L,
-    val settingsSyncUpdatedAt: Long = 0L
+    val settingsSyncUpdatedAt: Long = 0L,
+    val lastBackupAtMillis: Long = 0L,
+    val backupNudgeDismissedAtMillis: Long = 0L,
+    val lastSyncPushAtMillis: Long = 0L,
+    val lastSyncPullAtMillis: Long = 0L,
+    val categoryRulesJson: String = "[]"
 ) {
     /** Convenience flag retained for syncable boolean serialization. */
     val darkTheme: Boolean get() = themeMode == AppThemeMode.DARK
@@ -109,7 +114,12 @@ class AppSettingsStore(context: Context) {
             notifRateKey1 = prefs.getString("device_notif_rate_1", "price_dollar_rl") ?: "price_dollar_rl",
             notifRateKey2 = prefs.getString("device_notif_rate_2", "geram18") ?: "geram18",
             settingsSyncVersion = prefs.getLong("settings_sync_version", 1L),
-            settingsSyncUpdatedAt = prefs.getLong("settings_sync_updated_at", 0L)
+            settingsSyncUpdatedAt = prefs.getLong("settings_sync_updated_at", 0L),
+            lastBackupAtMillis = prefs.getLong("device_last_backup_at", 0L),
+            backupNudgeDismissedAtMillis = prefs.getLong("device_backup_nudge_dismissed_at", 0L),
+            lastSyncPushAtMillis = prefs.getLong("device_last_sync_push_at", 0L),
+            lastSyncPullAtMillis = prefs.getLong("device_last_sync_pull_at", 0L),
+            categoryRulesJson = prefs.getString("device_category_rules_json", "[]") ?: "[]"
         )
     }
 
@@ -144,6 +154,11 @@ class AppSettingsStore(context: Context) {
             .putString("device_notif_rate_2", next.notifRateKey2)
             .putLong("settings_sync_version", next.settingsSyncVersion)
             .putLong("settings_sync_updated_at", next.settingsSyncUpdatedAt)
+            .putLong("device_last_backup_at", next.lastBackupAtMillis)
+            .putLong("device_backup_nudge_dismissed_at", next.backupNudgeDismissedAtMillis)
+            .putLong("device_last_sync_push_at", next.lastSyncPushAtMillis)
+            .putLong("device_last_sync_pull_at", next.lastSyncPullAtMillis)
+            .putString("device_category_rules_json", next.categoryRulesJson)
             .apply()
         _settings.value = next
     }

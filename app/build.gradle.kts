@@ -99,6 +99,7 @@ dependencies {
   implementation(libs.androidx.sqlite.ktx)
   implementation(libs.sqlcipher.android)
   implementation(libs.androidx.work.runtime.ktx)
+  implementation(libs.androidx.profileinstaller)
   // kotlinx-coroutines-android already brings in kotlinx-coroutines-core.
   implementation(libs.kotlinx.coroutines.android)
   testImplementation(libs.androidx.compose.ui.test.junit4)

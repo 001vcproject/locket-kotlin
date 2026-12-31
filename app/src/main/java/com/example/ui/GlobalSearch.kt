@@ -1,6 +1,7 @@
 package com.example.ui
 
 import com.example.core.data.BankTransactionEntity
+import com.example.core.data.DebtEntity
 import com.example.core.data.NoteEntity
 import com.example.core.data.ReminderEntity
 import com.example.core.data.VaultItemEntity
@@ -23,7 +24,8 @@ object GlobalSearch {
         notes: List<NoteEntity>,
         reminders: List<ReminderEntity>,
         vaultItems: List<VaultItemEntity>,
-        hideAmounts: Boolean
+        hideAmounts: Boolean,
+        debts: List<DebtEntity> = emptyList()
     ): List<SearchHit> {
         val q = PersianFormat.searchKey(query)
         if (q.isEmpty()) return emptyList()
@@ -54,6 +56,20 @@ object GlobalSearch {
             SearchHit(r.title, ReminderKind.fromId(r.reminderType).labelFa, "یادآور", "notebook_reminder", targetId = r.id)
         }
 
+        val debtHits = debts.filter { d ->
+            !d.deleted && PersianFormat.searchKey(
+                "${d.personName} ${d.title} ${d.checkNumberTail.orEmpty()} ${d.note}"
+            ).contains(q)
+        }.take(8).map { d ->
+            val kindLabel = if (d.itemKind == "CHECK") "چک" else "بدهی/طلب"
+            val remaining = (d.totalAmountRial - d.paidAmountRial).coerceAtLeast(0L)
+            val subtitle = listOfNotNull(
+                d.personName.takeIf { it.isNotBlank() },
+                Money.formatTomanFromRial(remaining, hideAmounts)
+            ).joinToString(" • ")
+            SearchHit(d.title.ifBlank { "$kindLabel ${d.personName}".trim() }, subtitle, kindLabel, "notebook_debt", targetId = d.id)
+        }
+
         val activeVaultById = vaultItems.filter { !it.trashed && !it.deleted }.associateBy { it.id }
         val vaultHits = vaultItems.filter { item ->
             !item.trashed && !item.deleted && (
@@ -73,6 +89,6 @@ object GlobalSearch {
             SearchHit(v.title, subtitle, "گاوصندوق", "vault_item", targetId = v.id)
         }
 
-        return txHits + noteHits + reminderHits + vaultHits
+        return txHits + noteHits + reminderHits + debtHits + vaultHits
     }
 }

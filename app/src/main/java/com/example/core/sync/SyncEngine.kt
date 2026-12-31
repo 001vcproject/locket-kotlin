@@ -357,6 +357,17 @@ class SyncEngine(
 
     private var backoffAttempts: Int = 0
     private var nextAllowedAttemptAt: Long = 0L
+    @Volatile private var lastPushAtMillis: Long? = null
+    @Volatile private var lastPullAtMillis: Long? = null
+
+    fun seedTimestamps(pushAt: Long, pullAt: Long) {
+        if (pushAt > 0L) lastPushAtMillis = pushAt
+        if (pullAt > 0L) lastPullAtMillis = pullAt
+        _status.value = _status.value.copy(
+            lastPushAt = lastPushAtMillis,
+            lastPullAt = lastPullAtMillis
+        )
+    }
 
     suspend fun refreshStatus(accountId: String) {
         val pending = outboxStore.countOutbox(accountId)
@@ -369,7 +380,9 @@ class SyncEngine(
         _status.value = _status.value.copy(
             kind = kind,
             pendingOutboxCount = pending,
-            quarantinedCount = quar
+            quarantinedCount = quar,
+            lastPushAt = lastPushAtMillis,
+            lastPullAt = lastPullAtMillis
         )
     }
 
@@ -544,6 +557,7 @@ class SyncEngine(
                                     outboxStore.deleteQuarantine(env.accountId, env.recordType, env.recordId)
                                     if (deleted > 0) madeProgress = true
                                     totalPushed++
+                                    lastPushAtMillis = System.currentTimeMillis()
                                 }
                                 is PushRowResult.Superseded -> {
                                     // C-02: NEVER delete on superseded! Keep in outbox so pull+merge+bump can reconcile.
@@ -737,6 +751,7 @@ class SyncEngine(
                 permanentFailures = permanentFailures
             )
         }
+        lastPullAtMillis = System.currentTimeMillis()
 
         // C-02: Reconcile any superseded pushes by merging against pulled remote state,
         // bumping version strictly above remote, re-enqueueing, and pushing again.
@@ -782,13 +797,30 @@ class SyncEngine(
     suspend fun lastPulledAt(accountId: String): Long = outboxStore.getLastPulledAt(accountId)
     suspend fun lastPulledSeq(accountId: String): Long = outboxStore.getLastPulledSeq(accountId)
 
+    /**
+     * Clears all quarantined markers for [accountId] without dropping any
+     * pending outbox rows so the next sync cycle retries them cleanly.
+     */
+    suspend fun retryAllQuarantined(accountId: String): Int {
+        val items = outboxStore.getQuarantined(accountId)
+        for (item in items) {
+            outboxStore.deleteQuarantine(accountId, item.recordType, item.recordId)
+        }
+        backoffAttempts = 0
+        nextAllowedAttemptAt = 0L
+        refreshStatus(accountId)
+        return items.size
+    }
+
     private suspend fun updateStatus(accountId: String, kind: SyncStateKind, errorFa: String? = null) {
         _status.value = SyncStatus(
             kind = kind,
             pendingOutboxCount = outboxStore.countOutbox(accountId),
             quarantinedCount = outboxStore.countQuarantined(accountId),
             lastAttemptAt = System.currentTimeMillis(),
-            lastErrorFa = errorFa
+            lastErrorFa = errorFa,
+            lastPushAt = lastPushAtMillis,
+            lastPullAt = lastPullAtMillis
         )
     }
 

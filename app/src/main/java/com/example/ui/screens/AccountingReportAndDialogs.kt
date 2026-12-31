@@ -13,6 +13,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.FlowRow
@@ -89,16 +91,34 @@ internal fun MonthlyReportTab(
     transactions: List<BankTransactionEntity>,
     accounts: List<BankAccountEntity>,
     categories: List<CategoryEntity>,
-    hideAmounts: Boolean
+    hideAmounts: Boolean,
+    onDrillIntoCategory: (String) -> Unit = {}
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val debts by vm.debts.collectAsStateWithLifecycle()
     val glass = LocalLocketGlass.current
     val animationsEnabled = LocalAnimationsEnabled.current
     val today = remember { JalaliCalendar.today() }
     var viewYear by remember { mutableIntStateOf(today.year) }
     var viewMonth by remember { mutableIntStateOf(today.month) }
     var slideForward by remember { mutableStateOf(true) }
+    var exporting by remember { mutableStateOf(false) }
     val report = remember(viewYear, viewMonth, transactions, categories) {
         vm.computeMonthlyReport(viewYear, viewMonth, transactions, categories)
+    }
+    val currentBalanceRial = remember(accounts) {
+        com.example.modules.accounting.AccountingRepository.totalBalanceRial(accounts)
+    }
+    val forecast = remember(viewYear, viewMonth, currentBalanceRial, transactions, debts, today) {
+        com.example.modules.accounting.CashflowForecastEngine.computeForecast(
+            currentBalanceRial = currentBalanceRial,
+            transactions = transactions,
+            debts = debts,
+            targetYear = viewYear,
+            targetMonth = viewMonth,
+            today = today
+        )
     }
 
     // H-12: shared per-day total-of-latest-balances series (same as Home).
@@ -107,6 +127,43 @@ internal fun MonthlyReportTab(
         com.example.modules.accounting.BalanceSeries
             .perDayTotalLatestBalances(transactions, accounts, mStart, mEnd)
             .map { (day, total) -> day.day to total }
+    }
+
+    val shareLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        vm.clearExternalActivityExemption()
+    }
+
+    fun exportAndShare(asPdf: Boolean) {
+        if (exporting) return
+        exporting = true
+        scope.launch {
+            val shareIntent = runCatching {
+                withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    val file = if (asPdf) {
+                        com.example.modules.accounting.MonthlyReportExporter.writePdfFile(context, report, forecast)
+                    } else {
+                        com.example.modules.accounting.MonthlyReportExporter.writeCsvFile(context, report, transactions, categories)
+                    }
+                    val mime = if (asPdf) "application/pdf" else "text/csv"
+                    val title = "گزارش ماهانه ${JalaliCalendar.monthName(viewMonth)} ${PersianFormat.toPersianDigits(viewYear.toString())}"
+                    com.example.modules.accounting.MonthlyReportExporter.buildShareIntent(context, file, mime, title)
+                }
+            }.getOrNull()
+            exporting = false
+            if (shareIntent != null) {
+                vm.markExternalActivityLaunched(com.example.ui.ExternalActivityKind.FILE_PICKER)
+                runCatching {
+                    shareLauncher.launch(android.content.Intent.createChooser(shareIntent, "اشتراک‌گذاری گزارش ماهانه"))
+                }.onFailure {
+                    vm.clearExternalActivityExemption()
+                    vm.emitToast("برنامه‌ای برای اشتراک‌گذاری فایل پیدا نشد.")
+                }
+            } else {
+                vm.emitToast("تولید فایل گزارش ناموفق بود.")
+            }
+        }
     }
 
     LazyColumn(
@@ -167,14 +224,118 @@ internal fun MonthlyReportTab(
                 HorizontalDivider(modifier = Modifier.padding(vertical = 10.dp), color = glass.glassBorderSubtle)
                 ReportRow("مانده خالص", report.netRial, hideAmounts, MaterialTheme.colorScheme.primary)
                 ReportRow("تغییر نسبت به ماه قبل", report.netRial - report.prevMonthNetRial, hideAmounts, MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        enabled = !exporting,
+                        onClick = { exportAndShare(asPdf = false) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_export_csv")
+                    ) {
+                        Icon(Icons.Rounded.TableChart, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("خروجی CSV", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    FilledTonalButton(
+                        enabled = !exporting,
+                        onClick = { exportAndShare(asPdf = true) },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("report_export_pdf")
+                    ) {
+                        Icon(Icons.Rounded.PictureAsPdf, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("گزارش چاپی PDF", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+        if (viewYear == today.year && viewMonth == today.month) {
+            item {
+                GlassCard(accentTint = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("report_forecast_card")) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "پیش‌بینی مانده پایان ماه",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LocketBadgePill(
+                            text = "${PersianFormat.formatInt(forecast.recurringBills.size)} تکرارشونده",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    ReportRow("موجودی فعلی حساب‌ها", forecast.currentBalanceRial, hideAmounts, MaterialTheme.colorScheme.onSurface)
+                    ReportRow("پرداخت‌های تکرارشونده باقیمانده", -forecast.remainingRecurringRial, hideAmounts, glass.withdrawColor)
+                    ReportRow(
+                        "چک و بدهی سررسید (${PersianFormat.formatInt(forecast.dueDebtCount)})",
+                        -forecast.dueDebtsAndChecksRial,
+                        hideAmounts,
+                        glass.warningColor
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = glass.glassBorderSubtle)
+                    ReportRow(
+                        "مانده برآوردی پایان ماه",
+                        forecast.projectedEndOfMonthRial,
+                        hideAmounts,
+                        if (forecast.projectedEndOfMonthRial >= 0L) glass.depositColor else glass.withdrawColor
+                    )
+                    if (forecast.recurringBills.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        forecast.recurringBills.take(4).forEach { bill ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "${bill.merchantLabel} (حدود روز ${PersianFormat.formatInt(bill.expectedDayOfMonth)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                LocketBadgePill(
+                                    text = if (bill.alreadyPaidThisMonth) "پرداخت‌شده" else Money.formatTomanFromRial(bill.averageAmountRial, hideAmounts),
+                                    tint = if (bill.alreadyPaidThisMonth) glass.depositColor else glass.warningColor
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
         if (balanceSeries.size >= 2) {
             item {
+                var scrubbedIdx by remember(balanceSeries) { mutableStateOf<Int?>(null) }
+                val activeDay = scrubbedIdx?.let { balanceSeries.getOrNull(it) }
                 GlassCard {
-                    Text("روند تراز روزانه کل حساب‌ها", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("روند تراز روزانه کل حساب‌ها", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(end = 8.dp))
+                        if (activeDay != null) {
+                            Text(
+                                "روز ${PersianFormat.formatInt(activeDay.first)}: ${Money.formatTomanFromRial(activeDay.second, hideAmounts)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     Text(
-                        "جمع آخرین موجودی اعلامی هر حساب در پایان هر روز",
+                        "جمع آخرین موجودی اعلامی هر حساب در پایان هر روز • برای مشاهده مقدار دقیق، نمودار را لمس یا بکشید",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -184,13 +345,15 @@ internal fun MonthlyReportTab(
                     BalanceSparklineChart(
                         points = seriesFloats,
                         lineColor = lineColor,
+                        selectedIndex = scrubbedIdx,
+                        onSelectedIndexChange = { scrubbedIdx = it },
                         contentDescription = if (hideAmounts) {
                             "نمودار روند تراز روزانه از روز ${PersianFormat.formatInt(balanceSeries.first().first)} تا روز ${PersianFormat.formatInt(balanceSeries.last().first)}"
                         } else {
                             "نمودار روند تراز روزانه از روز ${PersianFormat.formatInt(balanceSeries.first().first)} تا روز ${PersianFormat.formatInt(balanceSeries.last().first)}، " +
                                 "آخرین تراز ${Money.formatTomanFromRial(balanceSeries.last().second, false)}"
                         },
-                        modifier = Modifier.fillMaxWidth().height(118.dp)
+                        modifier = Modifier.fillMaxWidth().height(118.dp).testTag("report_balance_sparkline")
                     )
                     Spacer(Modifier.height(4.dp))
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -230,7 +393,13 @@ internal fun MonthlyReportTab(
                             animationSpec = LocketMotion.fluidSpring(animationsEnabled),
                             label = "cat_bar_$name"
                         )
-                        Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) { onDrillIntoCategory(name) }
+                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                        ) {
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(name, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(end = 8.dp))
                                 Text(Money.formatTomanFromRial(rial, hideAmounts), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1)

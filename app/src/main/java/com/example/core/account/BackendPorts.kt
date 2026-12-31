@@ -100,6 +100,8 @@ data class SyncStatus(
     val pendingOutboxCount: Int = 0,
     val quarantinedCount: Int = 0,
     val lastAttemptAt: Long? = null,
+    val lastPushAt: Long? = null,
+    val lastPullAt: Long? = null,
     val lastErrorFa: String? = null
 ) {
     val labelFa: String
