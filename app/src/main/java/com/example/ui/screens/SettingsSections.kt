@@ -398,4 +398,3 @@ internal fun CategoryRulesSection(
         }
     }
 }
-
