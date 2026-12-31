@@ -536,10 +536,13 @@ public static class Dialogs
     public static async Task<bool> EditVaultItem(Window owner, AppController app, SyncRecord? existing,
         string defaultKind, List<(string Label, string ParentId)> parentChoices)
     {
-        var kinds = new[] { "EMAIL", "LOGIN", "TOTP", "TOKEN" };
+        var existingKind = existing is null ? defaultKind : J.Str(existing.Payload, "itemKind");
+        // Simplified Vault model: no new "LOGIN" linked sites, while legacy LOGIN rows stay editable.
+        var kinds = existingKind == "LOGIN"
+            ? new[] { "EMAIL", "TOKEN", "TOTP", "LOGIN" }
+            : new[] { "EMAIL", "TOKEN", "TOTP" };
         var kindPicker = LocketTheme.Picker(kinds.Select(VaultHierarchy.KindFa),
-            Math.Max(0, Array.IndexOf(kinds,
-                existing is null ? defaultKind : J.Str(existing.Payload, "itemKind"))));
+            Math.Max(0, Array.IndexOf(kinds, existingKind)));
         var title = LocketTheme.Input("عنوان", existing is null ? "" : J.Str(existing.Payload, "title"));
         var username = LocketTheme.LatinInput("نام کاربری / ایمیل",
             existing is null ? "" : J.Str(existing.Payload, "usernameOrLabel"));
@@ -577,10 +580,10 @@ public static class Dialogs
                 LocketTheme.Field("نوع", kindPicker),
                 LocketTheme.Field("عنوان", title),
                 LocketTheme.Field("نام کاربری / نشانی ایمیل", username),
-                LocketTheme.Field("سایت / برنامه", website),
+                LocketTheme.Field("سایت / برنامه (اختیاری)", website),
                 LocketTheme.Field("رمز / کلید (برای TOTP کلید Base32)", secretBox),
                 LocketTheme.Field("یادداشت امن", notesBox),
-                LocketTheme.Field("زیرمجموعهٔ", parentPicker),
+                LocketTheme.Field("زیرمجموعهٔ ایمیل", parentPicker),
                 favorite
             },
             _ =>
@@ -642,5 +645,40 @@ public static class Dialogs
                 app.Mutate(record);
                 return null;
             });
+    }
+
+    // ---------------------------------------------------------- device sessions
+
+    public static async Task<bool> RenameDevice(Window owner, AppController app, DeviceSession device)
+    {
+        var nameBox = LocketTheme.Input("نام دستگاه", device.DeviceName);
+        var error = LocketTheme.Txt("", 13, LocketTheme.Red);
+        var window = new Window
+        {
+            Title = "تغییر نام دستگاه",
+            Width = 420,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            Background = LocketTheme.Bg,
+            FlowDirection = FlowDirection.RightToLeft,
+            FontFamily = LocketTheme.Font,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var content = LocketTheme.Stack(12,
+            LocketTheme.H2("تغییر نام دستگاه"),
+            LocketTheme.Field("نام جدید", nameBox),
+            error,
+            LocketTheme.Row(10,
+                LocketTheme.PrimaryBtn("ذخیره", async () =>
+                {
+                    var clean = (nameBox.Text ?? "").Trim();
+                    if (clean.Length == 0) { error.Text = "نام دستگاه نمی‌تواند خالی باشد."; return; }
+                    var err = await app.RenameDeviceAsync(device.Id, clean);
+                    if (err is null) window.Close(true);
+                    else error.Text = err;
+                }),
+                LocketTheme.GhostBtn("انصراف", () => window.Close(false))));
+        window.Content = new Border { Padding = new Thickness(22), Child = content };
+        return await window.ShowDialog<bool>(owner);
     }
 }

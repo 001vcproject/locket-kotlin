@@ -166,12 +166,27 @@ class SyncRecordApplier(
                 // bulk number holds one sender record per bank, and address
                 // spellings vary between devices.
                 val existing = db.accountingDao().findSenderById(record.recordId)
-                    ?: db.accountingDao().getSendersIncludingDeleted(accId).firstOrNull {
-                        it.bankId == o.getString("bankId") &&
-                            PersianFormat.canonicalSenderAddress(it.senderAddress) ==
-                            PersianFormat.canonicalSenderAddress(senderAddress)
-                    }
+                    ?: if (!record.deleted) {
+                        db.accountingDao().getSendersIncludingDeleted(accId).firstOrNull {
+                            !it.deleted &&
+                                it.bankId == o.getString("bankId") &&
+                                PersianFormat.canonicalSenderAddress(it.senderAddress) ==
+                                PersianFormat.canonicalSenderAddress(senderAddress)
+                        }
+                    } else null
                 if (existing == null) {
+                    // Prevent INSERT OR REPLACE on unique (accountId, senderAddress, bankId)
+                    // from silently deleting a live canonical sender under a different recordId.
+                    if (record.deleted) {
+                        val hasLiveSameKey = db.accountingDao().getSendersIncludingDeleted(accId).any {
+                            !it.deleted &&
+                                it.bankId == o.getString("bankId") &&
+                                (it.senderAddress == senderAddress ||
+                                    PersianFormat.canonicalSenderAddress(it.senderAddress) ==
+                                    PersianFormat.canonicalSenderAddress(senderAddress))
+                        }
+                        if (hasLiveSameKey) return false
+                    }
                     db.accountingDao().upsertSender(
                         BankSenderEntity(
                             id = record.recordId,
@@ -237,10 +252,22 @@ class SyncRecordApplier(
                 val incomingBalanceRial = o.optLong("latestBalanceRial", 0L)
                 val incomingBalanceAt = o.optLong("latestBalanceAt", 0L)
 
+                // Never let a tombstone for a different duplicate recordId match and
+                // delete this device's live canonical account via (bankId, maskedTail).
                 val existing = db.accountingDao().findBankAccountById(record.recordId)
-                    ?: db.accountingDao().findBankAccountByKey(accId, bankId, maskedTail)
+                    ?: if (!record.deleted) {
+                        db.accountingDao().findBankAccountByKey(accId, bankId, maskedTail)
+                            ?.takeIf { !it.deleted }
+                    } else null
 
                 if (existing == null) {
+                    // Prevent INSERT OR REPLACE on unique (accountId, bankId, maskedTail)
+                    // from silently deleting a live canonical account under a different recordId.
+                    if (record.deleted) {
+                        val liveSameKey = db.accountingDao().findBankAccountByKey(accId, bankId, maskedTail)
+                            ?.takeIf { !it.deleted }
+                        if (liveSameKey != null) return false
+                    }
                     db.accountingDao().upsertBankAccount(
                         BankAccountEntity(
                             id = record.recordId,
@@ -625,6 +652,32 @@ class SyncRecordApplier(
                 }
                 true
             }
+            SyncRecordSerializer.TYPE_CATEGORY_RULE -> {
+                val store = settingsStore ?: return true
+                val cur = store.settings.value
+                val allRules = com.example.modules.accounting.CategoryRuleStore.parseAll(cur.categoryRulesJson)
+                val existing = allRules.firstOrNull { it.id == record.recordId }
+                if (!shouldAccept(existing?.version, existing?.deleted, existing?.updatedAt, record)) {
+                    return false
+                }
+                val incoming = com.example.modules.accounting.CategoryRule(
+                    id = record.recordId,
+                    keyword = if (record.deleted) "" else o.optString("keyword").trim(),
+                    categoryId = if (record.deleted) "" else o.optString("categoryId").trim(),
+                    enabled = if (record.deleted) false else o.optBoolean("enabled", true),
+                    version = record.version,
+                    updatedAt = record.updatedAt,
+                    deleted = record.deleted
+                )
+                if (!incoming.deleted && (incoming.keyword.isEmpty() || incoming.categoryId.isEmpty())) {
+                    return false
+                }
+                val merged = com.example.modules.accounting.CategoryRuleStore.mergeRule(allRules, incoming)
+                store.update { s ->
+                    s.copy(categoryRulesJson = com.example.modules.accounting.CategoryRuleStore.encode(merged))
+                }
+                true
+            }
             // Unknown type must NOT return false-as-applied: the page
             // applier counts a non-throwing record as succeeded and would
             // advance the cursor past it, silently dropping data written
@@ -742,6 +795,22 @@ class SyncRecordApplier(
                         }
                         updated?.let { SyncRecordSerializer.fromSettings(accountId, it) }
                     }
+                SyncRecordSerializer.TYPE_CATEGORY_RULE ->
+                    settingsStore?.let { store ->
+                        var bumpedRule: com.example.modules.accounting.CategoryRule? = null
+                        store.update { cur ->
+                            val allRules = com.example.modules.accounting.CategoryRuleStore.parseAll(cur.categoryRulesJson)
+                            val target = allRules.firstOrNull { it.id == env.recordId } ?: return@update cur
+                            val bumped = target.copy(
+                                version = nextVersion,
+                                updatedAt = maxOf(target.updatedAt, nowMillis)
+                            )
+                            bumpedRule = bumped
+                            val nextList = allRules.map { if (it.id == target.id) bumped else it }
+                            cur.copy(categoryRulesJson = com.example.modules.accounting.CategoryRuleStore.encode(nextList))
+                        }
+                        bumpedRule?.let { SyncRecordSerializer.fromCategoryRule(accountId, it) }
+                    }
                 else -> null
             }
             if (rec != null && rec.accountId == accountId) out.add(rec)
@@ -775,6 +844,7 @@ class SyncRecordApplier(
             SyncRecordSerializer.TYPE_NOTE -> 8
             SyncRecordSerializer.TYPE_VAULT_ITEM -> 9
             SyncRecordSerializer.TYPE_SETTINGS -> 10
+            SyncRecordSerializer.TYPE_CATEGORY_RULE -> 11
             else -> 99
         }
 

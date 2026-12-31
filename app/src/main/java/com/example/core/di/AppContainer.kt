@@ -189,6 +189,11 @@ class AppContainer(
             if (settingsStore.settings.value.settingsSyncUpdatedAt > 0L) {
                 add(SyncRecordSerializer.fromSettings(accountId, settingsStore.settings.value))
             }
+            com.example.modules.accounting.CategoryRuleStore.parseAll(
+                settingsStore.settings.value.categoryRulesJson
+            ).forEach { rule ->
+                add(SyncRecordSerializer.fromCategoryRule(accountId, rule))
+            }
         }
         records.forEach { syncEngine.enqueueEncrypted(it, dek, deviceId, refreshStatus = false) }
     }
@@ -199,6 +204,21 @@ class AppContainer(
         val deviceId = activeDeviceIdProvider()
         syncEngine.enqueueEncrypted(
             SyncRecordSerializer.fromSettings(accountId, settings),
+            dek,
+            deviceId,
+            refreshStatus = true
+        )
+    }
+
+    /** Encrypts and queues a single category rule (or tombstone) in the outbox. */
+    suspend fun enqueueCategoryRuleForSync(
+        accountId: String,
+        rule: com.example.modules.accounting.CategoryRule
+    ) {
+        val dek = activeDekProvider() ?: return
+        val deviceId = activeDeviceIdProvider()
+        syncEngine.enqueueEncrypted(
+            SyncRecordSerializer.fromCategoryRule(accountId, rule),
             dek,
             deviceId,
             refreshStatus = true
@@ -360,9 +380,10 @@ class AppContainer(
                     SyncRecordSerializer.TYPE_BANK_ACCOUNT,
                     SyncRecordSerializer.TYPE_BANK_TRANSACTION,
                     SyncRecordSerializer.TYPE_CATEGORY,
+                    SyncRecordSerializer.TYPE_CATEGORY_RULE,
                     SyncRecordSerializer.TYPE_OTHER_ASSET
                 )
-                override val backupSectionKeys = listOf("transactions", "otherAssets")
+                override val backupSectionKeys = listOf("transactions", "otherAssets", "categoryRules")
                 override val settingsSummaryFa = "دریافت مستقیم پیامک، تأیید فرستنده، آستانه کارمزد ۵٬۰۰۰ تومان"
             },
             object : LocketModuleDescriptor {

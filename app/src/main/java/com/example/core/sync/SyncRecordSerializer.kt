@@ -23,6 +23,7 @@ object SyncRecordSerializer {
     const val TYPE_VAULT_ITEM = "vault_item"
     const val TYPE_OTHER_ASSET = "other_asset"
     const val TYPE_SETTINGS = "settings"
+    const val TYPE_CATEGORY_RULE = "category_rule"
     const val SETTINGS_RECORD_ID = "user_preferences"
 
     /** Canonical list of every client sync record type (must match Supabase check constraint). */
@@ -37,7 +38,8 @@ object SyncRecordSerializer {
         TYPE_DEBT_PAYMENT,
         TYPE_VAULT_ITEM,
         TYPE_OTHER_ASSET,
-        TYPE_SETTINGS
+        TYPE_SETTINGS,
+        TYPE_CATEGORY_RULE
     )
 
     fun fromSender(e: BankSenderEntity): PlainSyncRecord = PlainSyncRecord(
@@ -330,4 +332,29 @@ object SyncRecordSerializer {
             put("updatedAt", settings.settingsSyncUpdatedAt.takeIf { it > 0L } ?: System.currentTimeMillis())
         }.toString()
     )
+
+    fun fromCategoryRule(
+        accountId: String,
+        rule: com.example.modules.accounting.CategoryRule
+    ): PlainSyncRecord {
+        val ts = rule.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+        val ver = rule.version.coerceAtLeast(1L)
+        return PlainSyncRecord(
+            accountId = accountId,
+            recordType = TYPE_CATEGORY_RULE,
+            recordId = rule.id,
+            version = ver,
+            updatedAt = ts,
+            deleted = rule.deleted,
+            jsonPayload = JSONObject().apply {
+                put("id", rule.id)
+                put("keyword", if (rule.deleted) "" else rule.keyword.trim())
+                put("categoryId", if (rule.deleted) "" else rule.categoryId.trim())
+                put("enabled", if (rule.deleted) false else rule.enabled)
+                put("version", ver)
+                put("updatedAt", ts)
+                put("deleted", rule.deleted)
+            }.toString()
+        )
+    }
 }

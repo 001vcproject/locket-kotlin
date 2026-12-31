@@ -142,7 +142,9 @@ internal fun MonthlyReportTab(
             val shareIntent = runCatching {
                 withContext(kotlinx.coroutines.Dispatchers.IO) {
                     val file = if (asPdf) {
-                        com.example.modules.accounting.MonthlyReportExporter.writePdfFile(context, report, forecast)
+                        com.example.modules.accounting.MonthlyReportExporter.writePdfFile(
+                            context, report, forecast, transactions, categories
+                        )
                     } else {
                         com.example.modules.accounting.MonthlyReportExporter.writeCsvFile(context, report, transactions, categories)
                     }

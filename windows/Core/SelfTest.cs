@@ -44,6 +44,8 @@ public static class SelfTest
         TgjuChecks();
         StoreAndPinChecks();
         VaultChecks();
+        AccountDisplayChecks();
+        DeviceCleanupChecks();
         Console.WriteLine($"Self-test: {_passed} passed, {_failed} failed.");
         return _failed == 0 ? 0 : 1;
     }
@@ -342,5 +344,55 @@ public static class SelfTest
                 ["totalAmountRial"] = 100L, ["paidAmountRial"] = 0L,
                 ["dueJalaliYear"] = 1400, ["dueJalaliMonth"] = 1, ["dueJalaliDay"] = 1
             }) == "OVERDUE");
+        var simplified = VaultHierarchy.BuildSimplified(store.ActiveOfType(RecordTypes.VaultItem));
+        Check("simplified vault preserves legacy LOGIN and child TOTP under email",
+            simplified.Inboxes.Count == 1 && simplified.Inboxes[0].Fields.Count == 2);
+        var copyAll = VaultHierarchy.FormatCopyAll(simplified.Inboxes[0], _ => ("secret-123", "", ""));
+        Check("vault copy-all includes email and fields",
+            copyAll.Contains("demo@example.com") && copyAll.Contains("secret-123"));
+        Check("record types include settings and category_rule",
+            RecordTypes.All.Contains(RecordTypes.Settings) &&
+            RecordTypes.All.Contains(RecordTypes.CategoryRule));
+    }
+
+    private static void AccountDisplayChecks()
+    {
+        Console.WriteLine("[account display rules]");
+        var store = FakeData.BuildStore();
+        var result = AccountDisplay.Build(
+            store.ActiveOfType(RecordTypes.BankAccount),
+            store.ActiveOfType(RecordTypes.BankTransaction));
+        Check("same-bank same-tail Mellat merged into single row",
+            result.Visible.Count(a => a.BankId == "mellat") == 1 &&
+            result.MergedDuplicateCount == 1);
+        Check("merged Mellat keeps newer balance and fills card details",
+            result.Visible.First(a => a.BankId == "mellat").LatestBalanceRial == 850_000_000L &&
+            result.Visible.First(a => a.BankId == "mellat").CardNumber == "6104331234561232");
+        Check("zero-approved-tx account excluded completely",
+            result.ExcludedNoTxCount == 1 &&
+            result.Visible.All(a => a.BankId != "saman") &&
+            result.Hidden.All(a => a.BankId != "saman"));
+        Check("hidden account separated into Hidden list",
+            result.Hidden.Count == 1 && result.Hidden[0].BankId == "sepah" &&
+            result.Visible.All(a => a.BankId != "sepah"));
+        Check("total excludes zero-tx and hidden accounts",
+            result.TotalBalanceRial == 850_000_000L + 126_500_000L + 2_400_000_000L);
+    }
+
+    private static void DeviceCleanupChecks()
+    {
+        Console.WriteLine("[device session cleanup]");
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var devices = FakeData.BuildDevices();
+        var classified = DeviceSessionCleanup.Classify(devices, now);
+        Check("duplicate windows session flagged while current protected",
+            classified.DuplicateIds.Contains("00000000-0000-4000-8000-000000000004") &&
+            !classified.DuplicateIds.Contains("00000000-0000-4000-8000-000000000002"));
+        Check("stale 45-day device flagged",
+            classified.StaleIds.Contains("00000000-0000-4000-8000-000000000005"));
+        Check("revoked and active fresh devices excluded from cleanup",
+            !classified.CleanupTargetIds.Contains("00000000-0000-4000-8000-000000000003") &&
+            !classified.CleanupTargetIds.Contains("00000000-0000-4000-8000-000000000006") &&
+            !classified.CleanupTargetIds.Contains("00000000-0000-4000-8000-000000000002"));
     }
 }

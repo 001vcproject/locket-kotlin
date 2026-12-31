@@ -1339,6 +1339,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun signOutEverywhere() =
         accountAdminActions.signOutEverywhere()
 
+    fun cleanupOldDevices(deviceIds: List<String>) =
+        accountAdminActions.cleanupOldDevices(deviceIds)
+
     /**
      * Persists a change to syncable user preferences, bumps the LWW sync
      * version/timestamp, enqueues the encrypted `settings` record in the
@@ -1651,7 +1654,9 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
           try {
             // H-05: a record that fails to decrypt aborts the export loudly.
             val payload = try {
-                EncryptedBackupManager.buildFullDatabasePayload(db, accId, dek)
+                EncryptedBackupManager.buildFullDatabasePayload(
+                    db, accId, dek, settingsStore.settings.value.categoryRulesJson
+                )
             } catch (e: com.example.core.backup.BackupDecryptException) {
                 onDone(null, AppError.BackupError(e.message ?: "پشتیبان ساخته نشد."))
                 return@launch
@@ -1756,6 +1761,12 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
                             afterRestore = {
                                 runCatching {
                                     LocketNotifications.reconcileAllAlarmsFromDb(getApplication(), db)
+                                }
+                            },
+                            existingCategoryRulesJson = settingsStore.settings.value.categoryRulesJson,
+                            onCategoryRulesMerged = { merged ->
+                                settingsStore.update { cur ->
+                                    cur.copy(categoryRulesJson = CategoryRuleStore.encode(merged))
                                 }
                             }
                         )
@@ -1917,30 +1928,90 @@ class LocketViewModel(application: Application) : AndroidViewModel(application) 
     fun addCategoryRule(keyword: String, categoryId: String) {
         val kw = keyword.trim()
         if (kw.isEmpty() || categoryId.isBlank()) return
+        val now = System.currentTimeMillis()
+        var savedRule: CategoryRule? = null
         settingsStore.update { cur ->
-            val rules = CategoryRuleStore.parse(cur.categoryRulesJson).toMutableList()
-            val existingIdx = rules.indexOfFirst { PersianFormat.searchKey(it.keyword) == PersianFormat.searchKey(kw) }
-            val newRule = CategoryRule(keyword = kw, categoryId = categoryId, enabled = true)
-            if (existingIdx >= 0) rules[existingIdx] = newRule.copy(id = rules[existingIdx].id)
-            else rules.add(0, newRule)
-            cur.copy(categoryRulesJson = CategoryRuleStore.encode(rules))
+            val allRules = CategoryRuleStore.parseAll(cur.categoryRulesJson).toMutableList()
+            val existingIdx = allRules.indexOfFirst {
+                !it.deleted && PersianFormat.searchKey(it.keyword) == PersianFormat.searchKey(kw)
+            }
+            val nextRule = if (existingIdx >= 0) {
+                val old = allRules[existingIdx]
+                old.copy(
+                    keyword = kw,
+                    categoryId = categoryId,
+                    enabled = true,
+                    version = old.version + 1L,
+                    updatedAt = maxOf(old.updatedAt + 1L, now),
+                    deleted = false
+                )
+            } else {
+                CategoryRule(
+                    keyword = kw,
+                    categoryId = categoryId,
+                    enabled = true,
+                    version = 1L,
+                    updatedAt = now,
+                    deleted = false
+                )
+            }
+            savedRule = nextRule
+            if (existingIdx >= 0) allRules[existingIdx] = nextRule
+            else allRules.add(0, nextRule)
+            cur.copy(categoryRulesJson = CategoryRuleStore.encode(allRules))
         }
+        savedRule?.let { enqueueCategoryRuleAndSync(it) }
         emitToast("قانون هوشمند دسته‌بندی ذخیره شد.")
     }
 
     fun toggleCategoryRule(ruleId: String) {
+        val now = System.currentTimeMillis()
+        var updatedRule: CategoryRule? = null
         settingsStore.update { cur ->
-            val rules = CategoryRuleStore.parse(cur.categoryRulesJson).map {
-                if (it.id == ruleId) it.copy(enabled = !it.enabled) else it
+            val allRules = CategoryRuleStore.parseAll(cur.categoryRulesJson).map {
+                if (it.id == ruleId && !it.deleted) {
+                    it.copy(
+                        enabled = !it.enabled,
+                        version = it.version + 1L,
+                        updatedAt = maxOf(it.updatedAt + 1L, now)
+                    ).also { next -> updatedRule = next }
+                } else it
             }
-            cur.copy(categoryRulesJson = CategoryRuleStore.encode(rules))
+            cur.copy(categoryRulesJson = CategoryRuleStore.encode(allRules))
         }
+        updatedRule?.let { enqueueCategoryRuleAndSync(it) }
     }
 
     fun deleteCategoryRule(ruleId: String) {
+        val now = System.currentTimeMillis()
+        var tombstone: CategoryRule? = null
         settingsStore.update { cur ->
-            val rules = CategoryRuleStore.parse(cur.categoryRulesJson).filterNot { it.id == ruleId }
-            cur.copy(categoryRulesJson = CategoryRuleStore.encode(rules))
+            val allRules = CategoryRuleStore.parseAll(cur.categoryRulesJson).map {
+                if (it.id == ruleId) {
+                    it.copy(
+                        keyword = "",
+                        categoryId = "",
+                        enabled = false,
+                        version = it.version + 1L,
+                        updatedAt = maxOf(it.updatedAt + 1L, now),
+                        deleted = true
+                    ).also { dead -> tombstone = dead }
+                } else it
+            }
+            cur.copy(categoryRulesJson = CategoryRuleStore.encode(allRules))
+        }
+        tombstone?.let { enqueueCategoryRuleAndSync(it) }
+    }
+
+    private fun enqueueCategoryRuleAndSync(rule: CategoryRule) {
+        val accId = settingsStore.settings.value.activeAccountId
+        if (_gate.value == AppGateState.UNLOCKED && !accId.isNullOrEmpty()) {
+            val generation = sessionGeneration
+            viewModelScope.launch(Dispatchers.IO) {
+                if (!isCurrentGeneration(generation)) return@launch
+                runCatching { container.enqueueCategoryRuleForSync(accId, rule) }
+                scheduleAutoSyncAfterChange()
+            }
         }
     }
 

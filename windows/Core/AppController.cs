@@ -17,7 +17,11 @@ public sealed class AppController
     public byte[]? Dek { get; private set; }
     private byte[]? _dbk;
     private Timer? _syncTimer;
+    private Timer? _autoSyncTimer;
     private Timer? _ratesTimer;
+
+    public List<DeviceSession> Devices { get; private set; } = new();
+    public string? LastDevicesError { get; private set; }
 
     public bool IsUnlocked => Dek is not null && Sync is not null;
     public event Action? DataChanged;
@@ -138,6 +142,8 @@ public sealed class AppController
         Sync = null;
         _syncTimer?.Dispose();
         _syncTimer = null;
+        _autoSyncTimer?.Dispose();
+        _autoSyncTimer = null;
     }
 
     /// <summary>Sign out: server logout (best effort) + wipe local bundle and store.</summary>
@@ -248,7 +254,104 @@ public sealed class AppController
     {
         _ratesTimer?.Dispose();
         _ratesTimer = new Timer(async _ => await RefreshRatesAsync(), null,
-            TimeSpan.FromMinutes(15), TimeSpan.FromMinutes(15));
+            TimeSpan.FromHours(3), TimeSpan.FromHours(3));
+        _autoSyncTimer?.Dispose();
+        _autoSyncTimer = new Timer(async _ =>
+        {
+            if (IsUnlocked && Sync is not null && Client.Session is not null)
+            {
+                try { await SyncNowAsync(); } catch { /* retried on next tick */ }
+            }
+        }, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    // --------------------------------------------------------- device sessions
+
+    public async Task RefreshDevicesAsync()
+    {
+        LastDevicesError = null;
+        if (Client.Session is null || Store.AccountId.Length == 0) return;
+        try
+        {
+            Devices = await Client.ListDevicesAsync(Store.AccountId, Store.DeviceId);
+        }
+        catch (SupabaseException e)
+        {
+            LastDevicesError = e.Message;
+        }
+        DataChanged?.Invoke();
+    }
+
+    public async Task<string?> RenameDeviceAsync(string deviceId, string newName)
+    {
+        try
+        {
+            await Client.RenameDeviceAsync(Store.AccountId, deviceId, newName);
+            await RefreshDevicesAsync();
+            return null;
+        }
+        catch (SupabaseException e)
+        {
+            return e.Message;
+        }
+    }
+
+    public async Task<string?> RevokeDeviceAsync(string deviceId)
+    {
+        try
+        {
+            await Client.RevokeDeviceAsync(Store.AccountId, deviceId);
+            if (deviceId == Store.DeviceId)
+            {
+                Lock();
+                return null;
+            }
+            await RefreshDevicesAsync();
+            return null;
+        }
+        catch (SupabaseException e)
+        {
+            return e.Message;
+        }
+    }
+
+    public async Task<string?> SignOutEverywhereAsync()
+    {
+        try
+        {
+            await Client.SignOutEverywhereAsync(Store.AccountId, Store.DeviceId);
+            await RefreshDevicesAsync();
+            return null;
+        }
+        catch (SupabaseException e)
+        {
+            return e.Message;
+        }
+    }
+
+    public async Task<(int Revoked, int Failed, string? Error)> CleanupOldDevicesAsync(IEnumerable<string> deviceIds)
+    {
+        var targets = deviceIds.Distinct(StringComparer.Ordinal)
+            .Where(id => id.Length > 0 && id != Store.DeviceId)
+            .ToList();
+        var revoked = 0;
+        var failed = 0;
+        string? lastErr = null;
+        foreach (var id in targets)
+        {
+            try
+            {
+                await Client.RevokeDeviceAsync(Store.AccountId, id);
+                revoked++;
+            }
+            catch (SupabaseException e)
+            {
+                failed++;
+                lastErr = e.Message;
+            }
+        }
+        await RefreshDevicesAsync();
+        return (revoked, failed, lastErr);
     }
 
     // ------------------------------------------------------------ domain helpers
@@ -269,10 +372,12 @@ public sealed class AppController
         return (long)Math.Round(quantity * price.Value);
     }
 
-    public long TotalBankBalanceRial() =>
-        Store.ActiveOfType(RecordTypes.BankAccount)
-            .Where(a => J.Bool(a.Payload, "includeInTotal", true) && !J.Bool(a.Payload, "hidden"))
-            .Sum(a => J.Long(a.Payload, "latestBalanceRial"));
+    public AccountDisplay.AccountDisplayResult GetAccountDisplay() =>
+        AccountDisplay.Build(
+            Store.ActiveOfType(RecordTypes.BankAccount),
+            Store.ActiveOfType(RecordTypes.BankTransaction));
+
+    public long TotalBankBalanceRial() => GetAccountDisplay().TotalBalanceRial;
 
     public long TotalOtherAssetsRial() =>
         Store.ActiveOfType(RecordTypes.OtherAsset).Sum(a => AssetValueRial(a) ?? 0);
@@ -316,5 +421,6 @@ public sealed class AppController
         FakeData.ReEncryptSecrets(Store, Dek);
         Sync = new SyncEngine(Store, Client, Dek, _dbk);
         Sync.StatusChanged += () => SyncStatusChanged?.Invoke();
+        Devices = FakeData.BuildDevices();
     }
 }

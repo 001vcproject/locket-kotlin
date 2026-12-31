@@ -315,6 +315,7 @@ public sealed class LocalStore
     public HashSet<long> RecentPulledSeqs = new();
     public Dictionary<string, MarketRate> Rates = new();
     public bool HideAmounts;
+    public bool DarkMode;
     public int AutoLockMinutes = 5;
     public long LastSyncAt;
 
@@ -400,6 +401,7 @@ public sealed class LocalStore
             ["recentPulledSeqs"] = new JsonArray(RecentPulledSeqs.OrderBy(s => s).Select(s => (JsonNode)s).ToArray()),
             ["rates"] = rates,
             ["hideAmounts"] = HideAmounts,
+            ["darkMode"] = DarkMode,
             ["autoLockMinutes"] = AutoLockMinutes,
             ["lastSyncAt"] = LastSyncAt
         };
@@ -417,6 +419,7 @@ public sealed class LocalStore
             LastPulledSeq = J.Long(root, "lastPulledSeq"),
             LastPulledAt = J.Long(root, "lastPulledAt"),
             HideAmounts = J.Bool(root, "hideAmounts"),
+            DarkMode = J.Bool(root, "darkMode"),
             AutoLockMinutes = J.Int(root, "autoLockMinutes", 5),
             LastSyncAt = J.Long(root, "lastSyncAt")
         };

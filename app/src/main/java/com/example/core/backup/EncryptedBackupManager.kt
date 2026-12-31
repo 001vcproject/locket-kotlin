@@ -30,7 +30,8 @@ data class BackupPreview(
     val debtPaymentCount: Int = 0,
     val suggestionRuleCount: Int = 0,
     val rejectedLinkCount: Int = 0,
-    val otherAssetCount: Int = 0
+    val otherAssetCount: Int = 0,
+    val categoryRuleCount: Int = 0
 )
 
 data class BackupRestoreSummary(
@@ -46,6 +47,7 @@ data class BackupRestoreSummary(
     val restoredSuggestionRules: Int = 0,
     val restoredRejectedLinks: Int = 0,
     val restoredOtherAssets: Int = 0,
+    val restoredCategoryRules: Int = 0,
     /** Rows skipped because the local row is newer (H-06 merge). */
     val skippedNewerLocal: Int = 0
 ) {
@@ -53,7 +55,8 @@ data class BackupRestoreSummary(
         get() = restoredSenders + restoredBankAccounts + restoredCategories +
             restoredTransactions + restoredNotes + restoredReminders +
             restoredDebts + restoredDebtPayments + restoredVaultItems +
-            restoredSuggestionRules + restoredRejectedLinks + restoredOtherAssets
+            restoredSuggestionRules + restoredRejectedLinks + restoredOtherAssets +
+            restoredCategoryRules
 }
 
 /** H-05: a stored payload could not be decrypted; export must fail loudly. */
@@ -117,6 +120,7 @@ object EncryptedBackupManager {
                 put("suggestionRules", sanitized.optJSONArray("suggestionRules")?.length() ?: 0)
                 put("rejectedLinks", sanitized.optJSONArray("rejectedLinks")?.length() ?: 0)
                 put("otherAssets", sanitized.optJSONArray("otherAssets")?.length() ?: 0)
+                put("categoryRules", sanitized.optJSONArray("categoryRules")?.length() ?: 0)
             })
             put("data", sanitized)
         }
@@ -177,7 +181,8 @@ object EncryptedBackupManager {
                 debtPaymentCount = counts.optInt("debtPayments", 0),
                 suggestionRuleCount = counts.optInt("suggestionRules", 0),
                 rejectedLinkCount = counts.optInt("rejectedLinks", 0),
-                otherAssetCount = counts.optInt("otherAssets", 0)
+                otherAssetCount = counts.optInt("otherAssets", 0),
+                categoryRuleCount = counts.optInt("categoryRules", 0)
             )
             val data = stripForbiddenKeys(envelope.optJSONObject("data") ?: JSONObject())
             AppResult.Ok(DecryptedBackup(preview, data))
@@ -243,7 +248,8 @@ object EncryptedBackupManager {
                 "vault" to "گاوصندوق",
                 "suggestionRules" to "قوانین پیشنهاد",
                 "rejectedLinks" to "پیوندهای ردشده",
-                "otherAssets" to "سایر دارایی‌ها"
+                "otherAssets" to "سایر دارایی‌ها",
+                "categoryRules" to "قوانین دسته‌بندی"
             )
             var total = 0
             for ((keyName, labelFa) in sections) {
@@ -289,7 +295,8 @@ object EncryptedBackupManager {
     suspend fun buildFullDatabasePayload(
         db: LocketDatabase,
         accountId: String,
-        dek: ByteArray
+        dek: ByteArray,
+        categoryRulesJson: String = "[]"
     ): JSONObject {
         // Work on a private copy: the caller passes the live session DEK,
         // which lockNow() zeroes in place. Without the copy, locking
@@ -297,7 +304,7 @@ object EncryptedBackupManager {
         // silently wrong ciphertext); the copy is zeroed when done.
         val dekCopy = dek.copyOf()
         return try {
-            buildFullDatabasePayloadInternal(db, accountId, dekCopy)
+            buildFullDatabasePayloadInternal(db, accountId, dekCopy, categoryRulesJson)
         } finally {
             dekCopy.fill(0)
         }
@@ -306,7 +313,8 @@ object EncryptedBackupManager {
     private suspend fun buildFullDatabasePayloadInternal(
         db: LocketDatabase,
         accountId: String,
-        dek: ByteArray
+        dek: ByteArray,
+        categoryRulesJson: String = "[]"
     ): JSONObject {
         val senders = db.accountingDao().getSendersOnce(accountId)
         val bankAccounts = db.accountingDao().getBankAccountsOnce(accountId)
@@ -425,6 +433,12 @@ object EncryptedBackupManager {
             put("otherAssets", JSONArray().apply {
                 otherAssets.forEach { put(JSONObject(SyncRecordSerializer.fromOtherAsset(it).jsonPayload)) }
             })
+            val categoryRules = com.example.modules.accounting.CategoryRuleStore.parseAll(categoryRulesJson)
+            put("categoryRules", JSONArray().apply {
+                categoryRules.forEach { r ->
+                    put(JSONObject(SyncRecordSerializer.fromCategoryRule(accountId, r).jsonPayload))
+                }
+            })
         }
     }
 
@@ -483,7 +497,9 @@ object EncryptedBackupManager {
         dek: ByteArray,
         data: JSONObject,
         onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
-        afterRestore: (suspend () -> Unit)? = null
+        afterRestore: (suspend () -> Unit)? = null,
+        existingCategoryRulesJson: String = "[]",
+        onCategoryRulesMerged: ((List<com.example.modules.accounting.CategoryRule>) -> Unit)? = null
     ): BackupRestoreSummary {
         // Private DEK copy, zeroed afterwards — see buildFullDatabasePayload.
         // A lock mid-restore must not zero the key under the transaction
@@ -491,7 +507,8 @@ object EncryptedBackupManager {
         val dekCopy = dek.copyOf()
         return try {
             restoreFullDatabasePayloadInternal(
-                db, accountId, dekCopy, data, onRecordChanged, afterRestore
+                db, accountId, dekCopy, data, onRecordChanged, afterRestore,
+                existingCategoryRulesJson, onCategoryRulesMerged
             )
         } finally {
             dekCopy.fill(0)
@@ -504,7 +521,9 @@ object EncryptedBackupManager {
         dek: ByteArray,
         data: JSONObject,
         onRecordChanged: (suspend (PlainSyncRecord) -> Unit)? = null,
-        afterRestore: (suspend () -> Unit)? = null
+        afterRestore: (suspend () -> Unit)? = null,
+        existingCategoryRulesJson: String = "[]",
+        onCategoryRulesMerged: ((List<com.example.modules.accounting.CategoryRule>) -> Unit)? = null
     ): BackupRestoreSummary {
         var rSenders = 0
         var rAccounts = 0
@@ -518,7 +537,9 @@ object EncryptedBackupManager {
         var rRules = 0
         var rRejected = 0
         var rOtherAssets = 0
+        var rCategoryRules = 0
         var skipped = 0
+        var mergedCategoryRulesResult: List<com.example.modules.accounting.CategoryRule>? = null
         val now = System.currentTimeMillis()
         val appliedRecords = mutableListOf<PlainSyncRecord>()
         // H-07: remap foreign bank-account and transaction IDs onto canonical local IDs
@@ -979,6 +1000,46 @@ object EncryptedBackupManager {
                 }
             }
 
+            // Restore user-saved merchant/keyword category rules (optional for old v2 backups).
+            val mergedCategoryRules = com.example.modules.accounting.CategoryRuleStore
+                .parseAll(existingCategoryRulesJson)
+                .toMutableList()
+            var categoryRulesChanged = false
+            data.optJSONArray("categoryRules")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").ifBlank { continue }
+                    val deleted = o.optBoolean("deleted", false)
+                    val keyword = if (deleted) "" else o.optString("keyword").trim()
+                    val catId = if (deleted) "" else remapCategoryId(o.optString("categoryId").trim(), accountId).orEmpty()
+                    if (!deleted && (keyword.isEmpty() || catId.isEmpty())) continue
+                    val incoming = com.example.modules.accounting.CategoryRule(
+                        id = id,
+                        keyword = keyword,
+                        categoryId = catId,
+                        enabled = if (deleted) false else o.optBoolean("enabled", true),
+                        version = o.optLong("version", 1L).coerceAtLeast(1L),
+                        updatedAt = o.optLong("updatedAt", now),
+                        deleted = deleted
+                    )
+                    val existing = mergedCategoryRules.firstOrNull { it.id == id }
+                    if (!shouldApplyRestored(existing?.version, existing?.updatedAt, incoming.version, incoming.updatedAt) &&
+                        !(existing != null && existing.version == incoming.version && incoming.deleted && !existing.deleted)
+                    ) {
+                        skipped++; continue
+                    }
+                    if (existing != null && existing.version == incoming.version && existing.deleted && !incoming.deleted) {
+                        skipped++; continue
+                    }
+                    val idx = mergedCategoryRules.indexOfFirst { it.id == id }
+                    if (idx >= 0) mergedCategoryRules[idx] = incoming
+                    else mergedCategoryRules.add(0, incoming)
+                    categoryRulesChanged = true
+                    appliedRecords.add(SyncRecordSerializer.fromCategoryRule(accountId, incoming))
+                    rCategoryRules++
+                }
+            }
+
             // Task B (atomic data+outbox): enqueue every applied row
             // INSIDE the restore transaction, before commit. Previously
             // this flush ran after commit, so a crash or a missing DEK
@@ -989,7 +1050,12 @@ object EncryptedBackupManager {
             if (onRecordChanged != null) {
                 for (record in appliedRecords) onRecordChanged.invoke(record)
             }
+            if (categoryRulesChanged) {
+                mergedCategoryRulesResult = mergedCategoryRules
+            }
         }
+
+        mergedCategoryRulesResult?.let { onCategoryRulesMerged?.invoke(it) }
 
         afterRestore?.invoke()
 
@@ -1006,6 +1072,7 @@ object EncryptedBackupManager {
             restoredSuggestionRules = rRules,
             restoredRejectedLinks = rRejected,
             restoredOtherAssets = rOtherAssets,
+            restoredCategoryRules = rCategoryRules,
             skippedNewerLocal = skipped
         )
     }

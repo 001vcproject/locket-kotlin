@@ -17,11 +17,14 @@ public static class RecordTypes
     public const string DebtPayment = "debt_payment";
     public const string VaultItem = "vault_item";
     public const string OtherAsset = "other_asset";
+    public const string Settings = "settings";
+    public const string CategoryRule = "category_rule";
 
     public static readonly string[] All =
     {
         BankSender, BankAccount, BankTransaction, Category, Note,
-        Reminder, Debt, DebtPayment, VaultItem, OtherAsset
+        Reminder, Debt, DebtPayment, VaultItem, OtherAsset,
+        Settings, CategoryRule
     };
 
     /// <summary>Apply parents before dependents (Android SyncRecordApplier.typeApplyOrder).</summary>
@@ -37,6 +40,8 @@ public static class RecordTypes
         Reminder => 7,
         Note => 8,
         VaultItem => 9,
+        Settings => 10,
+        CategoryRule => 11,
         _ => 99
     };
 }

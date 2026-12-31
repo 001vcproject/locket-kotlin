@@ -30,6 +30,62 @@ public sealed class SupabaseException(string messageFa, int status = 0, string r
 
 public sealed record AccountProfile(string Id, string Email, string DisplayName, string Role);
 
+public sealed record DeviceSession(
+    string Id,
+    string AccountId,
+    string DeviceName,
+    string Platform,
+    long FirstSeenAt,
+    long LastSeenAt,
+    long? RevokedAt,
+    bool IsCurrent);
+
+public sealed record DeviceSessionClassification(
+    HashSet<string> StaleIds,
+    HashSet<string> DuplicateIds)
+{
+    public HashSet<string> CleanupTargetIds => StaleIds.Concat(DuplicateIds).ToHashSet(StringComparer.Ordinal);
+    public bool HasCleanupTargets => StaleIds.Count > 0 || DuplicateIds.Count > 0;
+}
+
+public static class DeviceSessionCleanup
+{
+    public const int DefaultStaleDays = 30;
+    private const long DayMs = 86_400_000L;
+
+    public static string NormalizedKey(DeviceSession d)
+    {
+        var name = string.Join(" ", d.DeviceName.Trim().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        return $"{d.Platform.Trim().ToLowerInvariant()}|{name.ToLowerInvariant()}";
+    }
+
+    public static DeviceSessionClassification Classify(
+        IEnumerable<DeviceSession> devices, long nowMs, int staleDays = DefaultStaleDays)
+    {
+        var active = devices.Where(d => d.RevokedAt is null).ToList();
+        var thresholdMs = Math.Max(1, staleDays) * DayMs;
+        var stale = active
+            .Where(d => !d.IsCurrent && d.LastSeenAt > 0 && nowMs - d.LastSeenAt >= thresholdMs)
+            .Select(d => d.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        var dupes = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in active.GroupBy(NormalizedKey))
+        {
+            var members = group.ToList();
+            if (members.Count <= 1) continue;
+            var keeper = members
+                .OrderByDescending(d => d.IsCurrent)
+                .ThenByDescending(d => d.LastSeenAt)
+                .ThenByDescending(d => d.FirstSeenAt)
+                .ThenByDescending(d => d.Id, StringComparer.Ordinal)
+                .First();
+            foreach (var s in members)
+                if (s.Id != keeper.Id && !s.IsCurrent) dupes.Add(s.Id);
+        }
+        return new DeviceSessionClassification(stale, dupes);
+    }
+}
+
 public enum PushOutcome { Accepted, Superseded, RetryableFailure, PermanentFailure }
 public sealed record PushRowResult(Envelope Envelope, PushOutcome Outcome, Envelope? Stored, string? ErrorFa);
 
@@ -472,6 +528,103 @@ public sealed class SupabaseClient
             var res = await RawRequest("GET", path, null, s.AccessToken);
             var arr = JsonNode.Parse(res.Body) as JsonArray ?? new JsonArray();
             return arr.OfType<JsonObject>().Select(EnvelopeFromJson).ToList();
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    // --------------------------------------------------------- device sessions
+
+    private static long? ParseTimestampMs(JsonObject o, string key)
+    {
+        if (!o.TryGetPropertyValue(key, out var node) || node is null) return null;
+        if (node is JsonValue v)
+        {
+            if (v.TryGetValue<long>(out var l)) return l;
+            if (v.TryGetValue<string>(out var s))
+            {
+                if (long.TryParse(s, out var parsed)) return parsed;
+                if (DateTimeOffset.TryParse(s, out var dto)) return dto.ToUnixTimeMilliseconds();
+            }
+        }
+        return null;
+    }
+
+    public async Task<List<DeviceSession>> ListDevicesAsync(string accountId, string currentDeviceId)
+    {
+        await _mutex.WaitAsync();
+        try
+        {
+            var s = await EnsureSession(accountId);
+            var path = $"/rest/v1/devices?account_id=eq.{Enc(accountId)}&order=last_seen_at.desc&select=*";
+            var res = await RawRequest("GET", path, null, s.AccessToken);
+            var arr = JsonNode.Parse(res.Body) as JsonArray ?? new JsonArray();
+            var list = new List<DeviceSession>();
+            foreach (var o in arr.OfType<JsonObject>())
+            {
+                var id = J.Str(o, "id");
+                if (id.Length == 0) continue;
+                var lastSeen = ParseTimestampMs(o, "last_seen_at") ?? 0;
+                var firstSeen = ParseTimestampMs(o, "created_at") ?? ParseTimestampMs(o, "first_seen_at") ?? lastSeen;
+                var revokedAt = ParseTimestampMs(o, "revoked_at");
+                list.Add(new DeviceSession(
+                    id, accountId,
+                    J.Str(o, "device_name", "دستگاه"),
+                    J.Str(o, "platform", "android"),
+                    firstSeen, lastSeen, revokedAt,
+                    id == currentDeviceId));
+            }
+            return list;
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    public async Task RenameDeviceAsync(string accountId, string deviceId, string newName)
+    {
+        var clean = newName.Trim();
+        if (clean.Length == 0) throw new SupabaseException("نام دستگاه نمی‌تواند خالی باشد.");
+        await _mutex.WaitAsync();
+        try
+        {
+            var s = await EnsureSession(accountId);
+            await RawRequest("POST", "/rest/v1/rpc/rename_device",
+                new JsonObject { ["p_device_id"] = deviceId, ["p_new_name"] = clean }, s.AccessToken);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    public async Task RevokeDeviceAsync(string accountId, string deviceId)
+    {
+        await _mutex.WaitAsync();
+        try
+        {
+            var s = await EnsureSession(accountId);
+            await RawRequest("POST", "/rest/v1/rpc/revoke_device",
+                new JsonObject { ["p_device_id"] = deviceId }, s.AccessToken);
+        }
+        finally
+        {
+            _mutex.Release();
+        }
+    }
+
+    public async Task SignOutEverywhereAsync(string accountId, string? keepDeviceId)
+    {
+        await _mutex.WaitAsync();
+        try
+        {
+            var s = await EnsureSession(accountId);
+            var p = new JsonObject();
+            if (!string.IsNullOrEmpty(keepDeviceId)) p["p_keep_device_id"] = keepDeviceId;
+            await RawRequest("POST", "/rest/v1/rpc/sign_out_everywhere", p, s.AccessToken);
         }
         finally
         {

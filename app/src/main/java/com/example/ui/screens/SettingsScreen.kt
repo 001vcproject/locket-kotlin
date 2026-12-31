@@ -763,10 +763,14 @@ fun SettingsScreen(vm: LocketViewModel) {
     if (showDevicesDialog) {
         var confirmRevoke by remember { mutableStateOf<com.example.core.account.DeviceSession?>(null) }
         var confirmSignOutOthers by remember { mutableStateOf(false) }
+        var confirmCleanupOld by remember { mutableStateOf(false) }
         var renameTarget by remember { mutableStateOf<com.example.core.account.DeviceSession?>(null) }
         LaunchedEffect(showDevicesDialog) { vm.refreshDevices() }
         val activeCount = devices.count { it.revokedAt == null }
         val revokedCount = devices.count { it.revokedAt != null }
+        val sessionClass = remember(devices) {
+            com.example.core.account.DeviceSessionCleanup.classify(devices, System.currentTimeMillis())
+        }
         AlertDialog(
             onDismissRequest = { showDevicesDialog = false },
             shape = LocketDialogShape,
@@ -779,7 +783,8 @@ fun SettingsScreen(vm: LocketViewModel) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("دستگاه‌ها و نشست‌ها", fontWeight = FontWeight.Bold)
                         Text(
-                            "${PersianFormat.formatInt(activeCount)} فعال • ${PersianFormat.formatInt(revokedCount)} لغوشده",
+                            "${PersianFormat.formatInt(activeCount)} فعال • ${PersianFormat.formatInt(revokedCount)} لغوشده" +
+                                if (sessionClass.hasCleanupTargets) " • ${PersianFormat.formatInt(sessionClass.cleanupTargetIds.size)} قدیمی/تکراری" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -804,12 +809,29 @@ fun SettingsScreen(vm: LocketViewModel) {
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    if (sessionClass.hasCleanupTargets) {
+                        Button(
+                            onClick = { confirmCleanupOld = true },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("cleanup_old_devices_button"),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = LocalLocketGlass.current.warningColor
+                            )
+                        ) {
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "پاک‌سازی نشست‌های قدیمی و تکراری (${PersianFormat.formatInt(sessionClass.cleanupTargetIds.size)})"
+                            )
+                        }
+                    }
                     devices.sortedWith(
                         compareByDescending<com.example.core.account.DeviceSession> { it.isCurrent }
                             .thenBy { it.revokedAt != null }
                             .thenByDescending { it.lastSeenAt }
                     ).forEach { d ->
                         val isRevoked = d.revokedAt != null
+                        val isStale = d.id in sessionClass.staleIds
+                        val isDuplicate = d.id in sessionClass.duplicateIds
                         val platformIcon = when (d.platform.lowercase()) {
                             "android" -> Icons.Rounded.PhoneAndroid
                             "windows" -> Icons.Rounded.LaptopWindows
@@ -836,6 +858,7 @@ fun SettingsScreen(vm: LocketViewModel) {
                                     icon = platformIcon,
                                     tint = if (isRevoked) MaterialTheme.colorScheme.outline
                                     else if (d.isCurrent) LocalLocketGlass.current.depositColor
+                                    else if (isStale || isDuplicate) LocalLocketGlass.current.warningColor
                                     else MaterialTheme.colorScheme.primary,
                                     size = 38.dp,
                                     iconSize = 19.dp,
@@ -864,6 +887,23 @@ fun SettingsScreen(vm: LocketViewModel) {
                                             text = if (isRevoked) "لغوشده" else "فعال",
                                             tint = if (isRevoked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                         )
+                                    }
+                                    if (isStale || isDuplicate) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (isDuplicate) {
+                                                LocketBadgePill(
+                                                    text = "تکراری",
+                                                    tint = LocalLocketGlass.current.warningColor
+                                                )
+                                            }
+                                            if (isStale) {
+                                                LocketBadgePill(
+                                                    text = "قدیمی (۳۰+ روز)",
+                                                    tint = LocalLocketGlass.current.warningColor
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -948,6 +988,31 @@ fun SettingsScreen(vm: LocketViewModel) {
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmRevoke = null }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
+                }
+            )
+        }
+        if (confirmCleanupOld) {
+            AlertDialog(
+                onDismissRequest = { confirmCleanupOld = false },
+                shape = LocketDialogShape,
+                title = { Text("پاک‌سازی نشست‌های قدیمی و تکراری؟", fontWeight = FontWeight.Bold) },
+                text = {
+                    Text(
+                        "${PersianFormat.formatInt(sessionClass.cleanupTargetIds.size)} نشست قدیمی (بیش از ۳۰ روز بدون فعالیت) یا تکراری لغو می‌شوند. همین گوشی و نشست‌های تازه فعال حفظ خواهند شد."
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            vm.cleanupOldDevices(sessionClass.cleanupTargetIds.toList())
+                            confirmCleanupOld = false
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = LocalLocketGlass.current.warningColor),
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("پاک‌سازی") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmCleanupOld = false }, modifier = Modifier.heightIn(min = 48.dp)) { Text("انصراف") }
                 }
             )
         }

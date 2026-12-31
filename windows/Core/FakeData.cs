@@ -61,6 +61,30 @@ public static class FakeData
             ["latestBalanceRial"] = 2_400_000_000L, ["latestBalanceAt"] = now - 3 * day,
             ["includeInTotal"] = true, ["hidden"] = false, ["createdAt"] = now - 120 * day
         }, now - 3 * day));
+        // Duplicate Mellat card (same bank + same tail 1234) — must merge into acc-mellat!
+        Add(Rec(RecordTypes.BankAccount, "acc-mellat-dup", new JsonObject
+        {
+            ["bankId"] = "mellat", ["displayName"] = "ملت تکراری", ["maskedTail"] = "1234",
+            ["cardNumber"] = "", ["accountNumber"] = "", ["iban"] = "", ["expiry"] = "", ["cvv2"] = "",
+            ["latestBalanceRial"] = 850_000_000L, ["latestBalanceAt"] = now - 12 * 3_600_000L,
+            ["includeInTotal"] = true, ["hidden"] = false, ["createdAt"] = now - 10 * day
+        }, now - 12 * 3_600_000L));
+        // Zero approved transactions — must NOT be shown or counted in total!
+        Add(Rec(RecordTypes.BankAccount, "acc-empty-no-tx", new JsonObject
+        {
+            ["bankId"] = "saman", ["displayName"] = "حساب بدون تراکنش", ["maskedTail"] = "7777",
+            ["cardNumber"] = "", ["accountNumber"] = "", ["iban"] = "", ["expiry"] = "", ["cvv2"] = "",
+            ["latestBalanceRial"] = 999_000_000L, ["latestBalanceAt"] = now - day,
+            ["includeInTotal"] = true, ["hidden"] = false, ["createdAt"] = now - 5 * day
+        }, now - day));
+        // Hidden account with approved tx — must show ONLY in collapsible Hidden section.
+        Add(Rec(RecordTypes.BankAccount, "acc-hidden-sepah", new JsonObject
+        {
+            ["bankId"] = "sepah", ["displayName"] = "سپرده پنهان سپه", ["maskedTail"] = "4444",
+            ["cardNumber"] = "", ["accountNumber"] = "", ["iban"] = "", ["expiry"] = "", ["cvv2"] = "",
+            ["latestBalanceRial"] = 320_000_000L, ["latestBalanceAt"] = now - 4 * day,
+            ["includeInTotal"] = false, ["hidden"] = true, ["createdAt"] = now - 80 * day
+        }, now - 4 * day));
 
         var txData = new[]
         {
@@ -70,6 +94,7 @@ public static class FakeData
             ("tx4", "acc-mellat", "mellat", "OUT", 25_000_000L, "اجاره نمونه", "exp_housing", 4),
             ("tx5", "acc-melli", "melli", "IN", 8_500_000L, "سود بانکی", "inc_interest", 5),
             ("tx6", "acc-blu", "blu", "OUT", 3_400_000L, "کافه نمونه", "exp_food", 6),
+            ("tx7", "acc-hidden-sepah", "sepah", "IN", 12_000_000L, "سود سپرده پنهان", "inc_interest", 7),
         };
         foreach (var (id, acc, bank, dir, amount, merchant, cat, daysAgo) in txData)
         {
@@ -243,5 +268,24 @@ public static class FakeData
                 record.Payload.Remove("_fakeNotes");
             }
         }
+    }
+
+    public static List<DeviceSession> BuildDevices()
+    {
+        var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var day = 86_400_000L;
+        return new List<DeviceSession>
+        {
+            new("00000000-0000-4000-8000-000000000002", AccountId, "رایانه نمونه ویندوز", "windows",
+                now - 2 * day, now - 5 * 60_000, null, IsCurrent: true),
+            new("00000000-0000-4000-8000-000000000003", AccountId, "گوشی اصلی اندروید", "android",
+                now - 60 * day, now - 30 * 60_000, null, IsCurrent: false),
+            new("00000000-0000-4000-8000-000000000004", AccountId, "رایانه نمونه ویندوز", "windows",
+                now - 20 * day, now - 8 * day, null, IsCurrent: false),
+            new("00000000-0000-4000-8000-000000000005", AccountId, "تبلت قدیمی", "android",
+                now - 120 * day, now - 45 * day, null, IsCurrent: false),
+            new("00000000-0000-4000-8000-000000000006", AccountId, "گوشی لغوشده", "android",
+                now - 90 * day, now - 70 * day, now - 65 * day, IsCurrent: false)
+        };
     }
 }

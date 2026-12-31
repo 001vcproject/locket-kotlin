@@ -191,10 +191,92 @@ public static class VaultHierarchy
         return new Hierarchy(inboxes, unassigned, trashed);
     }
 
+    public sealed record SimplifiedInbox(SyncRecord Email, List<SyncRecord> Fields)
+    {
+        public string DisplayEmail
+        {
+            get
+            {
+                var user = J.Str(Email.Payload, "usernameOrLabel");
+                return user.Length > 0 ? user : J.Str(Email.Payload, "title");
+            }
+        }
+    }
+
+    public sealed record SimplifiedHierarchy(
+        List<SimplifiedInbox> Inboxes,
+        List<SyncRecord> Unassigned,
+        List<SyncRecord> Trashed);
+
+    /// <summary>
+    /// Simplified email-first view mirroring Android: removes Linked Sites hierarchy
+    /// while preserving any legacy LOGIN rows (and their children) as flat fields
+    /// directly under their email so nothing is ever lost or hidden.
+    /// </summary>
+    public static SimplifiedHierarchy BuildSimplified(IEnumerable<SyncRecord> items)
+    {
+        var full = Build(items);
+        var inboxes = full.Inboxes.Select(inbox =>
+        {
+            var flat = new List<SyncRecord>();
+            flat.AddRange(inbox.ExtraFields);
+            foreach (var site in inbox.Sites)
+            {
+                flat.Add(site.Site);
+                flat.AddRange(site.ExtraFields);
+            }
+            var ordered = flat
+                .OrderByDescending(Fav)
+                .ThenBy(r => Kind(r) == "TOKEN" ? 0 : Kind(r) == "TOTP" ? 1 : 2)
+                .ThenBy(r => Persian.SearchKey(J.Str(r.Payload, "title")))
+                .ToList();
+            return new SimplifiedInbox(inbox.Email, ordered);
+        }).ToList();
+        return new SimplifiedHierarchy(inboxes, full.Unassigned, full.Trashed);
+    }
+
+    /// <summary>Formats an entire email vault entry (email + password + all fields) for Copy All.</summary>
+    public static string FormatCopyAll(
+        SimplifiedInbox inbox,
+        Func<SyncRecord, (string? Secret, string? Notes, string? TotpMetaJson)> decrypt)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine($"ایمیل: {inbox.DisplayEmail}");
+        var (emailSecret, emailNotes, _) = decrypt(inbox.Email);
+        if (!string.IsNullOrEmpty(emailSecret))
+            sb.AppendLine($"رمز عبور: {emailSecret}");
+        if (!string.IsNullOrWhiteSpace(emailNotes))
+            sb.AppendLine($"یادداشت: {emailNotes}");
+        foreach (var field in inbox.Fields)
+        {
+            var label = J.Str(field.Payload, "title");
+            if (label.Length == 0) label = J.Str(field.Payload, "usernameOrLabel", KindFa(Kind(field)));
+            var (secret, notes, metaJson) = decrypt(field);
+            if (Kind(field) == "TOTP" && !string.IsNullOrEmpty(secret))
+            {
+                var meta = !string.IsNullOrEmpty(metaJson) ? J.ParseObject(metaJson) : new System.Text.Json.Nodes.JsonObject();
+                var alg = Totp.AlgorithmFromString(J.Str(meta, "algorithm"));
+                var code = alg is null ? null : Totp.GenerateCode(secret, alg.Value, J.Int(meta, "digits", 6), J.Int(meta, "period", 30));
+                sb.AppendLine($"{label} (TOTP): {code ?? secret}");
+            }
+            else if (!string.IsNullOrEmpty(secret))
+            {
+                var userHint = J.Str(field.Payload, "usernameOrLabel");
+                if (userHint.Length > 0 && userHint != label)
+                    sb.AppendLine($"{label} ({userHint}): {secret}");
+                else
+                    sb.AppendLine($"{label}: {secret}");
+            }
+            if (!string.IsNullOrWhiteSpace(notes))
+                sb.AppendLine($"  یادداشت {label}: {notes}");
+        }
+        return sb.ToString().TrimEnd();
+    }
+
     public static string KindFa(string kind) => kind switch
     {
         "EMAIL" => "ایمیل",
-        "LOGIN" => "سایت / ورود",
+        "LOGIN" => "ورود قدیمی",
         "TOTP" => "کد یک‌بارمصرف",
         "TOKEN" => "توکن / فیلد امن",
         _ => "مورد امن"

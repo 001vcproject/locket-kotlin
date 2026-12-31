@@ -107,6 +107,35 @@ class AccountAdminActions(private val host: VmActionHost) {
         }
     }
 
+    fun cleanupOldDevices(deviceIds: List<String>) {
+        val accId = host.settings.value.activeAccountId ?: return
+        val cur = host.settings.value.activeDeviceId
+        val targets = deviceIds.distinct().filter { it.isNotBlank() && it != cur }
+        if (targets.isEmpty()) return
+        host.scope.launch(Dispatchers.IO) {
+            var revoked = 0
+            var failed = 0
+            var lastError: AppError? = null
+            for (id in targets) {
+                when (val res = host.container.deviceSessionPort.revokeDevice(accId, id)) {
+                    is AppResult.Ok -> revoked++
+                    is AppResult.Err -> {
+                        failed++
+                        lastError = res.error
+                    }
+                }
+            }
+            host.refreshProfileAndAdminState()
+            if (revoked > 0 && failed == 0) {
+                host.emitToast("${PersianFormat.formatInt(revoked)} نشست قدیمی/تکراری پاک‌سازی شد.")
+            } else if (revoked > 0) {
+                host.emitToast("${PersianFormat.formatInt(revoked)} نشست پاک‌سازی شد؛ ${PersianFormat.formatInt(failed)} مورد ناموفق بود.")
+            } else if (lastError != null) {
+                AppErrorHandler.show(lastError, host::emitToast)
+            }
+        }
+    }
+
     fun changePassword(current: String, next: String, onDone: (AppError?) -> Unit) {
         val accId = host.settings.value.activeAccountId ?: return
         host.scope.launch(Dispatchers.IO) {

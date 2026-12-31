@@ -295,5 +295,6 @@ private fun syncRecordTypeLabelFa(recordType: String): String = when (recordType
     SyncRecordSerializer.TYPE_VAULT_ITEM -> "مورد گاوصندوق"
     SyncRecordSerializer.TYPE_OTHER_ASSET -> "سایر دارایی‌ها"
     SyncRecordSerializer.TYPE_SETTINGS -> "تنظیمات"
+    SyncRecordSerializer.TYPE_CATEGORY_RULE -> "قانون دسته‌بندی"
     else -> recordType
 }

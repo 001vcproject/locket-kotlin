@@ -12,8 +12,8 @@ namespace Locket.Ui;
 
 /// <summary>
 /// Main window: sign-in / PIN setup / PIN unlock, then the five sections
-/// (خانه، حسابداری، دفترچه، گاوصندوق، تنظیمات) in a Persian RTL layout.
-/// No SMS on Windows — bank data arrives via the same Supabase sync as Android.
+/// (خانه، حسابداری، دفترچه، گاوصندوق، تنظیمات) in a Persian RTL Liquid-Glass shell.
+/// No bank SMS on Windows — data syncs bidirectionally with Android via Supabase.
 /// </summary>
 public partial class MainWindow : Window
 {
@@ -25,22 +25,22 @@ public partial class MainWindow : Window
     private string _txSearch = "";
     private string _vaultSearch = "";
     private string _noteFilter = "active";
+    private bool _showHiddenAccounts;
     private bool _dialogOpen;
     private DateTimeOffset _lastActivity = DateTimeOffset.UtcNow;
     private DispatcherTimer? _autoLockTimer;
-
-    // Pending sign-in awaiting PIN setup.
     private (string AccountId, string Email, string DisplayName, string DeviceId, byte[] Dek)? _pendingSignIn;
 
     public MainWindow(AppController app, bool fakeMode = false)
     {
         _app = app;
         _fakeMode = fakeMode;
+        LocketTheme.IsDark = _app.Store.DarkMode;
         Title = "لاکت";
-        Width = 1240;
-        Height = 820;
-        MinWidth = 900;
-        MinHeight = 600;
+        Width = 1280;
+        Height = 840;
+        MinWidth = 940;
+        MinHeight = 620;
         Background = LocketTheme.Bg;
         FlowDirection = FlowDirection.RightToLeft;
         FontFamily = LocketTheme.Font;
@@ -56,7 +56,7 @@ public partial class MainWindow : Window
         });
         _app.SyncStatusChanged += () => Dispatcher.UIThread.Post(() =>
         {
-            if (!_dialogOpen && _app.IsUnlocked && _section == "settings") RenderMain();
+            if (!_dialogOpen && _app.IsUnlocked && (_section == "settings" || _section == "home")) RenderMain();
         });
 
         PointerPressed += (_, _) => _lastActivity = DateTimeOffset.UtcNow;
@@ -74,6 +74,13 @@ public partial class MainWindow : Window
     public void ShowSection(string section)
     {
         _section = section;
+        RenderMain();
+    }
+
+    private void ApplyThemeAndRefresh()
+    {
+        LocketTheme.IsDark = _app.Store.DarkMode;
+        Background = LocketTheme.Bg;
         RenderMain();
     }
 
@@ -106,22 +113,23 @@ public partial class MainWindow : Window
         if (clipboard is null) return;
         await clipboard.SetTextAsync(text);
         ShowToast(toast);
-        // Auto-clear after 30s if the clipboard still holds our value.
         _ = Task.Run(async () =>
         {
             await Task.Delay(TimeSpan.FromSeconds(30));
             await Dispatcher.UIThread.InvokeAsync(async () =>
             {
-                var current = await clipboard.GetTextAsync();
-                if (current == text) await clipboard.ClearAsync();
+                try
+                {
+                    var current = await clipboard.GetTextAsync();
+                    if (current == text) await clipboard.ClearAsync();
+                }
+                catch { /* clipboard busy */ }
             });
         });
     }
 
     private void ShowToast(string message)
     {
-        // Lightweight toast: reuse the window title area via a transient overlay is
-        // overkill; update the sync-status line instead when visible.
         Title = "لاکت — " + message;
         _ = Task.Run(async () =>
         {
@@ -134,18 +142,11 @@ public partial class MainWindow : Window
 
     private Control AuthShell(string heading, string subheading, params Control[] children)
     {
-        var logo = new Image
-        {
-            Width = 84,
-            Height = 84,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        try
-        {
-            logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://Locket/Assets/locket-logo.png")));
-        }
+        var logo = new Image { Width = 80, Height = 80, HorizontalAlignment = HorizontalAlignment.Center };
+        try { logo.Source = new Bitmap(AssetLoader.Open(new Uri("avares://Locket/Assets/locket-logo.png"))); }
         catch { /* cosmetic */ }
-        var stack = LocketTheme.Stack(14, logo,
+        var stack = LocketTheme.Stack(14,
+            logo,
             new TextBlock
             {
                 Text = heading, FontSize = 26, FontWeight = FontWeight.Bold,
@@ -160,11 +161,11 @@ public partial class MainWindow : Window
                 HorizontalAlignment = HorizontalAlignment.Center
             });
         foreach (var child in children) stack.Children.Add(child);
-        var card = LocketTheme.Card(stack, 28);
-        card.Width = 430;
+        var card = LocketTheme.Card(stack, 30);
+        card.Width = 440;
         card.HorizontalAlignment = HorizontalAlignment.Center;
         card.VerticalAlignment = VerticalAlignment.Center;
-        return new Grid { Children = { card } };
+        return new Grid { Background = LocketTheme.Bg, Children = { card } };
     }
 
     private void RenderSignIn(string? error = null)
@@ -187,22 +188,17 @@ public partial class MainWindow : Window
                 _pendingSignIn = await _app.SignInAsync(emailText, passwordText);
                 RenderPinSetup();
             }
-            catch (SupabaseException e)
-            {
-                errorText.Text = e.Message;
-            }
-            catch
-            {
-                errorText.Text = "ورود ناموفق بود؛ اتصال اینترنت را بررسی کنید.";
-            }
+            catch (SupabaseException e) { errorText.Text = e.Message; }
+            catch { errorText.Text = "ورود ناموفق بود؛ اتصال اینترنت را بررسی کنید."; }
         });
         signInBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        Content = AuthShell("لاکت", "با همان حساب لاکت اندروید وارد شوید تا داده‌ها همگام شوند.",
+        password.KeyDown += (_, e) => { if (e.Key == Key.Enter) signInBtn.RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent)); };
+        Content = AuthShell("لاکت", "با همان حساب لاکت اندروید وارد شوید تا داده‌ها به‌صورت رمزنگاری‌شده همگام شوند.",
             LocketTheme.Field("ایمیل", email),
             LocketTheme.Field("رمز عبور", password),
             errorText,
             signInBtn,
-            LocketTheme.MutedTxt("رمز عبور شما هرگز به‌صورت خام ارسال نمی‌شود و داده‌ها فقط به‌صورت رمزنگاری‌شده روی سرور قرار می‌گیرند."));
+            LocketTheme.MutedTxt("رمز عبور شما هرگز خام ارسال نمی‌شود و داده‌ها فقط به‌صورت رمزنگاری‌شده روی سرور قرار می‌گیرند."));
     }
 
     private void RenderPinSetup(string? error = null)
@@ -226,11 +222,7 @@ public partial class MainWindow : Window
                 errorText.Text = "پین و تکرار آن یکسان نیستند.";
                 return;
             }
-            if (_pendingSignIn is null)
-            {
-                RenderSignIn();
-                return;
-            }
+            if (_pendingSignIn is null) { RenderSignIn(); return; }
             errorText.Text = "در حال آماده‌سازی و همگام‌سازی...";
             var pending = _pendingSignIn.Value;
             _pendingSignIn = null;
@@ -241,10 +233,7 @@ public partial class MainWindow : Window
                 _section = "home";
                 RenderMain();
             }
-            catch (Exception e)
-            {
-                RenderSignIn("آماده‌سازی ناموفق بود: " + e.Message);
-            }
+            catch (Exception e) { RenderSignIn("آماده‌سازی ناموفق بود: " + e.Message); }
         });
         setupBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         Content = AuthShell("قفل پین",
@@ -264,15 +253,13 @@ public partial class MainWindow : Window
         void TryUnlock()
         {
             var pinText = Persian.ToLatinDigits(pin.Text ?? "");
-            if (pinText.Length == 0)
-            {
-                errorText.Text = "پین را وارد کنید.";
-                return;
-            }
+            if (pinText.Length == 0) { errorText.Text = "پین را وارد کنید."; return; }
             var err = _app.UnlockWithPin(pinText);
             if (err is null)
             {
                 _lastActivity = DateTimeOffset.UtcNow;
+                LocketTheme.IsDark = _app.Store.DarkMode;
+                Background = LocketTheme.Bg;
                 RenderMain();
             }
             else
@@ -281,10 +268,7 @@ public partial class MainWindow : Window
                 pin.Text = "";
             }
         }
-        pin.KeyDown += (_, e) =>
-        {
-            if (e.Key == Key.Enter) TryUnlock();
-        };
+        pin.KeyDown += (_, e) => { if (e.Key == Key.Enter) TryUnlock(); };
         var unlockBtn = LocketTheme.PrimaryBtn("باز کردن لاکت", TryUnlock);
         unlockBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         Content = AuthShell("لاکت قفل است",
@@ -300,61 +284,110 @@ public partial class MainWindow : Window
 
     private void RenderMain()
     {
-        if (!_app.IsUnlocked && !_fakeMode)
-        {
-            RenderPinUnlock();
-            return;
-        }
+        if (!_app.IsUnlocked && !_fakeMode) { RenderPinUnlock(); return; }
+
         var navItems = new[]
         {
-            ("home", "خانه"), ("accounting", "حسابداری"), ("notebook", "دفترچه"),
-            ("vault", "گاوصندوق"), ("settings", "تنظیمات")
+            ("home", "خانه", "●"),
+            ("accounting", "حسابداری", "◆"),
+            ("notebook", "دفترچه", "▤"),
+            ("vault", "گاوصندوق", "◈"),
+            ("settings", "تنظیمات", "⚙")
         };
-        var nav = LocketTheme.Stack(8);
+
+        var navTop = LocketTheme.Stack(10);
         var logoRow = LocketTheme.Row(10);
         try
         {
-            logoRow.Children.Add(new Image
+            logoRow.Children.Add(new Border
             {
-                Width = 38, Height = 38,
-                Source = new Bitmap(AssetLoader.Open(new Uri("avares://Locket/Assets/locket-logo.png")))
+                CornerRadius = new CornerRadius(12),
+                ClipToBounds = true,
+                Child = new Image
+                {
+                    Width = 40, Height = 40,
+                    Source = new Bitmap(AssetLoader.Open(new Uri("avares://Locket/Assets/locket-logo.png")))
+                }
             });
         }
         catch { /* cosmetic */ }
-        logoRow.Children.Add(LocketTheme.Txt("لاکت", 21, LocketTheme.Text, FontWeight.Bold));
-        nav.Children.Add(logoRow);
-        nav.Children.Add(LocketTheme.MutedTxt(_app.Store.DisplayName.Length > 0
-            ? _app.Store.DisplayName : _app.Store.Email));
-        foreach (var (id, label) in navItems)
+        logoRow.Children.Add(LocketTheme.Stack(1,
+            LocketTheme.Txt("لاکت", 20, LocketTheme.Text, FontWeight.Bold),
+            LocketTheme.MutedTxt(_app.Store.DisplayName.Length > 0 ? _app.Store.DisplayName : _app.Store.Email, 11.5)));
+        navTop.Children.Add(logoRow);
+        navTop.Children.Add(new Border { Height = 1, Background = LocketTheme.Border, Margin = new Thickness(0, 6) });
+
+        foreach (var (id, label, glyph) in navItems)
         {
             var active = _section == id;
-            var button = LocketTheme.Btn(label, () =>
+            var btnContent = LocketTheme.Row(10,
+                LocketTheme.Txt(glyph, 13, active ? Brushes.White : LocketTheme.Muted, FontWeight.Bold),
+                LocketTheme.Txt(label, 14, active ? Brushes.White : LocketTheme.Text,
+                    active ? FontWeight.Bold : FontWeight.Medium));
+            var button = new Button
+            {
+                Content = btnContent,
+                Background = active ? LocketTheme.NavActiveBg : Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(14, 11),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Right,
+                Cursor = new Cursor(StandardCursorType.Hand)
+            };
+            button.Click += (_, _) =>
             {
                 _section = id;
                 RenderMain();
-            }, active ? LocketTheme.NavActiveBg : LocketTheme.ChipBg, active ? Brushes.White : LocketTheme.Text);
-            button.HorizontalAlignment = HorizontalAlignment.Stretch;
-            button.HorizontalContentAlignment = HorizontalAlignment.Right;
-            nav.Children.Add(button);
+            };
+            navTop.Children.Add(button);
         }
+
+        // Bottom sidebar status & quick actions
         var pending = _app.Sync?.PendingCount ?? 0;
-        nav.Children.Add(LocketTheme.MutedTxt(_app.Sync?.StatusFa ?? ""));
-        if (pending > 0)
-            nav.Children.Add(LocketTheme.Chip($"{Persian.ToPersianDigits(pending.ToString())} تغییر در صف همگام‌سازی"));
-        nav.Children.Add(LocketTheme.GhostBtn("قفل کردن", () =>
-        {
-            if (_fakeMode) return;
-            _app.Lock();
-            RenderPinUnlock();
-        }));
+        var lastSync = _app.Store.LastSyncAt;
+        var syncCard = LocketTheme.SubtleCard(LocketTheme.Stack(6,
+            LocketTheme.Row(6,
+                LocketTheme.Dot(pending > 0 ? "#F59E0B" : "#10B981", 8),
+                LocketTheme.Txt(pending > 0
+                    ? $"{Persian.ToPersianDigits(pending.ToString())} در صف همگام‌سازی"
+                    : "همگام", 12, LocketTheme.Text, FontWeight.SemiBold)),
+            LocketTheme.MutedTxt(lastSync > 0 ? $"آخرین: {Jalali.RelativeDayLabel(lastSync)}" : "آماده همگام‌سازی", 11),
+            LocketTheme.SmallBtn("همگام‌سازی اکنون", async () =>
+            {
+                if (_fakeMode) { ShowToast("حالت نمایشی"); return; }
+                await _app.SyncNowAsync();
+                RenderMain();
+            })), 11);
+
+        var bottomBar = LocketTheme.Stack(8,
+            syncCard,
+            LocketTheme.Row(6,
+                LocketTheme.SmallBtn(LocketTheme.IsDark ? "پوسته روشن" : "پوسته تیره", () =>
+                {
+                    _app.Store.DarkMode = !_app.Store.DarkMode;
+                    _app.SaveSettings();
+                    ApplyThemeAndRefresh();
+                }),
+                LocketTheme.SmallBtn("قفل", () =>
+                {
+                    if (_fakeMode) return;
+                    _app.Lock();
+                    RenderPinUnlock();
+                })));
+
+        var sidebarDock = new DockPanel { LastChildFill = true };
+        DockPanel.SetDock(bottomBar, Dock.Bottom);
+        sidebarDock.Children.Add(bottomBar);
+        sidebarDock.Children.Add(navTop);
 
         var navBorder = new Border
         {
-            Background = LocketTheme.CardBg,
+            Background = LocketTheme.SidebarBg,
             BorderBrush = LocketTheme.Border,
-            BorderThickness = new Thickness(0, 0, 1, 0),
-            Padding = new Thickness(18),
-            Child = nav
+            BorderThickness = new Thickness(1, 0, 0, 0),
+            Padding = new Thickness(16, 20),
+            Child = sidebarDock
         };
 
         Control content = _section switch
@@ -365,16 +398,27 @@ public partial class MainWindow : Window
             "settings" => BuildSettings(),
             _ => BuildHome()
         };
+
+        var centered = new Border
+        {
+            Padding = new Thickness(28, 24),
+            MaxWidth = 1080,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            Child = content
+        };
+
         var scroll = new ScrollViewer
         {
-            Content = new Border { Padding = new Thickness(26), Child = content },
+            Background = LocketTheme.Bg,
+            Content = centered,
             FlowDirection = FlowDirection.RightToLeft
         };
 
         var grid = new Grid
         {
+            Background = LocketTheme.Bg,
             FlowDirection = FlowDirection.RightToLeft,
-            ColumnDefinitions = new ColumnDefinitions("230,*")
+            ColumnDefinitions = new ColumnDefinitions("248,*")
         };
         Grid.SetColumn(navBorder, 0);
         Grid.SetColumn(scroll, 1);
@@ -391,13 +435,13 @@ public partial class MainWindow : Window
             var isActive = id == active;
             var button = LocketTheme.Btn(label, () => onSelect(id),
                 isActive ? LocketTheme.Primary : LocketTheme.ChipBg,
-                isActive ? Brushes.White : LocketTheme.Text, 13.5, 14, 7);
+                isActive ? Brushes.White : LocketTheme.Text, 13.5, 16, 8);
             row.Children.Add(button);
         }
         return row;
     }
 
     private Control EmptyState(string message) =>
-        LocketTheme.Card(LocketTheme.Stack(6,
-            LocketTheme.Txt(message, 14.5, LocketTheme.Muted, FontWeight.SemiBold)));
+        LocketTheme.SubtleCard(LocketTheme.Stack(6,
+            LocketTheme.Txt(message, 14, LocketTheme.Muted, FontWeight.SemiBold)), 20);
 }
